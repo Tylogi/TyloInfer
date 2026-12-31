@@ -11,7 +11,7 @@
 #include "engine/tensor/encoding/readers/tq_table.h"
 #include "engine/weights/moe/cost.h"
 #include "engine/backends/cuda/executor/residency/tq/cache.h"
-#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/backends/cuda/executor/residency/ggml_bank.h"
@@ -27,7 +27,7 @@
 
 namespace tyloi::cuda::test::tq_cache_cases {
 
-void indexed_job_descriptors(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Executor& executor) {
+void indexed_job_descriptors(const std::shared_ptr<encoding::TqTable>& table, tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     constexpr int width = 256, routes = 3;
     TqCache cache(0, 1 << 20, 0, false, executor.tq());
@@ -42,9 +42,9 @@ void indexed_job_descriptors(const std::shared_ptr<tyloi::TqTable>& table, tyloi
         for (int expert = 0; expert < routes; ++expert) {
             const auto wire = table->slice_rows(expert * width, (expert + 1) * width);
             const auto layout = table->expert_layout(expert, width);
-            const auto payload = tq_image(wire, layout);
-            const auto image =
-                cuda::empty({static_cast<std::int64_t>(payload.size())}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+            const auto payload = weights::tq_image(wire, layout);
+            const auto image = cuda::empty({static_cast<std::int64_t>(payload.size())},
+                                           tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
             std::memcpy(image.data_ptr(), payload.data(), payload.size());
             weights[role][expert] = tq_view(image, layout, table->width());
             cached[role][expert] = cuda::tq::view(cache.view_image(source, expert, image));
@@ -127,7 +127,7 @@ void indexed_job_descriptors(const std::shared_ptr<tyloi::TqTable>& table, tyloi
         }
 }
 
-void workspace_budget(const std::shared_ptr<tyloi::TqTable>& table, const std::vector<Bytes>& expected,
+void workspace_budget(const std::shared_ptr<encoding::TqTable>& table, const std::vector<Bytes>& expected,
                       tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     constexpr std::size_t KiB = 1024;
@@ -166,7 +166,7 @@ void workspace_budget(const std::shared_ptr<tyloi::TqTable>& table, const std::v
         const auto active_cap = metric(cache, "expert_cache_budget_bytes");
         check(active_cap == metric(cache, "resident_expert_cache_bytes"),
               "TQ loan left admission capacity for its borrowed bytes");
-        cache.restore_decode(tyloi::Device(tyloi::kCUDA, 0), 0);
+        cache.restore_decode(tensor::Device(tensor::kCUDA, 0), 0);
         check(metric(cache, "expert_cache_budget_bytes") == active_cap,
               "decode preparation reopened an active workspace loan");
         const auto remaining = cache.resident_bytes();
@@ -174,12 +174,12 @@ void workspace_budget(const std::shared_ptr<tyloi::TqTable>& table, const std::v
         const auto resized_cap = std::min(requested, remaining);
         check(cache.budget() == requested && metric(cache, "expert_cache_budget_bytes") == double(resized_cap),
               "active TQ loan lost the new cap or reopened its borrowed capacity");
-        cache.restore_decode(tyloi::Device(tyloi::kCUDA, 0), 0);
-        cache.admit_routes(tyloi::Device(tyloi::kCUDA, 0), 0);
+        cache.restore_decode(tensor::Device(tensor::kCUDA, 0), 0);
+        cache.admit_routes(tensor::Device(tensor::kCUDA, 0), 0);
         check(metric(cache, "expert_cache_budget_bytes") == double(resized_cap) && cache.take_workspace(0, 1).empty(),
               "active TQ loan grew after resize");
         auto workspace = cuda::from_blob(storage->base, {static_cast<std::int64_t>(storage->bytes)},
-                                         TensorOptions{}.device(kCUDA).dtype(kUInt8));
+                                         tensor::TensorOptions{}.device(tensor::kCUDA).dtype(tensor::kUInt8));
         workspace.fill_(0xa5);
         TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
         workspace = {};
@@ -200,7 +200,7 @@ void workspace_budget(const std::shared_ptr<tyloi::TqTable>& table, const std::v
     std::cout << "TQ workspace duplicate loan, resized cap, decode freeze and source recovery passed\n";
 }
 
-void batched_host_sources(const std::shared_ptr<tyloi::TqTable>& table, const std::vector<Bytes>& expected,
+void batched_host_sources(const std::shared_ptr<encoding::TqTable>& table, const std::vector<Bytes>& expected,
                           tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     TqCache cache(0, 1 << 20, 0, false, executor.tq());
@@ -218,7 +218,8 @@ void batched_host_sources(const std::shared_ptr<tyloi::TqTable>& table, const st
     };
     {
         const weights::PrefillExpertResidency prefill;
-        TqCache::UploadArena arena{cuda::empty({3 * (64 << 10)}, TensorOptions{}.device(kCUDA).dtype(kUInt8))};
+        TqCache::UploadArena arena{
+            cuda::empty({3 * (64 << 10)}, tensor::TensorOptions{}.device(tensor::kCUDA).dtype(tensor::kUInt8))};
         verify(cache.get(source, ids.data(), ids.size(), 0, &arena));
         check(metric(cache, "ssd_expert_read_count") == 2 &&
                   metric(cache, "ram_expert_payload_bytes") == double(expected[2].size() + expected[5].size()),
@@ -230,7 +231,7 @@ void batched_host_sources(const std::shared_ptr<tyloi::TqTable>& table, const st
     check(metric(cache, "ssd_expert_read_count") == 2, "persistent source batch was not cached");
 }
 
-void live_admission(const std::shared_ptr<tyloi::TqTable>& table, const std::vector<Bytes>& expected,
+void live_admission(const std::shared_ptr<encoding::TqTable>& table, const std::vector<Bytes>& expected,
                     tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     const auto slot_bytes = weights::routed_upload_stride(expected[1].size());
@@ -255,7 +256,7 @@ void live_admission(const std::shared_ptr<tyloi::TqTable>& table, const std::vec
     std::array<std::int64_t, 16> selected;
     selected.fill(incoming);
     cache.observe_routes(banks, selected, 16, 0, 16, 0, false);
-    cache.admit_routes(Device(kCUDA, 0), 0);
+    cache.admit_routes(tensor::Device(tensor::kCUDA, 0), 0);
     auto promoted = cache.get(source, &incoming, 1, 0).front().image();
     check(promoted.data_ptr() == address && cache.resident_bytes() == slot_bytes,
           "live admission did not reuse the larger physical slot");
@@ -273,17 +274,17 @@ void live_admission(const std::shared_ptr<tyloi::TqTable>& table, const std::vec
     std::cout << "Shared live admission capacity class, aliased roles and pending RAM backup passed\n";
 }
 
-void restore_displaced_routes(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Executor& executor) {
+void restore_displaced_routes(const std::shared_ptr<encoding::TqTable>& table, tyloi::cuda::Executor& executor) {
     const auto group_bytes = 3 * tyloi::weights::routed_upload_stride(table->expert_image_bytes(0, 256));
     const auto two_groups = group_bytes + 3 * tyloi::weights::routed_upload_stride(table->expert_image_bytes(1, 256));
     TqCache cache(group_bytes, 1 << 20, 0, false, executor.tq());
     const std::array banks{cache.add(table, 256, false, "block.0.experts.gate.weight"),
                            cache.add(table, 256, false, "block.0.experts.up.weight"),
                            cache.add(table, 256, false, "block.0.experts.down.weight")};
-    cache.prime_sources(tyloi::Device(tyloi::kCUDA, 0), 0, {});
+    cache.prime_sources(tensor::Device(tensor::kCUDA, 0), 0, {});
     check(cache.resident_bytes() == group_bytes, "TQ did not preload the first expert group");
     cache.resize(0, true);
-    const auto device = tyloi::Device(tyloi::kCUDA, 0);
+    const auto device = tensor::Device(tensor::kCUDA, 0);
     const auto source_reads = metric(cache, "ssd_expert_read_count");
     const auto evictions = metric(cache, "expert_cache_evictions");
     cache.resize(two_groups);
@@ -304,9 +305,10 @@ void restore_displaced_routes(const std::shared_ptr<tyloi::TqTable>& table, tylo
           "TQ graph restore evicted residents or read uncached experts");
 }
 
-void restore_displaced_from_checkpoint(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Executor& executor) {
+void restore_displaced_from_checkpoint(const std::shared_ptr<encoding::TqTable>& table,
+                                       tyloi::cuda::Executor& executor) {
     const auto group_bytes = 3 * tyloi::weights::routed_upload_stride(table->expert_image_bytes(0, 256));
-    const auto device = tyloi::Device(tyloi::kCUDA, 0);
+    const auto device = tensor::Device(tensor::kCUDA, 0);
     TqCache cache(group_bytes, 1, 0, false, executor.tq());
     const std::array banks{cache.add(table, 256, false, "model.block.0.mlp.experts.gate.weight"),
                            cache.add(table, 256, false, "model.block.0.mlp.experts.up.weight"),
@@ -315,7 +317,7 @@ void restore_displaced_from_checkpoint(const std::shared_ptr<tyloi::TqTable>& ta
     check(cache.resident_bytes() == group_bytes, "TQ checkpoint restore fixture did not fill a complete slot");
     const std::int64_t displaced = 0;
     const auto check_slot = [&] {
-        const tyloi::TensorStorage* backing = nullptr;
+        const tensor::TensorStorage* backing = nullptr;
         std::size_t offset = 0;
         for (const auto bank : banks) {
             const auto image = cache.get(bank, &displaced, 1, 0).front();
@@ -350,7 +352,7 @@ void restore_displaced_from_checkpoint(const std::shared_ptr<tyloi::TqTable>& ta
           "checkpoint recovery did not restore all projections of the original slot");
 }
 
-void permanent_expert_storage(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Executor& executor,
+void permanent_expert_storage(const std::shared_ptr<encoding::TqTable>& table, tyloi::cuda::Executor& executor,
                               int devices) {
     using namespace tyloi;
     auto storage = std::make_shared<weights::RoutedExpertCache>(0, 1 << 20, 0);
@@ -416,9 +418,9 @@ void permanent_expert_storage(const std::shared_ptr<tyloi::TqTable>& table, tylo
     const std::array<std::int64_t, 2> selected_experts{2, 5};
     const auto upload_bytes = selected_experts.size() * weights::routed_upload_stride(streamed_bank->peak_bytes());
     weights::RoutedUploadPacket packet;
-    packet.reserve(upload_bytes, TensorOptions{}.device(Device(kCUDA, 0)));
+    packet.reserve(upload_bytes, tensor::TensorOptions{}.device(tensor::Device(tensor::kCUDA, 0)));
     for (const bool with_host : {false, true}) {
-        TqCache::UploadArena arena{packet.device, 0, with_host ? packet.host : DenseTensor{}};
+        TqCache::UploadArena arena{packet.device, 0, with_host ? packet.host : tensor::DenseTensor{}};
         std::array<std::vector<encoding::TqTensor>, 3> prepared;
         int phases = 0;
         cache.prepare_graph_layer(mixed_ids, selected_experts, 0, &arena, true, prepared,
@@ -441,12 +443,12 @@ void permanent_expert_storage(const std::shared_ptr<tyloi::TqTable>& table, tylo
     }
 }
 
-void image_lease_outlives_cache(const std::shared_ptr<tyloi::TqTable>& table, const std::vector<Bytes>& expected,
+void image_lease_outlives_cache(const std::shared_ptr<encoding::TqTable>& table, const std::vector<Bytes>& expected,
                                 tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     for (const bool permanent : {false, true}) {
         std::weak_ptr<weights::RoutedExpertCache> lifetime;
-        DenseTensor retained;
+        tensor::DenseTensor retained;
         const std::int64_t selected = 3;
         {
             auto storage = std::make_shared<weights::RoutedExpertCache>(0, 1 << 20, 0);

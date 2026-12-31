@@ -9,7 +9,6 @@ class Residency;
 #include "engine/backends/cuda/ops/ffn/dense.h"
 #include "engine/backends/cuda/ops/ffn/options.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
-#include "engine/backends/cuda/executor/operator_resources.h"
 #include "engine/backends/cuda/executor/route_readback.h"
 #include "engine/executor.h"
 
@@ -20,6 +19,7 @@ class Residency;
 #include <optional>
 #include <string>
 #include <tuple>
+#include <typeindex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -30,11 +30,45 @@ class LayerStream;
 namespace tyloi::state {
 class KvOffloadStore;
 }
-namespace tyloi::engine {
+namespace tyloi::memory {
 struct KvOptions;
 }
 
 namespace tyloi::cuda {
+
+// Prepared operator metadata follows its weight owner. The executor drains
+// consumers before clearing resources; captured graphs retain their own lease.
+class OperatorResources {
+  public:
+    template <class T, class Factory>
+    std::shared_ptr<T> get(const std::shared_ptr<const void>& owner, int device, Factory create) {
+        std::lock_guard lock(mutex_);
+        auto found = values_.find(owner);
+        if (found == values_.end()) {
+            for (auto it = values_.begin(); it != values_.end();)
+                if (it->first.expired())
+                    it = values_.erase(it);
+                else
+                    ++it;
+            found = values_.try_emplace(owner).first;
+        }
+        auto& value = found->second[{std::type_index(typeid(T)), device}];
+        if (!value)
+            value = create();
+        return std::static_pointer_cast<T>(value);
+    }
+
+    void clear() {
+        std::lock_guard lock(mutex_);
+        values_.clear();
+    }
+
+  private:
+    std::mutex mutex_;
+    std::map<std::weak_ptr<const void>, std::map<std::pair<std::type_index, int>, std::shared_ptr<void>>,
+             std::owner_less<std::weak_ptr<const void>>>
+        values_;
+};
 
 class Branches;
 class Collectives;
@@ -49,10 +83,10 @@ class Executor : public tyloi::Executor {
     std::unique_ptr<tyloi::Executor::Profile> profile(const char* name) override;
     std::unique_ptr<tyloi::Executor::Graph> graph() override;
     bool requires_state_on_submit() const noexcept override { return false; }
-    std::vector<tyloi::Executor::Memory> memory(std::span<const tyloi::Device> devices) const override;
-    std::vector<tyloi::Executor::Memory> resource_memory(std::span<const tyloi::Device> devices) const override;
-    void reclaim(tyloi::Device device) override;
-    void set_memory_limit(tyloi::Device device, std::size_t bytes) override;
+    std::vector<tyloi::Executor::Memory> memory(std::span<const tensor::Device> devices) const override;
+    std::vector<tyloi::Executor::Memory> resource_memory(std::span<const tensor::Device> devices) const override;
+    void reclaim(tensor::Device device) override;
+    void set_memory_limit(tensor::Device device, std::size_t bytes) override;
     void bind_budget(tyloi::engine::Budget* budget) override;
     /** Model-thread budget binding shared by the root executor and its forks. */
     struct BudgetLink {
@@ -66,7 +100,7 @@ class Executor : public tyloi::Executor {
     std::size_t transient_storage_bytes() const noexcept override;
     bool can_pause() const override;
     void release_transient_storage() override;
-    std::unique_ptr<MemoryLoan> lend(Device, std::size_t, std::size_t contiguous_bytes = 0) override;
+    std::unique_ptr<MemoryLoan> lend(tensor::Device, std::size_t, std::size_t contiguous_bytes = 0) override;
     // Set the default device during loading, before publication or concurrent submissions.
     void set_primary(int primary) noexcept { primary_ = primary; }
     std::unique_ptr<tyloi::Executor::Scope> enter(int device);
@@ -75,7 +109,7 @@ class Executor : public tyloi::Executor {
     static Executor& current();
     static Executor* active() noexcept;
     /** Create the root executor's KV owner before model loading. */
-    void init_kv(const engine::KvOptions& policy, bool explicit_policy = false);
+    void init_kv(const memory::KvOptions& policy, bool explicit_policy = false);
     /** Finalize KV mappings after model loading and publish them to the weight cache. */
     void finalize_kv();
     void bind_layer_stream(const std::shared_ptr<weights::LayerStream>& stream);
@@ -148,10 +182,10 @@ class Executor : public tyloi::Executor {
     ContextSet& contexts() noexcept { return contexts_; }
     const ContextSet& contexts() const noexcept { return contexts_; }
 
-    std::vector<::tyloi::Tensor> storage() const;
+    std::vector<tensor::Tensor> storage() const;
     // The callback borrows each current buffer while its scratch lock is held.
     // It must not mutate or re-enter the executor.
-    void visit_storage(const std::function<void(const DenseTensor&)>& visitor) const;
+    void visit_storage(const std::function<void(const tensor::DenseTensor&)>& visitor) const;
     Projector projector(const FfnMode& mode);
     Projector projector(const FfnMode& mode, int primary);
     OperatorResources& operator_resources() noexcept { return operator_resources_; }
@@ -175,7 +209,7 @@ class Executor : public tyloi::Executor {
     bool fp32_residual() const noexcept { return options_.dense.fp32_residual; }
     AttentionScratch& attention_scratch(std::size_t index);
     using AttentionGeometry = std::tuple<std::int64_t, std::int64_t, std::int64_t, std::int64_t>;
-    AttentionScratch& attention_scratch(tyloi::Device device, AttentionGeometry geometry);
+    AttentionScratch& attention_scratch(tensor::Device device, AttentionGeometry geometry);
     MlaScratch& mla_scratch(int device) { return mla_scratch_[device]; }
 
   private:

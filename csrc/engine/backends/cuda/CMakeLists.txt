@@ -332,7 +332,6 @@ set(TYLOINFER_CUDA_OP_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/qsa.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/ple.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/csa.cpp
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/rope/positions.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/norm/dispatch.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/rope/rope.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/ffn/experts/routes.cpp

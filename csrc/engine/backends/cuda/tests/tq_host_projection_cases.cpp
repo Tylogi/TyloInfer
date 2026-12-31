@@ -22,9 +22,6 @@
 #include "engine/backends/cuda/ops/projection/host_experts.h"
 #include "engine/backends/cuda/executor/residency/tq/routed.h"
 
-#include <iostream>
-#include <array>
-#include <stdexcept>
 
 namespace tyloi::cuda::test {
 void verify_tq_host_projection(Executor& executor) {
@@ -47,15 +44,15 @@ void verify_tq_host_projection(Executor& executor) {
     int cases = 0;
     for (const bool column_scales : {false, true}) {
         const int stored = column_scales ? 320 : 512, columns = stored - 3, outputs = 11;
-        const std::array fixtures{::tyloi::test::packed_tq::Fixture(outputs, stored, column_scales, 10, 37),
-                                  ::tyloi::test::packed_tq::Fixture(outputs, stored, column_scales, 10, 93)};
+        const std::array fixtures{::tyloi::test::PackedTqFixture(outputs, stored, column_scales, 10, 37),
+                                  ::tyloi::test::PackedTqFixture(outputs, stored, column_scales, 10, 93)};
         auto reads = std::make_shared<int>(0);
-        std::vector<std::shared_ptr<TqRows>> segments;
+        std::vector<std::shared_ptr<encoding::TqRows>> segments;
         std::size_t bytes = 0;
         for (const auto& fixture : fixtures) {
             auto wire = std::make_shared<std::vector<std::uint8_t>>(fixture.wire());
             bytes += wire->size();
-            segments.push_back(std::make_shared<TqRows>(
+            segments.push_back(std::make_shared<encoding::TqRows>(
                 wire->size(), [wire, reads](std::uint64_t offset, std::byte* output, std::size_t size) {
                     if (offset > wire->size() || size > wire->size() - offset)
                         throw std::out_of_range("TQ host arithmetic fixture read");
@@ -63,7 +60,7 @@ void verify_tq_host_projection(Executor& executor) {
                     std::memcpy(output, wire->data() + offset, size);
                 }));
         }
-        auto table = std::make_shared<TqTable>(std::move(segments), columns, 2 * outputs, bytes);
+        auto table = std::make_shared<encoding::TqTable>(std::move(segments), columns, 2 * outputs, bytes);
         auto storage = std::make_shared<weights::RoutedExpertCache>(0, 4 * bytes, 0);
         auto tq = std::make_shared<TqCache>(storage, executor.tq());
         auto bank = std::make_shared<TqBank>();
@@ -72,7 +69,7 @@ void verify_tq_host_projection(Executor& executor) {
         bank->out = outputs;
         bank->input = columns;
         bank->source_id = tq->add(table, outputs);
-        const Tensor weight(bank);
+        const tensor::Tensor weight(bank);
         const auto projection = host_expert_projection(weight, false);
         const auto down = host_expert_projection(weight, true);
         require(bool(projection) && bool(down) && projection.half_output && down.half_output &&
@@ -81,7 +78,7 @@ void verify_tq_host_projection(Executor& executor) {
                 "TQ factory lost a projection dtype, geometry or input-sharing contract");
         require(!projection.supports(-1) && projection.supports(0) && projection.supports(1) && !projection.supports(2),
                 "TQ factory accepted an out-of-range expert");
-        auto input = cuda::empty({5, columns}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+        auto input = cuda::empty({5, columns}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
         for (int row = 0; row < 5; ++row)
             for (int col = 0; col < columns; ++col)
                 input.data_ptr<float>()[row * columns + col] =
@@ -102,16 +99,16 @@ void verify_tq_host_projection(Executor& executor) {
         const int read_count = *reads;
         for (int expert = 0; expert < 2; ++expert) {
             auto wire = fixtures[expert].wire();
-            auto native = tq_image(wire, TqLayout(wire.data(), wire.size()));
+            auto native = weights::tq_image(wire, encoding::TqLayout(wire.data(), wire.size()));
             auto image = cuda::from_blob(native.data(), {std::int64_t(native.size())},
-                                         TensorOptions{}.device(kCPU).dtype(kUInt8))
+                                         tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8))
                              .clone();
             const auto rows = projection.bind(expert, image);
             require(rejected([&] { projection.bind(expert, image.narrow(0, 0, image.numel() - 1)); }),
                     "untrusted TQ projection accepted a truncated image");
             auto invalid = image.clone();
             const auto invalidate_offset = [&](std::uint8_t* bytes) {
-                TqLayout::integer(bytes + 64 + (outputs / 2) * 8, 0xffffffffu, 4);
+                encoding::TqLayout::integer(bytes + 64 + (outputs / 2) * 8, 0xffffffffu, 4);
             };
             invalidate_offset(invalid.data_ptr<std::uint8_t>());
             require(rejected([&] { projection.bind(expert, invalid); }),
@@ -119,13 +116,13 @@ void verify_tq_host_projection(Executor& executor) {
             if (!expert) {
                 auto corrupt = std::make_shared<std::vector<std::uint8_t>>(wire);
                 invalidate_offset(corrupt->data());
-                std::vector<std::shared_ptr<TqRows>> part{std::make_shared<TqRows>(
+                std::vector<std::shared_ptr<encoding::TqRows>> part{std::make_shared<encoding::TqRows>(
                     corrupt->size(), [corrupt](std::uint64_t offset, std::byte* target, std::size_t size) {
                         std::memcpy(target, corrupt->data() + offset, size);
                     })};
                 auto source_cache = std::make_shared<TqCache>(0, 4 * bytes, 0, false, executor.tq());
                 const auto source = source_cache->add(
-                    std::make_shared<TqTable>(std::move(part), columns, outputs, corrupt->size()), outputs);
+                    std::make_shared<encoding::TqTable>(std::move(part), columns, outputs, corrupt->size()), outputs);
                 const std::int64_t id = 0;
                 require(rejected([&] { source_cache->get(source, &id, 1, mfq_current_cuda_device()); }),
                         "registered TQ source published an image with an out-of-range row");
@@ -150,7 +147,7 @@ void verify_tq_host_projection(Executor& executor) {
                         magnitude += std::abs(product);
                     }
                     require(std::abs(actual[sample * stride + out] - expected) <=
-                                ::tyloi::test::packed_tq::dot_bound(columns, magnitude, true),
+                                ::tyloi::test::dot_bound(columns, magnitude, true),
                             "TQ host adapter changed a selected input row or decoded dot");
                 }
             ++cases;

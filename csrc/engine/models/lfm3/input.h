@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "config.h"
 #include "engine/weights/source/source.h"
 #include <cstdint>
@@ -12,7 +12,7 @@ struct HostWeight {
     std::vector<std::uint16_t> values;
     std::vector<std::uint8_t> packed;
     std::shared_ptr<const std::byte> mapping;
-    TensorFileRange range;
+    weights::TensorFileRange range;
     bool quantized = false;
 };
 class Input {

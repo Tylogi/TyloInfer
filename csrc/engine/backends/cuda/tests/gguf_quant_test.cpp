@@ -3,9 +3,8 @@
 #include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include "engine/backends/cuda/kernels/hadamard/transform.h"
 #include "engine/backends/cuda/kernels/projection/gguf/compact/compact.h"
-#include "engine/backends/cuda/kernels/projection/gguf/quad/decode.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
-#include "engine/backends/cuda/kernels/projection/gguf/residual/m1_residual.h"
+#include "engine/backends/cuda/kernels/projection/gguf/residual/residual.h"
 #include "engine/tensor/encoding/ggml/quant.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <cuda_fp16.h>
@@ -38,7 +37,7 @@ void check_quad_decode_views() {
                       GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_Q2_K})
         for (int rows : {1, 3, 4, 7, 17})
             for (int columns : {256, 768}) {
-                const auto stride = tyloi::gguf::row_bytes(type, columns);
+                const auto stride = tyloi::encoding::ggml::row_bytes(type, columns);
                 std::vector<std::uint8_t> image(rows * stride);
                 for (std::size_t i = 0; i < image.size(); ++i)
                     image[i] = (i * 29 + i / 7 + 17) & 63;
@@ -136,7 +135,7 @@ std::vector<std::uint8_t> fixture_weights(ggml_type type, int rows, std::size_t 
 }
 
 void check_type(ggml_type type, int columns, int rows = 5) {
-    const auto stride = tyloi::gguf::row_bytes(type, columns);
+    const auto stride = tyloi::encoding::ggml::row_bytes(type, columns);
     const auto bytes = fixture_weights(type, rows, stride);
     std::vector<float> reference(rows * columns), decoded(reference.size());
     const auto* traits = ggml_get_type_traits(type);
@@ -729,7 +728,7 @@ void check_m1_residual() {
     for (const auto type : formats)
         for (int columns : {256, 768, 2560, 6144, 16640})
             for (int rows : {1, 7, 9}) {
-                const auto stride = tyloi::gguf::row_bytes(type, columns);
+                const auto stride = tyloi::encoding::ggml::row_bytes(type, columns);
                 const auto encoded = fixture_weights(type, rows, stride);
                 DeviceArray<std::uint8_t> weight(encoded.size()), activation(gg::q8_row_bytes(columns));
                 DeviceArray<__half> input(columns), residual(rows), projected(rows), guarded(rows + 2);

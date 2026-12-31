@@ -71,7 +71,7 @@ function scan(root: string, commands?: string) {
   const diagnostics = [
     ...dependencies(graph),
     ...cycles(graph),
-    ...hygiene(files),
+    ...hygiene(files, graph),
     ...fanout(translationUnits(files, graph, root, commands)),
   ];
   for (const issue of diagnostics) {

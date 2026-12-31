@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hygiene } from './hygiene.ts';
+import { buildGraph } from './includes.ts';
 import { forbiddenEdge } from './rules.ts';
 
 await test('test checks survive NDEBUG, ignoring comments, strings, production and HIP', () => {
   const files = new Map([
     ['engine/backends/cuda/tests/case.cu', '#include <cassert>\nassert /* comment */ (ok);'],
-    ['tests/helper.h', '#include "assert.h"\nstatic_assert(true); // assert(false)'],
+    ['tests/helper.h', '#pragma once\n#include "assert.h"\nstatic_assert(true); // assert(false)'],
     ['other/foo_test.mm', 'const char* s = "assert(false)";\nassert(false);'],
     ['backends/hip/tests/foo.cpp', 'assert(false);'],
     ['engine/foo.cpp', 'assert(false);'],
   ]);
   assert.deepEqual(
     hygiene(files).map((issue) => issue.line),
-    [1, 2, 1, 2],
+    [1, 2, 2, 2],
   );
 });
 
@@ -159,4 +160,54 @@ await test('skip checks follow target_sources and project and CUDA source roots'
     hygiene(files).map((issue) => issue.summary),
     ['branch', 'gpu', 'other'].map((name) => name + ' requires SKIP_RETURN_CODE 77'),
   );
+});
+
+await test('header governance flags missing guards, duplicates, unused, self-only, and micro-headers', () => {
+  const files = new Map([
+    ['engine/engine.h', '#pragma once\nint entry();\n'],
+    ['engine/foo/missing_guard.h', 'int unguarded();\n'],
+    ['engine/foo/guarded_ifndef.h', '#ifndef FOO_GUARD\n#define FOO_GUARD\nint ok();\n#endif\n'],
+    ['engine/foo/bom_guard.h', '\uFEFF#pragma once\nint ok_bom();\n'],
+    ['engine/foo/orphan.h', '#pragma once\nint orphan();\n'],
+    ['engine/foo/self_only.h', '#pragma once\nint self_only();\n'],
+    ['engine/foo/self_only.cpp', '#include "self_only.h"\n'],
+    ['engine/foo/micro.h', '#pragma once\nint tiny();\n'],
+    ['engine/foo/cmake_used.h', '#pragma once\nint embedded();\n'],
+    ['engine/foo/CMakeLists.txt', 'set(EMBED cmake_used.h)\n'],
+    ['engine/foo/xmacro.cuh', 'int X;\n'],
+    [
+      'engine/foo/main.cpp',
+      [
+        '#include "missing_guard.h"',
+        '#include "guarded_ifndef.h"',
+        '#include "bom_guard.h"',
+        '#include "micro.h"',
+        '#include "xmacro.cuh"',
+        '#include "xmacro.cuh"',
+        '#include <vector>',
+        '#include <vector>',
+        '#ifdef COND',
+        '#include <string>',
+        '#else',
+        '#include <string>',
+        '#endif',
+      ].join('\n'),
+    ],
+    [
+      'engine/foo/other.cpp',
+      '#include "missing_guard.h"\n#include "guarded_ifndef.h"\n#include "bom_guard.h"\n',
+    ],
+    ['backends/hip/orphan_hip.h', 'int ignored_hip();\n'],
+  ]);
+  const graph = buildGraph(files);
+  const summaries = hygiene(files, graph)
+    .map(({ file, summary }) => [file, summary])
+    .sort((a, b) => a[0]!.localeCompare(b[0]!) || a[1]!.localeCompare(b[1]!));
+  assert.deepEqual(summaries, [
+    ['engine/foo/main.cpp', 'duplicate include vector'],
+    ['engine/foo/micro.h', 'single-consumer micro-header'],
+    ['engine/foo/missing_guard.h', 'header missing include guard'],
+    ['engine/foo/orphan.h', 'unused header'],
+    ['engine/foo/self_only.h', 'header is only included by its own source'],
+  ]);
 });

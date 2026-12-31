@@ -6,7 +6,6 @@
 #include "plugins/cuda/qwen4/residual.h"
 #include "tests/packed_tq_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/residual/residual.h"
-#include "engine/backends/cuda/kernels/projection/gguf/residual/residual_prepare.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 
@@ -22,21 +21,23 @@ void test_residual_input() {
     for (int streams : {1, 2, 3, 4})
         for (int hidden : {32, 64, 128, 256, 2048, 3072})
             for (int tokens : {1, 2, 3, 4, 8}) {
-                auto residual = random_values({tokens, streams * hidden}, kFloat32, 41);
-                auto norm = random_values({streams * hidden}, kFloat32, 67);
+                auto residual = random_values({tokens, streams * hidden}, tyloi::tensor::kFloat32, 41);
+                auto norm = random_values({streams * hidden}, tyloi::tensor::kFloat32, 67);
                 auto updated = cuda::empty_like(residual.dense()),
                      expected_updated = cuda::empty_like(residual.dense());
                 auto normalized = cuda::empty_like(residual.dense()),
                      expected_normalized = cuda::empty_like(residual.dense());
                 auto q8 = cuda::empty({std::int64_t(tokens * cuda::gguf::q8_row_bytes(streams * hidden))},
-                                      residual.options().dtype(kUInt8));
+                                      residual.options().dtype(tyloi::tensor::kUInt8));
                 auto expected_q8 = cuda::empty_like(q8);
                 const auto stream = mfq_current_cuda_stream();
                 for (int mode = 0; mode < 5; ++mode) {
-                    Tensor branch, gate;
+                    tyloi::tensor::Tensor branch, gate;
                     if (mode) {
-                        branch = random_values({tokens, hidden}, mode & 1 ? kFloat16 : kFloat32, 25);
-                        gate = random_values({tokens, streams}, mode & 2 ? kFloat16 : kFloat32, 31);
+                        branch = random_values({tokens, hidden},
+                                               mode & 1 ? tyloi::tensor::kFloat16 : tyloi::tensor::kFloat32, 25);
+                        gate = random_values({tokens, streams},
+                                             mode & 2 ? tyloi::tensor::kFloat16 : tyloi::tensor::kFloat32, 31);
                     }
                     const auto run = [&](bool optimized) {
                         auto* b = branch.defined() ? branch.dense().data_ptr() : nullptr;
@@ -71,18 +72,20 @@ void test_residual_mix() {
                 const int hidden = streams == 4 ? 2048 : 71;
                 const int stride = rank / 32 * sizeof(block_q8_0);
                 constexpr int copies = 1;
-                auto weight = random_values({int64_t(hidden) * streams, rank}, kFloat32, 42).dense().cpu();
-                auto host =
-                    cuda::empty({int64_t(hidden) * streams * stride}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+                auto weight =
+                    random_values({int64_t(hidden) * streams, rank}, tyloi::tensor::kFloat32, 42).dense().cpu();
+                auto host = cuda::empty(
+                    {int64_t(hidden) * streams * stride},
+                    tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
                 quantize_row_q8_0_ref(weight.data_ptr<float>(), static_cast<block_q8_0*>(host.data_ptr()),
                                       weight.numel());
-                auto packed = cuda::empty({copies, host.numel()}, host.options().device(kCUDA));
+                auto packed = cuda::empty({copies, host.numel()}, host.options().device(tyloi::tensor::kCUDA));
                 for (int i = 0; i < copies; ++i)
                     packed.select(0, i).copy_(host);
-                auto source = random_values({tokens, rank}, kFloat32, 31);
-                auto normalized = random_values({tokens, hidden * streams}, kFloat32, 93);
-                auto activation =
-                    cuda::empty({int64_t(tokens * cuda::gguf::q8_row_bytes(rank))}, host.options().device(kCUDA));
+                auto source = random_values({tokens, rank}, tyloi::tensor::kFloat32, 31);
+                auto normalized = random_values({tokens, hidden * streams}, tyloi::tensor::kFloat32, 93);
+                auto activation = cuda::empty({int64_t(tokens * cuda::gguf::q8_row_bytes(rank))},
+                                              host.options().device(tyloi::tensor::kCUDA));
                 auto output = cuda::empty({tokens, hidden}, source.options()), expected = cuda::empty_like(output);
                 const auto stream = mfq_current_cuda_stream();
                 cuda::gguf::quantize_input(source.dense().data_ptr<float>(), tokens, rank, activation.data_ptr(),
@@ -117,7 +120,7 @@ void test_residual_mix() {
                 baseline(0);
                 optimized(0);
                 compare();
-                auto injection = random_values({tokens, streams}, kFloat32, 38);
+                auto injection = random_values({tokens, streams}, tyloi::tensor::kFloat32, 38);
                 auto gates = cuda::empty({tokens, streams}, source.options()), expected_gates = cuda::empty_like(gates);
                 const auto prepare = [&] {
                     cuda::gguf::prepare_residual_activation(
@@ -152,8 +155,8 @@ void test_router_projection(const models::qwen4::Layer& optimized_layer) {
     for (int width : {37, 2048, 3073})
         for (int experts : {17, 256})
             for (int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32}) {
-                auto input = random_values({rows, width}, kFloat16, 13 + rows);
-                auto weight = random_values({experts, width}, kFloat32, 37 + experts);
+                auto input = random_values({rows, width}, tyloi::tensor::kFloat16, 13 + rows);
+                auto weight = random_values({experts, width}, tyloi::tensor::kFloat32, 37 + experts);
                 const auto expected = original_layer.router_logits(input, weight);
                 const auto actual = optimized_layer.router_logits(input, weight);
                 same(actual, expected);
@@ -164,17 +167,17 @@ void test_router_projection(const models::qwen4::Layer& optimized_layer) {
                 models::Moe weights;
                 weights.router = weight;
                 weights.gate_up = {weight};
-                auto full_input = random_values({1, rows, width}, kFloat32, 71 + rows);
+                auto full_input = random_values({1, rows, width}, tyloi::tensor::kFloat32, 71 + rows);
                 const auto prepared = optimized_layer.prepare_routing(full_input, weights);
                 const auto reference = original_layer.prepare_routing(full_input, weights);
                 same(prepared.source, reference.source);
                 same(prepared.logits, reference.logits);
                 if (rows == 4) {
-                    auto strided = ops::transpose(random_values({width, rows}, kFloat16, 12), 0, 1);
+                    auto strided = ops::transpose(random_values({width, rows}, tyloi::tensor::kFloat16, 12), 0, 1);
                     same(optimized_layer.router_logits(strided, weight), original_layer.router_logits(strided, weight));
                 }
                 same(optimized_layer.router_logits(input, weight, 1), original_layer.router_logits(input, weight, 1));
-                for (auto dtype : {kFloat32, kBFloat16}) {
+                for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kBFloat16}) {
                     auto fallback = ops::cast(input, dtype);
                     same(optimized_layer.router_logits(fallback, weight),
                          original_layer.router_logits(fallback, weight));

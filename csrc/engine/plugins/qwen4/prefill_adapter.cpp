@@ -1,6 +1,5 @@
 #include "bridge.h"
 #include <climits>
-#include "prefill_adapter.h"
 #include "plugins/cuda/qwen4/prefill.h"
 #include "plugins/cuda/qwen4/decode.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
@@ -13,8 +12,8 @@
 
 namespace tyloi::optimizations::qwen4 {
 namespace {
-std::vector<DenseTensor> project_tq_wide_numeric(const DenseTensor& source, std::span<const Tensor> weights,
-                                                 std::size_t prefix) {
+std::vector<tensor::DenseTensor> project_tq_wide_numeric(const tensor::DenseTensor& source,
+                                                         std::span<const tensor::Tensor> weights, std::size_t prefix) {
     if (weights.size() < 2 || weights.size() > INT_MAX || prefix < 1 || prefix > weights.size())
         return {};
     std::vector<TrellisProjectionView> views;
@@ -33,13 +32,13 @@ std::vector<DenseTensor> project_tq_wide_numeric(const DenseTensor& source, std:
         views.push_back(m);
         rows += m.rows;
     }
-    DenseTensor scratch, output;
+    tensor::DenseTensor scratch, output;
     try {
-        scratch = cuda::empty({scratch_words}, source.options().dtype(kInt32));
+        scratch = cuda::empty({scratch_words}, source.options().dtype(tensor::kInt32));
         auto shape = source.sizes().vec();
         shape.back() = rows;
         output = cuda::empty(shape, source.options());
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         (void)cudaGetLastError();
         return {};
     }
@@ -53,7 +52,7 @@ std::vector<DenseTensor> project_tq_wide_numeric(const DenseTensor& source, std:
                       reinterpret_cast<uint32_t*>(scratch.data_ptr()), output.data_ptr<float>(), stream.stream()))
         throw std::runtime_error("Qwen4 TQ wide plugin rejected admitted views");
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-    std::vector<DenseTensor> result;
+    std::vector<tensor::DenseTensor> result;
     std::int64_t offset = 0, joined = 0;
     for (std::size_t i = 0; i < prefix; ++i)
         joined += views[i].rows;
@@ -66,31 +65,31 @@ std::vector<DenseTensor> project_tq_wide_numeric(const DenseTensor& source, std:
     return result;
 }
 } // namespace
-std::vector<Tensor> project_tq_group(const Tensor& input, std::span<const Tensor> weights, std::size_t prefix) {
-    const auto* source = input.representation<DenseTensor>();
-    if (!source || !source->is_cuda() || source->scalar_type() != kFloat32 ||
-        !source->is_contiguous() || source->dim() < 2 || source->size(-1) < 1 || source->numel() != source->size(-1) ||
-        !tq_wide_available())
+std::vector<tensor::Tensor> project_tq_group(const tensor::Tensor& input, std::span<const tensor::Tensor> weights,
+                                             std::size_t prefix) {
+    const auto* source = input.representation<tensor::DenseTensor>();
+    if (!source || !source->is_cuda() || source->scalar_type() != tensor::kFloat32 || !source->is_contiguous() ||
+        source->dim() < 2 || source->size(-1) < 1 || source->numel() != source->size(-1) || !tq_wide_available())
         return {};
     const MfqCudaGuard guard(input.device());
     auto outputs = cuda::Executor::current()
                        .projector(cuda::Executor::current_ffn())
                        .run(weights, *source, prefix, project_tq_wide_numeric);
-    std::vector<Tensor> result;
+    std::vector<tensor::Tensor> result;
     for (auto& output : outputs)
         result.emplace_back(std::move(output));
     return result;
 }
-Tensor project_tq(const Tensor& input, const Tensor& tensor) {
+tensor::Tensor project_tq(const tensor::Tensor& input, const tensor::Tensor& tensor) {
     if (auto decoded = project_tq_decode(input, tensor))
         return decoded;
     return project_tq_prefill(input, tensor);
 }
-Tensor project_tq_decode(const Tensor& input, const Tensor& tensor) {
+tensor::Tensor project_tq_decode(const tensor::Tensor& input, const tensor::Tensor& tensor) {
     const auto* weight = tensor.representation<encoding::TqTensor>();
-    const auto* source = input.representation<DenseTensor>();
+    const auto* source = input.representation<tensor::DenseTensor>();
     if (!weight || !source || !source->is_cuda() || weight->device() != input.device() || !source->is_contiguous() ||
-        source->scalar_type() != kFloat32 || source->dim() < 2 || source->size(-1) != weight->size(1) ||
+        source->scalar_type() != tensor::kFloat32 || source->dim() < 2 || source->size(-1) != weight->size(1) ||
         source->numel() != weight->size(1) || weight->size(0) > INT_MAX || weight->size(1) > INT_MAX)
         return {};
     const auto view = cuda::tq::view(*weight);
@@ -101,13 +100,13 @@ Tensor project_tq_decode(const Tensor& input, const Tensor& tensor) {
     const auto words = decode_scratch_words(view.rows, view.input_columns, 1);
     if (words <= 0)
         return {};
-    DenseTensor scratch, output;
+    tensor::DenseTensor scratch, output;
     try {
-        scratch = cuda::empty({words}, source->options().dtype(kInt32));
+        scratch = cuda::empty({words}, source->options().dtype(tensor::kInt32));
         auto shape = source->sizes().vec();
         shape.back() = view.rows;
         output = cuda::empty(shape, source->options());
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         (void)cudaGetLastError();
         return {};
     }
@@ -120,13 +119,13 @@ Tensor project_tq_decode(const Tensor& input, const Tensor& tensor) {
                             output.data_ptr<float>(), stream.stream()))
         throw std::runtime_error("Qwen4 TQ decode plugin rejected admitted geometry");
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-    return Tensor{std::move(output)};
+    return tensor::Tensor{std::move(output)};
 }
-Tensor project_tq_prefill(const Tensor& input, const Tensor& tensor) {
+tensor::Tensor project_tq_prefill(const tensor::Tensor& input, const tensor::Tensor& tensor) {
     const auto* weight = tensor.representation<encoding::TqTensor>();
-    const auto* source = input.representation<DenseTensor>();
+    const auto* source = input.representation<tensor::DenseTensor>();
     if (!weight || !source || !source->is_cuda() || weight->device() != input.device() || !source->is_contiguous() ||
-        source->scalar_type() != kFloat32 || source->dim() < 2 || source->size(-1) != weight->size(1) ||
+        source->scalar_type() != tensor::kFloat32 || source->dim() < 2 || source->size(-1) != weight->size(1) ||
         source->numel() != 128 * weight->size(1))
         return {};
     const auto n = weight->size(0), k = weight->size(1);
@@ -146,14 +145,14 @@ Tensor project_tq_prefill(const Tensor& input, const Tensor& tensor) {
     // At most four original tiles: 16 MiB of decoded half weights plus
     // 32 MiB of partials, within the original 64 MiB optional workspace.
     const auto wave = std::min(n, 4 * original_tile);
-    DenseTensor decoded, partial, output;
+    tensor::DenseTensor decoded, partial, output;
     try {
-        decoded = cuda::empty({wave, k}, source->options().dtype(kFloat16));
+        decoded = cuda::empty({wave, k}, source->options().dtype(tensor::kFloat16));
         partial = cuda::empty({k / 128, 128, wave}, source->options());
         auto shape = source->sizes().vec();
         shape.back() = n;
         output = cuda::empty(shape, source->options());
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         (void)cudaGetLastError();
         return {}; // No work has been submitted; ordinary admission can retry.
     }
@@ -172,6 +171,6 @@ Tensor project_tq_prefill(const Tensor& input, const Tensor& tensor) {
             throw std::runtime_error("Qwen4 TQ prefill plugin rejected admitted geometry");
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     }
-    return Tensor{std::move(output)};
+    return tensor::Tensor{std::move(output)};
 }
 } // namespace tyloi::optimizations::qwen4

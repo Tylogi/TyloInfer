@@ -1,4 +1,4 @@
-#include "m1_residual.h"
+#include "residual.h"
 #include "../linear.h"
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "../decode.cuh"

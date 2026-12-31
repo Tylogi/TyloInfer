@@ -2,7 +2,7 @@
 
 #include "gguf_storage_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
-#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/load.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include <iostream>
@@ -27,7 +27,7 @@ struct CapturedPair {
 
 // These numerical kernels take canonical rows. Keep both odd-row matrices in
 // one allocation, including the second view's unaligned row boundary.
-void shared_rows(tyloi::GgmlQuantizedTensor& a, tyloi::GgmlQuantizedTensor& b) {
+void shared_rows(tyloi::encoding::GgmlQuantizedTensor& a, tyloi::encoding::GgmlQuantizedTensor& b) {
     const auto joined = tyloi::cuda::cat({a.packed, b.packed}, 0);
     const auto split = std::int64_t(a.out * a.row_bytes);
     a.packed = joined.narrow(0, 0, split);
@@ -64,15 +64,17 @@ void run_m1_affine_k() {
                     Source source;
                     source.add("w", {rows, columns}, format);
                     auto weight = load_canonical(source, "w", mfq_current_cuda_device());
-                    const auto canonical =
-                        gg::dequantize(tyloi::weights::load_gguf(source, "w", tyloi::Device(tyloi::kCPU))).contiguous();
+                    const auto canonical = gg::dequantize(tyloi::weights::load_gguf(
+                                                              source, "w", tyloi::tensor::Device(tyloi::tensor::kCPU)))
+                                               .contiguous();
                     auto host = ::tyloi::cuda::empty(
-                        {1, columns}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+                        {1, columns},
+                        tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
                     for (int i = 0; i < columns; ++i)
                         host.data_ptr<float>()[i] = .13f * std::sin(float(i) * .173f);
-                    auto x = host.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device())),
+                    auto x = host.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device())),
                          q = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(columns))},
-                                                  x.options().dtype(::tyloi::kUInt8));
+                                                  x.options().dtype(tyloi::tensor::kUInt8));
                     gg::quantize_input(x.data_ptr<float>(), 1, columns, q.data_ptr(), mfq_current_cuda_stream());
                     const auto packed = q.cpu();
                     const auto* activation = static_cast<const block_q8_1*>(packed.data_ptr());
@@ -112,7 +114,8 @@ void run_aligned_m1() {
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto stream = mfq_current_cuda_stream();
     int packets = 0, pairs = 0;
-    const auto equal_packet = [&](const ::tyloi::DenseTensor& native, const ::tyloi::DenseTensor& aligned, int width) {
+    const auto equal_packet = [&](const tyloi::tensor::DenseTensor& native, const tyloi::tensor::DenseTensor& aligned,
+                                  int width) {
         auto n = native.cpu(), a = aligned.cpu();
         const auto* blocks = static_cast<const block_q8_1*>(n.data_ptr());
         const auto* bytes = a.data_ptr<uint8_t>();
@@ -124,7 +127,7 @@ void run_aligned_m1() {
                     "Aligned M=1 changed half-rounded scale/sum");
         ++packets;
     };
-    const auto equal_tensor = [](const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b, int width,
+    const auto equal_tensor = [](const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b, int width,
                                  const std::string& stage) {
         const auto x = a.cpu(), y = b.cpu();
         if (x.nbytes() == y.nbytes() && !std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()))
@@ -138,50 +141,50 @@ void run_aligned_m1() {
                                  " K=" + std::to_string(width) + " dtype=" + std::to_string(int(a.scalar_type())));
     };
     for (int width : {256, 768, 4096, 16640})
-        for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32}) {
-            auto h = ::tyloi::cuda::empty({1, width},
-                                          ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+        for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
+            auto h = ::tyloi::cuda::empty(
+                {1, width}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
             for (int j = 0; j < width; ++j)
                 h.data_ptr<float>()[j] = .13f * std::sin(float(j) * .173f);
-            auto x = h.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()), dtype);
-            ::tyloi::DenseTensor gate;
+            auto x = h.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()), dtype);
+            tyloi::tensor::DenseTensor gate;
             // Populate gates on CPU; avoid relying on scalar CPU tensor kernels.
             auto gate_host = h.clone();
             for (int j = 0; j < width; ++j)
                 gate_host.data_ptr<float>()[j] = .3f * std::cos(float(j) * .217f);
-            gate = gate_host.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()), dtype);
-            auto n = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(width))}, x.options().dtype(::tyloi::kUInt8)),
+            gate = gate_host.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()), dtype);
+            auto n = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(width))}, x.options().dtype(tyloi::tensor::kUInt8)),
                  a = ::tyloi::cuda::empty_like(n);
-            if (dtype == ::tyloi::kFloat16)
+            if (dtype == tyloi::tensor::kFloat16)
                 gg::quantize_input_f16(x.data_ptr(), 1, width, n.data_ptr(), stream);
             else
                 gg::quantize_input(x.data_ptr<float>(), 1, width, n.data_ptr(), stream);
-            gg::quantize_input_m1_aligned(x.data_ptr(), dtype == ::tyloi::kFloat16, width, a.data_ptr(), stream);
+            gg::quantize_input_m1_aligned(x.data_ptr(), dtype == tyloi::tensor::kFloat16, width, a.data_ptr(), stream);
             equal_packet(n, a, width);
             for (bool silu : {false, true}) {
-                gg::quantize_gated_input(x.data_ptr(), gate.data_ptr(), dtype == ::tyloi::kFloat16, 1, width, silu,
-                                         n.data_ptr(), stream);
-                gg::quantize_gated_input_m1_aligned(x.data_ptr(), gate.data_ptr(), dtype == ::tyloi::kFloat16, 1, width,
-                                                    silu, a.data_ptr(), stream);
+                gg::quantize_gated_input(x.data_ptr(), gate.data_ptr(), dtype == tyloi::tensor::kFloat16, 1, width,
+                                         silu, n.data_ptr(), stream);
+                gg::quantize_gated_input_m1_aligned(x.data_ptr(), gate.data_ptr(), dtype == tyloi::tensor::kFloat16, 1,
+                                                    width, silu, a.data_ptr(), stream);
                 equal_packet(n, a, width);
             }
-            auto weight = ::tyloi::cuda::ones({width}, x.options().dtype(::tyloi::kFloat32)),
+            auto weight = ::tyloi::cuda::ones({width}, x.options().dtype(tyloi::tensor::kFloat32)),
                  yn = ::tyloi::cuda::empty({1, width}, weight.options()), ya = ::tyloi::cuda::empty_like(yn);
-            gg::quantize_rms_input(x.data_ptr(), dtype == ::tyloi::kFloat16, weight.data_ptr<float>(), 1, width, 1.e-6f,
-                                   .25f, yn.data_ptr<float>(), n.data_ptr(), stream);
-            gg::quantize_rms_input_m1_aligned(x.data_ptr(), dtype == ::tyloi::kFloat16, weight.data_ptr<float>(), 1,
-                                              width, 1.e-6f, .25f, ya.data_ptr<float>(), a.data_ptr(), stream);
+            gg::quantize_rms_input(x.data_ptr(), dtype == tyloi::tensor::kFloat16, weight.data_ptr<float>(), 1, width,
+                                   1.e-6f, .25f, yn.data_ptr<float>(), n.data_ptr(), stream);
+            gg::quantize_rms_input_m1_aligned(x.data_ptr(), dtype == tyloi::tensor::kFloat16, weight.data_ptr<float>(),
+                                              1, width, 1.e-6f, .25f, ya.data_ptr<float>(), a.data_ptr(), stream);
             equal_packet(n, a, width);
             equal_tensor(yn, ya, width, "RMS");
-            auto residual = x.to(::tyloi::kFloat16), sn = ::tyloi::cuda::empty_like(residual),
+            auto residual = x.to(tyloi::tensor::kFloat16), sn = ::tyloi::cuda::empty_like(residual),
                  sa = ::tyloi::cuda::empty_like(residual), rn = ::tyloi::cuda::empty_like(residual),
                  ra = ::tyloi::cuda::empty_like(residual);
-            gg::quantize_acc_rms_input(residual.data_ptr(), gate.data_ptr(), dtype == ::tyloi::kFloat32,
+            gg::quantize_acc_rms_input(residual.data_ptr(), gate.data_ptr(), dtype == tyloi::tensor::kFloat32,
                                        weight.data_ptr<float>(), 1, width, 1.e-6f, .25f, sn.data_ptr(), rn.data_ptr(),
                                        n.data_ptr(), stream);
-            gg::quantize_acc_rms_input_m1_aligned(residual.data_ptr(), gate.data_ptr(), dtype == ::tyloi::kFloat32,
-                                                  weight.data_ptr<float>(), 1, width, 1.e-6f, .25f, sa.data_ptr(),
-                                                  ra.data_ptr(), a.data_ptr(), stream);
+            gg::quantize_acc_rms_input_m1_aligned(residual.data_ptr(), gate.data_ptr(),
+                                                  dtype == tyloi::tensor::kFloat32, weight.data_ptr<float>(), 1, width,
+                                                  1.e-6f, .25f, sa.data_ptr(), ra.data_ptr(), a.data_ptr(), stream);
             equal_packet(n, a, width);
             equal_tensor(sn, sa, width, "sum");
             equal_tensor(rn, ra, width, "residual");
@@ -191,7 +194,7 @@ void run_aligned_m1() {
                                  GGML_TYPE_Q4_K,  GGML_TYPE_Q5_K,    GGML_TYPE_Q6_K,    GGML_TYPE_IQ4_XS};
     for (int width : {768, 1536, 2560, 4096, 6144, 16640}) {
         Source source;
-        std::vector<tyloi::GgmlQuantizedTensor> wa, wb;
+        std::vector<tyloi::encoding::GgmlQuantizedTensor> wa, wb;
         for (auto format : formats) {
             const auto name = std::to_string(int(format));
             source.add("a" + name, {7, width}, format);
@@ -200,23 +203,23 @@ void run_aligned_m1() {
             wb.push_back(load_canonical(source, "b" + name, mfq_current_cuda_device()));
             shared_rows(wa.back(), wb.back());
         }
-        for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32}) {
-            auto h = ::tyloi::cuda::empty({1, width},
-                                          ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+        for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
+            auto h = ::tyloi::cuda::empty(
+                {1, width}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
             for (int j = 0; j < width; ++j)
                 h.data_ptr<float>()[j] = .13f * std::sin(float(j) * .173f);
-            auto x = h.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()), dtype),
-                 n = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(width))}, x.options().dtype(::tyloi::kUInt8)),
+            auto x = h.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()), dtype),
+                 n = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(width))}, x.options().dtype(tyloi::tensor::kUInt8)),
                  a = ::tyloi::cuda::empty_like(n);
-            if (dtype == ::tyloi::kFloat16)
+            if (dtype == tyloi::tensor::kFloat16)
                 gg::quantize_input_f16(x.data_ptr(), 1, width, n.data_ptr(), stream);
             else
                 gg::quantize_input(x.data_ptr<float>(), 1, width, n.data_ptr(), stream);
-            gg::quantize_input_m1_aligned(x.data_ptr(), dtype == ::tyloi::kFloat16, width, a.data_ptr(), stream);
-            std::vector<::tyloi::DenseTensor> ea, eb;
-            const auto reference = [&](const tyloi::GgmlQuantizedTensor& w) {
+            gg::quantize_input_m1_aligned(x.data_ptr(), dtype == tyloi::tensor::kFloat16, width, a.data_ptr(), stream);
+            std::vector<tyloi::tensor::DenseTensor> ea, eb;
+            const auto reference = [&](const tyloi::encoding::GgmlQuantizedTensor& w) {
                 auto y = ::tyloi::cuda::empty({w.out}, x.options());
-                if (dtype == ::tyloi::kFloat16)
+                if (dtype == tyloi::tensor::kFloat16)
                     gg::matvec_q8_f16(w.type, w.packed.data_ptr(), w.row_bytes, w.out, width, n.data_ptr(), 1,
                                       y.data_ptr(), stream);
                 else
@@ -238,18 +241,18 @@ void run_aligned_m1() {
                         {wb[j].packed.data_ptr(), wb[j].row_bytes, 9, yb.data_ptr(), wb[j].type}};
                     ya.fill_(NAN);
                     yb.fill_(NAN);
-                    gg::matvec_group_m1_aligned(p, 2, width, a.data_ptr(), dtype == ::tyloi::kFloat16, stream);
+                    gg::matvec_group_m1_aligned(p, 2, width, a.data_ptr(), dtype == tyloi::tensor::kFloat16, stream);
                     equal_tensor(ya, ea[i], width, "pair A type=" + std::to_string(int(wa[i].type)));
                     equal_tensor(yb, eb[j], width, "pair B type=" + std::to_string(int(wb[j].type)));
-                    auto ga = guarded_a.to(::tyloi::kCPU, ::tyloi::kFloat32),
-                         gb = guarded_b.to(::tyloi::kCPU, ::tyloi::kFloat32);
+                    auto ga = guarded_a.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32),
+                         gb = guarded_b.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
                     require(ga.data_ptr<float>()[0] == -123 && ga.data_ptr<float>()[8] == -123 &&
                                 gb.data_ptr<float>()[0] == -123 && gb.data_ptr<float>()[10] == -123,
                             "Aligned M=1 overwrote output boundaries");
                     ++pairs;
                 }
             // More than one packet, with empty entries between live members.
-            std::vector<::tyloi::DenseTensor> extra;
+            std::vector<tyloi::tensor::DenseTensor> extra;
             std::vector<gg::DenseProjection> descriptors;
             for (size_t i = 0; i < wa.size(); ++i) {
                 extra.push_back(::tyloi::cuda::empty({7}, x.options()));
@@ -259,7 +262,7 @@ void run_aligned_m1() {
                     descriptors.push_back({nullptr, 0, 0, nullptr, wa[i].type});
             }
             gg::matvec_group_m1_aligned(descriptors.data(), descriptors.size(), width, a.data_ptr(),
-                                        dtype == ::tyloi::kFloat16, stream);
+                                        dtype == tyloi::tensor::kFloat16, stream);
             for (size_t i = 0; i < extra.size(); ++i)
                 equal_tensor(extra[i], ea[i], width, "group type=" + std::to_string(int(wa[i].type)));
         }
@@ -277,7 +280,7 @@ void run_dense_format_pairs() {
     int cases = 0;
     for (int width : {768, 2560, 4096, 6144, 16640}) {
         Source source;
-        std::vector<tyloi::GgmlQuantizedTensor> first, second;
+        std::vector<tyloi::encoding::GgmlQuantizedTensor> first, second;
         for (auto type : formats) {
             const auto name = std::to_string(int(type));
             source.add("a" + name, {7, width}, type);
@@ -289,18 +292,18 @@ void run_dense_format_pairs() {
             // without passing that internal layout to the canonical reader.
             shared_rows(first.back(), second.back());
         }
-        for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32}) {
-            auto host = ::tyloi::cuda::empty({1, width},
-                                             ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+        for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
+            auto host = ::tyloi::cuda::empty(
+                {1, width}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
             for (int i = 0; i < width; ++i)
                 host.data_ptr<float>()[i] = std::sin(float(i) * .173f) * .01f;
-            auto x = host.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()), dtype),
-                 q = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(width))}, x.options().dtype(::tyloi::kUInt8));
-            if (dtype == ::tyloi::kFloat16)
+            auto x = host.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()), dtype),
+                 q = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(width))}, x.options().dtype(tyloi::tensor::kUInt8));
+            if (dtype == tyloi::tensor::kFloat16)
                 gg::quantize_input_f16(x.data_ptr(), 1, width, q.data_ptr(), mfq_current_cuda_stream());
             else
                 gg::quantize_input(x.data_ptr<float>(), 1, width, q.data_ptr(), mfq_current_cuda_stream());
-            std::vector<::tyloi::DenseTensor> expected_first, expected_second;
+            std::vector<tyloi::tensor::DenseTensor> expected_first, expected_second;
             for (const auto& w : first)
                 expected_first.push_back(gg::project(w, x).to(dtype).cpu());
             for (const auto& w : second)
@@ -315,10 +318,11 @@ void run_dense_format_pairs() {
                     const gg::DenseProjection projections[] = {
                         {wa.packed.data_ptr(), wa.row_bytes, wa.out, a.data_ptr(), wa.type},
                         {wb.packed.data_ptr(), wb.row_bytes, wb.out, b.data_ptr(), wb.type}};
-                    gg::matvec_group(projections, 2, width, q.data_ptr(), nullptr, 1, dtype == ::tyloi::kFloat16,
+                    gg::matvec_group(projections, 2, width, q.data_ptr(), nullptr, 1, dtype == tyloi::tensor::kFloat16,
                                      mfq_current_cuda_stream());
                     const auto ah = a.cpu(), bh = b.cpu();
-                    const auto matches = [&](const ::tyloi::DenseTensor& actual, const ::tyloi::DenseTensor& expected) {
+                    const auto matches = [&](const tyloi::tensor::DenseTensor& actual,
+                                             const tyloi::tensor::DenseTensor& expected) {
                         if (!actual.data_ptr() || !expected.data_ptr() || actual.nbytes() != expected.nbytes())
                             return false;
                         if (std::memcmp(actual.data_ptr(), expected.data_ptr(), actual.nbytes()) == 0)
@@ -328,7 +332,7 @@ void run_dense_format_pairs() {
                         // FP32 error / one final FP16 ULP; other pairs stay exact.
                         if (wa.type != GGML_TYPE_Q6_K || wb.type != GGML_TYPE_Q6_K)
                             return false;
-                        const auto av = actual.to(::tyloi::kFloat32), ev = expected.to(::tyloi::kFloat32);
+                        const auto av = actual.to(tyloi::tensor::kFloat32), ev = expected.to(tyloi::tensor::kFloat32);
                         float scale = 0, error = 0;
                         for (int64_t r = 0; r < av.numel(); ++r) {
                             const float value = av.data_ptr<float>()[r], reference = ev.data_ptr<float>()[r];
@@ -337,12 +341,12 @@ void run_dense_format_pairs() {
                             scale = std::max(scale, std::abs(reference));
                             error = std::max(error, std::abs(value - reference));
                         }
-                        return error <= scale * (dtype == ::tyloi::kFloat16 ? 1.f / 1024 : 2.e-6f) + 1.e-7f;
+                        return error <= scale * (dtype == tyloi::tensor::kFloat16 ? 1.f / 1024 : 2.e-6f) + 1.e-7f;
                     };
                     require(matches(ah, expected_first[i]) && matches(bh, expected_second[j]),
                             ("GGUF format-pair kernel changed projection bits/boundaries: K=" + std::to_string(width) +
                              " formats=" + std::to_string(int(wa.type)) + "/" + std::to_string(int(wb.type)) +
-                             " half=" + std::to_string(dtype == ::tyloi::kFloat16))
+                             " half=" + std::to_string(dtype == tyloi::tensor::kFloat16))
                                 .c_str());
                     ++cases;
                 }
@@ -374,14 +378,14 @@ void run_long_dense_pairs() {
         source.add("a", {rows, columns}, formats[i]);
         source.add("b", {rows - 2, columns}, formats[(i + 1) % std::size(formats)]);
         auto a = load_canonical(source, "a", device), b = load_canonical(source, "b", device);
-        auto host =
-            ::tyloi::cuda::zeros({columns}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-        auto x = host.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device())),
-             q = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(columns))}, x.options().dtype(::tyloi::kUInt8)),
+        auto host = ::tyloi::cuda::zeros(
+            {columns}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
+        auto x = host.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device())),
+             q = ::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(columns))}, x.options().dtype(tyloi::tensor::kUInt8)),
              aligned = ::tyloi::cuda::empty_like(q);
         auto ra = ::tyloi::cuda::empty({a.out}, x.options()), rb = ::tyloi::cuda::empty({b.out}, x.options());
-        for (auto dtype : {::tyloi::kFloat32, ::tyloi::kFloat16}) {
-            std::vector<::tyloi::DenseTensor> guarded, output;
+        for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16}) {
+            std::vector<tyloi::tensor::DenseTensor> guarded, output;
             for (int layout = 0; layout < 2; ++layout)
                 for (int j = 0; j < 2; ++j) {
                     const auto count = j ? b.out : a.out;
@@ -397,9 +401,10 @@ void run_long_dense_pairs() {
                     {a.packed.data_ptr(), a.row_bytes, a.out, output[2 * layout].data_ptr(), a.type},
                     {b.packed.data_ptr(), b.row_bytes, b.out, output[2 * layout + 1].data_ptr(), b.type}};
                 if (layout)
-                    gg::matvec_group_m1_aligned(p, 2, columns, aligned.data_ptr(), dtype == ::tyloi::kFloat16, stream);
+                    gg::matvec_group_m1_aligned(p, 2, columns, aligned.data_ptr(), dtype == tyloi::tensor::kFloat16,
+                                                stream);
                 else
-                    gg::matvec_group(p, 2, columns, q.data_ptr(), nullptr, 1, dtype == ::tyloi::kFloat16, stream);
+                    gg::matvec_group(p, 2, columns, q.data_ptr(), nullptr, 1, dtype == tyloi::tensor::kFloat16, stream);
             }
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(stream, &graph.graph));
             TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphInstantiate(&graph.executable, graph.graph, 0));
@@ -407,7 +412,7 @@ void run_long_dense_pairs() {
             for (int step = 0; step < 2; ++step) {
                 for (int k = 0; k < columns; ++k)
                     host.data_ptr<float>()[k] = .13f * std::sin(float(k) * .173f + step);
-                x.copy_(host.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device())));
+                x.copy_(host.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device())));
                 gg::quantize_input(x.data_ptr<float>(), 1, columns, q.data_ptr(), stream);
                 gg::quantize_input_m1_aligned(x.data_ptr(), false, columns, aligned.data_ptr(), stream);
                 gg::matvec_q8(a.type, a.packed.data_ptr(), a.row_bytes, a.out, columns, q.data_ptr(), 1,
@@ -417,11 +422,11 @@ void run_long_dense_pairs() {
                 for (auto& value : output)
                     value.fill_(NAN);
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphLaunch(graph.executable, stream));
-                const ::tyloi::DenseTensor refs[] = {ra.to(dtype).to(::tyloi::kFloat32).cpu(),
-                                                     rb.to(dtype).to(::tyloi::kFloat32).cpu()};
+                const tyloi::tensor::DenseTensor refs[] = {ra.to(dtype).to(tyloi::tensor::kFloat32).cpu(),
+                                                           rb.to(dtype).to(tyloi::tensor::kFloat32).cpu()};
                 for (size_t j = 0; j < output.size(); ++j) {
-                    const auto actual = output[j].to(::tyloi::kFloat32).cpu(),
-                               guard = guarded[j].to(::tyloi::kFloat32).cpu();
+                    const auto actual = output[j].to(tyloi::tensor::kFloat32).cpu(),
+                               guard = guarded[j].to(tyloi::tensor::kFloat32).cpu();
                     require(guard.data_ptr<float>()[0] == -123.f &&
                                 guard.data_ptr<float>()[guard.numel() - 1] == -123.f,
                             "Long dense pair overwrote output guards");
@@ -432,7 +437,7 @@ void run_long_dense_pairs() {
                         const double delta = double(value) - ref;
                         error += delta * delta;
                         norm += double(ref) * ref;
-                        if (dtype == ::tyloi::kFloat16) {
+                        if (dtype == tyloi::tensor::kFloat16) {
                             // A reassociated FP32 sum can cross one FP16 rounding
                             // boundary. Permit at most one adjacent FP16 value.
                             const float ulp =
@@ -440,7 +445,7 @@ void run_long_dense_pairs() {
                             require(std::abs(delta) <= ulp, "Long dense pair exceeded one FP16 rounding step");
                         }
                     }
-                    if (dtype == ::tyloi::kFloat32) {
+                    if (dtype == tyloi::tensor::kFloat32) {
                         const double relative = std::sqrt(error / std::max(norm, 1.e-30));
                         require(relative <= 2.e-6, "Long dense pair changed projection beyond FP32 reduction error");
                         peak_relative = std::max(peak_relative, relative);

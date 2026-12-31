@@ -1,8 +1,11 @@
 #include "linear.h"
 #include "q6_group.h"
 #include "window.h"
-#include "routes/stream_plan.cuh"
+#include "engine/backends/cuda/kernels/moe/routed_snapshot.cuh"
 #include "compact/compact.h"
+namespace tyloi::cuda::gguf {
+namespace stream_plan_detail = ::tyloi::cuda::stream_plan_detail;
+}
 #include "engine/tensor/encoding/ggml/quant.h"
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "decode.cuh"
@@ -471,7 +474,6 @@ void reduce_moe_output(const float* pairs, const float* weights, std::int64_t to
             const auto function = moe_reduce_detail::reduce_float_pairs<Half, MultiWordMask>;
             function<<<blocks, 256, 0, stream>>>(pairs, weights, tokens, routes, columns, output, cpu_values, cpu_masks,
                                                  static_cast<const half*>(shared_f16));
-
         };
         if (cpu_masks && routes > 32)
             run.template operator()<true>();
@@ -497,7 +499,6 @@ void reduce_moe_output_shared_f32(const float* pairs, const float* weights, std:
         const auto function = moe_reduce_detail::reduce_half_pairs_shared_float<MultiWordMask>;
         function<<<blocks, 256, 0, stream>>>(pairs, weights, tokens, routes, columns, output, cpu_values, cpu_masks,
                                              shared);
-
     };
     if (cpu_masks && routes > 32)
         launch.template operator()<true>();
@@ -578,7 +579,6 @@ void submit_q8(const Input* input, std::int64_t tokens, std::int64_t columns, vo
     const auto kernel = count % 256 == 0 ? quantize_q8<Input, true> : quantize_q8<Input, false>;
     launch_dependent(true, kernel, blocks, 256, 0, stream, input, count, output);
     checked_launch();
-
 }
 } // namespace
 void quantize_input(const float* input, std::int64_t tokens, std::int64_t columns, void* packed, cudaStream_t stream) {
@@ -634,7 +634,6 @@ void matvec_interleaved(ggml_type type, const void* packed, std::uint64_t stride
             function<<<unsigned((rows + Outputs - 1) / Outputs), dim3(32, Warps), 0, stream>>>(
                 static_cast<const std::uint8_t*>(packed), stride, rows, int(columns), input, scales, output,
                 half_output);
-
         };
         if constexpr (Format == GGML_TYPE_IQ4_XS) {
             const int warps = canonical_iq4_k_warps(columns);
@@ -838,7 +837,6 @@ void matvec_group(const DenseProjection* projections, std::size_t count, std::in
                     const dim3 grid(next, unsigned(tokens / M));
                     launch_dependent(Format == GGML_TYPE_Q8_0, function, grid, dim3(32, BlockWarps), 0, stream, packet,
                                      int(columns), static_cast<const block_q8_1*>(native_input), half_output);
-
                 };
                 // Each warp reduces two rows. Up to sixteen tokens fit
                 // without changing the dot product or cross-warp reduction.
@@ -886,7 +884,6 @@ void matvec_group(const DenseProjection* projections, std::size_t count, std::in
             const auto function = project_dense_group<M>;
             function<<<blocks, dim3(32, 4), 0, stream>>>(
                 packet, int(columns), static_cast<const block_q8_1*>(native_input), interleaved_input, half_output);
-
         };
         if (tokens == 1)
             launch.template operator()<1>();
@@ -1042,7 +1039,6 @@ bool try_dense_cooperative(const void* packed, std::uint64_t stride, std::int64_
                         function<<<unsigned((rows + Outputs - 1) / Outputs), dim3(32, Warps), 0, stream>>>(
                             static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
                             static_cast<const block_q8_1*>(input), output, std::is_same_v<Output, half>);
-
                     };
                     dispatch_k_warps(warps, run);
                 };
@@ -1109,7 +1105,6 @@ bool try_dense_cooperative(const void* packed, std::uint64_t stride, std::int64_
                     Prefetch, function, unsigned((rows + Outputs - 1) / Outputs), dim3(32, Warps), 0, stream,
                     static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
                     static_cast<const block_q8_1*>(input), static_cast<void*>(output), std::is_same_v<Output, half>);
-
             };
             const int warps = Format == GGML_TYPE_IQ4_XS
                                   ? canonical_iq4_k_warps(columns)
@@ -1204,7 +1199,7 @@ void matvec_q8_typed(ggml_type type, const void* packed, std::uint64_t stride, s
             function<<<unsigned((rows + outputs - 1) / outputs), dim3(32, k_warps == 3 ? 3 : 4), 0, stream>>>(         \
                 static_cast<const std::uint8_t*>(packed), stride, int(rows), int(columns),                             \
                 static_cast<const block_q8_1*>(input), output, std::is_same_v<Output, half>);                          \
-                                                                \
+                                                                                                                       \
         } else if (try_dense_cooperative<GGML_TYPE_##name, Output>(packed, stride, rows, columns, input, tokens,       \
                                                                    output, stream)) {                                  \
         } else if (shared_rows) {                                                                                      \
@@ -1253,7 +1248,6 @@ void quantize_moe_hidden(const float* gate, const float* up, std::int64_t rows, 
     const auto launch = [&]<bool Half, bool Masked>() {
         swiglu_q8<Half, Masked><<<unsigned((rows * columns + 255) / 256), 256, 0, stream>>>(
             gate, up, rows * columns, limit, static_cast<block_q8_1*>(output), columns, active_slots);
-
     };
     const auto select = [&]<bool Half>() {
         if (active_slots)
@@ -1290,7 +1284,6 @@ void gate_up_swiglu_q8_f16(const void* gate, const void* up, int64_t gate_stride
         swiglu_paired_half_q8<decltype(interleaved)::value><<<unsigned((tokens * width + 255) / 256), 256, 0, stream>>>(
             static_cast<const half*>(gate), static_cast<const half*>(up), gate_stride, up_stride, tokens, width,
             static_cast<block_q8_1*>(quantized));
-
     };
     if (position_major)
         launch(std::true_type{});
@@ -1340,7 +1333,6 @@ void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses, std::uint6
                         addresses, stride, int(experts), int(rows), int(columns), ids, int(tokens * routes),
                         int(routes), static_cast<const block_q8_1*>(input), routed_input, output, preserve_missing,
                         groups);
-
             };
             if (items < 64 && Dot<Format>::qk <= 64)
                 invoke(std::integral_constant<int, 8>{});
@@ -1352,7 +1344,6 @@ void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses, std::uint6
                 project_q8<Format, true><<<unsigned((tokens * routes * rows + 3) / 4), dim3(32, 4), 0, stream>>>(
                     nullptr, addresses, stride, experts, rows, columns, ids, tokens, routes,
                     static_cast<const block_q8_1*>(input), routed_input, output, preserve_missing, false, groups);
-
             }
         };
         switch (type) {

@@ -19,17 +19,9 @@
 #include <utility>
 #include <vector>
 
-#include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <iostream>
 #include <memory>
-#include <stdexcept>
-#include <string_view>
-#include <utility>
-#include <vector>
 
 namespace tyloi::cuda::test::routed_host_lease_detail {
 
@@ -45,7 +37,7 @@ struct Fixture {
     std::weak_ptr<std::vector<std::byte>> reader_owner;
     std::shared_ptr<std::atomic_int> reads = std::make_shared<std::atomic_int>(0);
 
-    Fixture(Device device, bool host_only) {
+    Fixture(tensor::Device device, bool host_only) {
         cache = std::make_shared<weights::RoutedExpertCache>(0, total_bytes, 0, 0);
         bank = std::make_shared<weights::RoutedExpertBank>();
         bank->cache = cache;
@@ -121,7 +113,7 @@ struct Fixture {
 
 namespace tyloi::cuda::test {
 
-void verify_routed_host_leases(Device device) {
+void verify_routed_host_leases(tensor::Device device) {
     using namespace routed_host_lease_detail;
     {
         Fixture fixture(device, false);

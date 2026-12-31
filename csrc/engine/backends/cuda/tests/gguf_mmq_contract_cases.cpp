@@ -1,6 +1,6 @@
 #include "gguf_projection_cases.h"
 #include "gguf_storage_fixture.h"
-#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/load.h"
 #include <iostream>
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"
@@ -18,15 +18,15 @@ namespace gguf_mmq_contract_detail {
 using gguf_storage_test::require;
 using Source = gguf_storage_test::Source;
 
-void exact(const DenseTensor& actual, const DenseTensor& expected, const char* message) {
+void exact(const tensor::DenseTensor& actual, const tensor::DenseTensor& expected, const char* message) {
     const auto left = actual.cpu().contiguous(), right = expected.cpu().contiguous();
     require(left.sizes() == right.sizes() && left.scalar_type() == right.scalar_type() &&
                 left.nbytes() == right.nbytes() && !std::memcmp(left.data_ptr(), right.data_ptr(), left.nbytes()),
             message);
 }
 
-::tyloi::DenseTensor quantized_reference(const ::tyloi::DenseTensor& input) {
-    auto host = input.to(::tyloi::kFloat32).cpu().contiguous();
+tensor::DenseTensor quantized_reference(const tensor::DenseTensor& input) {
+    auto host = input.to(tensor::kFloat32).cpu().contiguous();
     const auto columns = host.size(-1), rows = host.numel() / columns;
     auto* data = host.data_ptr<float>();
     for (int64_t row = 0; row < rows; ++row)
@@ -43,9 +43,9 @@ void exact(const DenseTensor& actual, const DenseTensor& expected, const char* m
 }
 void products() {
     namespace mmq = tyloi::cuda::gguf::mmq;
-    const auto options = ::tyloi::TensorOptions()
-                             .device(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()))
-                             .dtype(::tyloi::kFloat32);
+    const auto options = tensor::TensorOptions()
+                             .device(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()))
+                             .dtype(tensor::kFloat32);
     for (auto format : {GGML_TYPE_Q2_0, GGML_TYPE_Q2_K, GGML_TYPE_IQ1_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS,
                         GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS,
                         GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q5_1})
@@ -59,20 +59,20 @@ void products() {
                 const auto guard = 128 * ggml_type_size(format);
                 auto packed = ::tyloi::cuda::zeros({w.packed.numel() + int64_t(guard)}, w.packed.options());
                 packed.narrow(0, 0, w.packed.numel()).copy_(w.packed);
-                auto x = ::tyloi::cuda::empty({17, columns}, options.device(::tyloi::kCPU));
+                auto x = ::tyloi::cuda::empty({17, columns}, options.device(tensor::kCPU));
                 for (int64_t i = 0; i < x.numel(); ++i)
                     x.data_ptr<float>()[i] = .1f * std::sin(float(i) * .17f);
-                x = x.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()));
-                auto ids = ::tyloi::cuda::arange(40, options.dtype(::tyloi::kInt32)).remainder(17).to(::tyloi::kInt32);
-                auto output_ids = (::tyloi::cuda::arange(40 + mmq::id_guard, options.dtype(::tyloi::kInt32)) * 17)
+                x = x.to(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()));
+                auto ids = ::tyloi::cuda::arange(40, options.dtype(tensor::kInt32)).remainder(17).to(tensor::kInt32);
+                auto output_ids = (::tyloi::cuda::arange(40 + mmq::id_guard, options.dtype(tensor::kInt32)) * 17)
                                       .remainder(40)
-                                      .to(::tyloi::kInt32)
+                                      .to(tensor::kInt32)
                                       .narrow(0, 0, 40);
-                auto bounds = ::tyloi::cuda::empty({3}, options.device(::tyloi::kCPU).dtype(::tyloi::kInt32));
+                auto bounds = ::tyloi::cuda::empty({3}, options.device(tensor::kCPU).dtype(tensor::kInt32));
                 bounds.data_ptr<int32_t>()[0] = 0;
                 bounds.data_ptr<int32_t>()[1] = 29;
                 bounds.data_ptr<int32_t>()[2] = 40;
-                bounds = bounds.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()));
+                bounds = bounds.to(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()));
                 auto q = ::tyloi::cuda::empty({int64_t(mmq::activation_bytes(40, columns))}, packed.options());
                 mmq::quantize(x.data_ptr<float>(), ids.data_ptr<int32_t>(), q.data_ptr(), int(format), columns, 40,
                               mfq_current_cuda_stream());
@@ -86,7 +86,7 @@ void products() {
                     const auto bytes = rows * w.row_bytes;
                     // Separate allocations and nonzero tails expose accidental use of
                     // a contiguous stride or an unguarded K over-read.
-                    std::array<::tyloi::DenseTensor, 2> scattered_weights;
+                    std::array<tensor::DenseTensor, 2> scattered_weights;
                     std::array<const void*, 2> table;
                     for (int e = 0; e < 2; ++e) {
                         scattered_weights[e] = ::tyloi::cuda::full({int64_t(bytes + guard)}, 0x7c, packed.options());
@@ -113,8 +113,8 @@ void products() {
                     }
                 }
                 auto dense = gguf::dequantize(w);
-                const auto selected = quantized_reference(x).index_select(0, ids.to(::tyloi::kInt64));
-                const auto scattered = output.index_select(0, output_ids.to(::tyloi::kInt64));
+                const auto selected = quantized_reference(x).index_select(0, ids.to(tensor::kInt64));
+                const auto scattered = output.index_select(0, output_ids.to(tensor::kInt64));
                 for (const auto [first, count, expert] : {std::tuple{0, 29, 0}, std::tuple{29, 11, 1}}) {
                     const auto input = selected.narrow(0, first, count),
                                weight = dense.narrow(0, expert * rows, rows).transpose(0, 1);
@@ -132,22 +132,22 @@ void products() {
 }
 
 void scatter_output() {
-    const auto device = Device(kCUDA, mfq_current_cuda_device());
-    const auto host = TensorOptions().device(kCPU);
+    const auto device = tensor::Device(tensor::kCUDA, mfq_current_cuda_device());
+    const auto host = tensor::TensorOptions().device(tensor::kCPU);
     constexpr int rows = 19, slots = 31;
-    auto ids = cuda::empty({rows}, host.dtype(kInt32));
+    auto ids = cuda::empty({rows}, host.dtype(tensor::kInt32));
     for (int i = 0; i < rows; ++i)
         ids.data_ptr<int32_t>()[i] = (17 * i + 7) % slots;
     ids = ids.to(device);
     for (int width : {132, 139})
         for (int offset : {0, 1}) {
-            auto x = cuda::empty({rows * width + offset}, host.dtype(kFloat32));
+            auto x = cuda::empty({rows * width + offset}, host.dtype(tensor::kFloat32));
             for (int i = 0; i < x.numel(); ++i)
                 x.data_ptr<float>()[i] = std::sin(.113f * i);
             auto source = x.to(device).narrow(0, offset, rows * width).reshape({rows, width});
-            auto result = cuda::zeros({slots, width}, source.options().dtype(kFloat16));
+            auto result = cuda::zeros({slots, width}, source.options().dtype(tensor::kFloat16));
             auto expected = cuda::zeros({slots, width}, result.options());
-            expected.index_copy_(0, ids.to(kInt64), source.to(kFloat16));
+            expected.index_copy_(0, ids.to(tensor::kInt64), source.to(tensor::kFloat16));
             gguf::mmq::scatter(source.data_ptr<float>(), result.data_ptr(), ids.data_ptr<int32_t>(), rows, width,
                                mfq_current_cuda_stream(), true);
             require(std::memcmp(expected.cpu().data_ptr(), result.cpu().data_ptr(), slots * width * 2) == 0,
@@ -157,9 +157,9 @@ void scatter_output() {
 
 void scatter() {
     namespace mmq = tyloi::cuda::gguf::mmq;
-    const auto options = ::tyloi::TensorOptions()
-                             .device(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()))
-                             .dtype(::tyloi::kFloat32);
+    const auto options = tensor::TensorOptions()
+                             .device(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()))
+                             .dtype(tensor::kFloat32);
     constexpr int tokens = 17, routes = 3, slots = tokens * routes, first = 7, count = 35, rows = 256;
     for (auto format : {GGML_TYPE_Q2_0, GGML_TYPE_Q2_K, GGML_TYPE_IQ1_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS,
                         GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS,
@@ -173,20 +173,20 @@ void scatter() {
         auto packed = ::tyloi::cuda::zeros({weight.packed.numel() + 128 * int64_t(ggml_type_size(format))},
                                            weight.packed.options());
         packed.narrow(0, 0, weight.packed.numel()).copy_(weight.packed);
-        auto x = ::tyloi::cuda::empty({tokens, columns}, options.device(::tyloi::kCPU));
+        auto x = ::tyloi::cuda::empty({tokens, columns}, options.device(tensor::kCPU));
         for (int64_t i = 0; i < x.numel(); ++i)
             x.data_ptr<float>()[i] = .1f * std::sin(float(i) * .17f);
-        x = x.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()));
-        auto inverse = ::tyloi::cuda::empty({slots}, options.device(::tyloi::kCPU).dtype(::tyloi::kInt32));
+        x = x.to(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()));
+        auto inverse = ::tyloi::cuda::empty({slots}, options.device(tensor::kCPU).dtype(tensor::kInt32));
         auto indices = ::tyloi::cuda::empty_like(inverse);
         for (int slot = 0; slot < slots; ++slot) {
             const int compact = (slot * 13 + 5) % slots;
             inverse.data_ptr<int32_t>()[slot] = compact;
             indices.data_ptr<int32_t>()[compact] = slot / routes;
         }
-        inverse = inverse.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()));
-        indices = indices.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()));
-        const auto qoptions = options.dtype(::tyloi::kUInt8);
+        inverse = inverse.to(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()));
+        indices = indices.to(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()));
+        const auto qoptions = options.dtype(tensor::kUInt8);
         auto scattered = ::tyloi::cuda::full({int64_t(mmq::activation_bytes(slots, columns))}, 0xa5, qoptions);
         auto gathered = ::tyloi::cuda::full(scattered.sizes(), 0xa5, qoptions);
         mmq::quantize_scatter(x.data_ptr<float>(), inverse.data_ptr<int32_t>(), scattered.data_ptr(), int(format),
@@ -206,8 +206,8 @@ void scatter() {
         }
         for (int i = 0; i < mmq::id_guard; ++i)
             require(!ids.data_ptr<int32_t>()[2 * slots + i], "Nonzero routed output guard");
-        auto x16 = x.to(::tyloi::kFloat16);
-        auto widened = x16.to(::tyloi::kFloat32);
+        auto x16 = x.to(tensor::kFloat16);
+        auto widened = x16.to(tensor::kFloat32);
         auto direct16 = ::tyloi::cuda::full(scattered.sizes(), 0xa5, qoptions);
         auto widened32 = ::tyloi::cuda::full(scattered.sizes(), 0xa5, qoptions);
         mmq::quantize_scatter(x16.data_ptr(), inverse.data_ptr<int32_t>(), direct16.data_ptr(), int(format), columns,
@@ -223,12 +223,12 @@ void scatter() {
         auto compact = ::tyloi::cuda::full({int64_t(mmq::activation_bytes(count, columns))}, 0xa5, qoptions);
         mmq::quantize(x.data_ptr<float>(), indices.data_ptr<int32_t>() + first, compact.data_ptr(), int(format),
                       columns, count, mfq_current_cuda_stream());
-        auto bounds = ::tyloi::cuda::empty({3}, options.device(::tyloi::kCPU).dtype(::tyloi::kInt32));
+        auto bounds = ::tyloi::cuda::empty({3}, options.device(tensor::kCPU).dtype(tensor::kInt32));
         bounds.data_ptr<int32_t>()[0] = 0;
         bounds.data_ptr<int32_t>()[1] = 19;
         bounds.data_ptr<int32_t>()[2] = count;
-        bounds = bounds.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()));
-        auto identity = ::tyloi::cuda::arange(count + mmq::id_guard, options.dtype(::tyloi::kInt32));
+        bounds = bounds.to(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()));
+        auto identity = ::tyloi::cuda::arange(count + mmq::id_guard, options.dtype(tensor::kInt32));
         auto expected = ::tyloi::cuda::full({count, rows}, NAN, options),
              actual = ::tyloi::cuda::full({count, rows}, NAN, options);
         mmq::Context context;
@@ -276,11 +276,11 @@ void scatter() {
 }
 void compact_gather() {
     namespace mmq = tyloi::cuda::gguf::mmq;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kUInt8);
+    const auto options = tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kUInt8);
     for (int experts : {1, 5, 16}) {
         mmq::Copy jobs[3];
-        std::array<::tyloi::DenseTensor, 3> expected, destinations;
-        std::vector<::tyloi::DenseTensor> sources;
+        std::array<tensor::DenseTensor, 3> expected, destinations;
+        std::vector<tensor::DenseTensor> sources;
         for (int role = 0; role < 3; ++role) {
             auto& job = jobs[role];
             job.bytes = role == 0 ? 4111 : role == 1 ? 4099 : 19;
@@ -288,7 +288,7 @@ void compact_gather() {
             job.stride = job.bytes + job.offset + 23;
             job.guard_bytes = 7 + role * 6;
             expected[role] = ::tyloi::cuda::full({int64_t(experts * job.stride + job.guard_bytes)}, 0xa5, options);
-            destinations[role] = expected[role].to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device()));
+            destinations[role] = expected[role].to(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()));
             job.destination = destinations[role].data_ptr();
             for (int e = 0; e < experts; ++e) {
                 if (e % 3 == 0) {
@@ -299,7 +299,7 @@ void compact_gather() {
                 auto host = ::tyloi::cuda::empty({int64_t(job.bytes + offset)}, options);
                 for (int i = 0; i < host.numel(); ++i)
                     host.data_ptr<uint8_t>()[i] = uint8_t(i * 29 + e * 7 + role);
-                sources.push_back(host.to(::tyloi::Device(::tyloi::kCUDA, mfq_current_cuda_device())));
+                sources.push_back(host.to(tensor::Device(tensor::kCUDA, mfq_current_cuda_device())));
                 job.source[e] = sources.back().data_ptr<uint8_t>() + offset;
                 std::memcpy(expected[role].data_ptr<uint8_t>() + e * job.stride + job.offset,
                             host.data_ptr<uint8_t>() + offset, job.bytes);
@@ -329,7 +329,7 @@ double metric(const weights::RoutedExpertCache& cache, const char* name) {
 
 void inplace_prefill(Executor& executor) {
     namespace mmq = tyloi::cuda::gguf::mmq;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     constexpr int experts = 4, tokens = 67, routes = 3, width = 1024, hidden = 512;
     // Gate/Up and Down must each support scattered canonical MMQ matrices.
     if (!mmq::direct_fits(GGML_TYPE_IQ3_XXS, hidden, width, device.index) ||
@@ -346,7 +346,7 @@ void inplace_prefill(Executor& executor) {
         const int out = role == 2 ? width : hidden, in = role == 2 ? hidden : width;
         const auto type = role == 2 ? GGML_TYPE_Q2_0 : GGML_TYPE_IQ3_XXS;
         source.add(names[role], {experts * out, in}, type);
-        auto image = weights::load_gguf(source, names[role], Device(kCPU));
+        auto image = weights::load_gguf(source, names[role], tensor::Device(tensor::kCPU));
         const auto backing = image.packed;
         image.packed = {};
         image.out = out;
@@ -380,22 +380,24 @@ void inplace_prefill(Executor& executor) {
             "MMQ fixture did not populate the shared GPU cache within its budget");
     const auto transferred = cache->streamed_bytes();
     const auto reads = metric(*cache, "ssd_expert_read_count");
-    const auto options = TensorOptions{}.device(device);
-    auto input = cuda::full({tokens, width}, .0001, options.dtype(kFloat16));
-    const auto ids = cuda::arange(tokens * routes, options.dtype(kInt32)).remainder(experts).reshape({tokens, routes});
-    const auto scores = cuda::full({tokens, routes}, 1. / routes, options.dtype(kFloat32));
+    const auto options = tensor::TensorOptions{}.device(device);
+    auto input = cuda::full({tokens, width}, .0001, options.dtype(tensor::kFloat16));
+    const auto ids =
+        cuda::arange(tokens * routes, options.dtype(tensor::kInt32)).remainder(experts).reshape({tokens, routes});
+    const auto scores = cuda::full({tokens, routes}, 1. / routes, options.dtype(tensor::kFloat32));
     const auto rows = weights::group_expert_rows(ids, experts);
 
     // Explicitly compare one product with the same resident pointers that the
     // direct prefill branch consumes. This verifies the scattered execution
     // path independently of the removed private in-place byte counter.
     const auto& gate = banks[0]->image;
-    const auto input_float = input.to(kFloat32);
-    auto quantized = cuda::empty({std::int64_t(mmq::activation_bytes(tokens * routes, width))}, options.dtype(kUInt8));
-    auto indexes = rows.indices().inputs.to(kInt32);
+    const auto input_float = input.to(tensor::kFloat32);
+    auto quantized =
+        cuda::empty({std::int64_t(mmq::activation_bytes(tokens * routes, width))}, options.dtype(tensor::kUInt8));
+    auto indexes = rows.indices().inputs.to(tensor::kInt32);
     mmq::quantize(input_float.data_ptr<float>(), indexes.data_ptr<std::int32_t>(), quantized.data_ptr(), gate.type,
                   width, tokens * routes, mfq_current_cuda_stream());
-    auto host_bounds = cuda::empty({experts + 1}, options.device(kCPU).dtype(kInt32));
+    auto host_bounds = cuda::empty({experts + 1}, options.device(tensor::kCPU).dtype(tensor::kInt32));
     std::array<const void*, experts> pointers{};
     std::int64_t maximum = 0;
     for (int index = 0; index < experts; ++index) {
@@ -406,16 +408,17 @@ void inplace_prefill(Executor& executor) {
     }
     host_bounds.data_ptr<std::int32_t>()[experts] = tokens * routes;
     const auto bounds = host_bounds.to(device);
-    const auto identity = cuda::arange(tokens * routes + mmq::id_guard, options.dtype(kInt32));
+    const auto identity = cuda::arange(tokens * routes + mmq::id_guard, options.dtype(tensor::kInt32));
     const auto guard = 128 * ggml_type_size(gate.type);
-    auto gathered = cuda::empty({std::int64_t(experts * banks[0]->expert_bytes + guard)}, options.dtype(kUInt8));
+    auto gathered =
+        cuda::empty({std::int64_t(experts * banks[0]->expert_bytes + guard)}, options.dtype(tensor::kUInt8));
     mmq::Copy copy[3]{};
     std::copy(pointers.begin(), pointers.end(), copy[0].source);
     copy[0].destination = gathered.data_ptr();
     copy[0].bytes = copy[0].stride = banks[0]->expert_bytes;
     copy[0].guard_bytes = guard;
     mmq::gather(copy, experts, mfq_current_cuda_stream());
-    auto contiguous = cuda::full({tokens * routes, hidden}, NAN, options.dtype(kFloat32));
+    auto contiguous = cuda::full({tokens * routes, hidden}, NAN, options.dtype(tensor::kFloat32));
     auto direct = cuda::empty_like(contiguous);
     mmq::Context context;
     mmq::Product product{gathered.data_ptr(),
@@ -438,14 +441,15 @@ void inplace_prefill(Executor& executor) {
     context.run(product, mfq_current_cuda_stream());
     exact(direct, contiguous, "resident address-table MMQ changed contiguous product bits");
 
-    const std::array gate_up{Tensor(banks[0]), Tensor(banks[1])};
-    const Tensor down(banks[2]);
+    const std::array gate_up{tensor::Tensor(banks[0]), tensor::Tensor(banks[1])};
+    const tensor::Tensor down(banks[2]);
     const auto run = [&] {
-        weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, tokens, ::tyloi::ops::MlpActivation::silu_gated,
-                                   true);
+        weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids), 0, tokens,
+                                   ::tyloi::ops::MlpActivation::silu_gated, true);
         ::tyloi::ops::ExpertSpec spec;
-        return ::tyloi::ops::Ffn::combine(::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch, spec),
-                                          Tensor(scores), {})
+        return ::tyloi::ops::Ffn::combine(
+                   ::tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch, spec),
+                   tensor::Tensor(scores), {})
             .dense();
     };
     // A defined result confirms this geometry is accepted by the actual fused
@@ -469,7 +473,7 @@ void inplace_prefill(Executor& executor) {
     }
     require(cache->streamed_bytes() == transferred && metric(*cache, "ssd_expert_read_count") == reads,
             "resident direct MMQ reread or reuploaded already resident expert images");
-    const auto values = actual.to(kFloat32);
+    const auto values = actual.to(tensor::kFloat32);
     bool nonzero = false;
     for (std::int64_t i = 0; i < values.numel(); ++i) {
         const auto value = values.data_ptr<float>()[i];

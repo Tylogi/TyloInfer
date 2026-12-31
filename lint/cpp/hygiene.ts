@@ -5,7 +5,9 @@ import {
   headerPattern,
   hygieneRules as rules,
   testPattern,
+  unitPattern,
   type Diagnostic,
+  type Graph,
 } from './rules.ts';
 
 // Treat CMake quotes and bracket arguments as single tokens, including embedded '#' and ')'.
@@ -67,7 +69,253 @@ function environmentLines(source: string): Set<number> {
   return lines;
 }
 
-export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
+const realHeaderPattern = /\.(?:h|hpp|cuh)$/;
+
+function stemOf(file: string): string {
+  return file.replace(/\.[^/.]+$/, '');
+}
+
+function hasIncludeGuard(source: string): boolean {
+  const code = maskCpp(source.replace(/^\uFEFF/, ''));
+  const lines = code
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const first = lines[0];
+  if (!first) return true;
+  if (/^#\s*pragma\s+once\b/.test(first)) return true;
+  const ifndef = /^#\s*ifndef\s+([A-Za-z_]\w*)\b/.exec(first);
+  if (ifndef) {
+    const macro = ifndef[1]!;
+    return lines.slice(1, 4).some((line) => new RegExp(`^#\\s*define\\s+${macro}\\b`).test(line));
+  }
+  return false;
+}
+
+function topLevelIncludes(source: string) {
+  const splices: number[] = [];
+  let removed = 0;
+  const logical = source.replace(/\\\r?\n/g, (match, offset: number) => {
+    splices.push(offset - removed);
+    removed += match.length;
+    return '';
+  });
+  const masked = maskCpp(logical);
+  const rawLines = logical.split('\n');
+  const maskedLines = masked.split('\n');
+  const results: { name: string; line: number; depth: number }[] = [];
+  let depth = 0;
+  let offset = 0;
+  let splice = 0;
+  for (let i = 0; i < maskedLines.length; i++) {
+    while (splice < splices.length && splices[splice]! <= offset) splice++;
+    const line = maskedLines[i]!;
+    const trimmed = line.trim();
+    if (/^#\s*if(?:n?def)?\b/.test(trimmed)) {
+      depth++;
+    } else if (/^#\s*endif\b/.test(trimmed)) {
+      depth = Math.max(0, depth - 1);
+    } else {
+      const match = /^[^\S\n]*#[^\S\n]*include[^\S\n]*(?:"[^"\n]+"|<[^>\n]+>)/.exec(line);
+      if (match) {
+        const raw = rawLines[i]!;
+        const start = raw.search(/["<]/);
+        const end = raw.lastIndexOf(raw[start] === '<' ? '>' : '"');
+        if (start >= 0 && end > start) {
+          results.push({
+            name: raw.slice(start + 1, end).replaceAll('\\', '/'),
+            line: i + 1 + splice,
+            depth,
+          });
+        }
+      }
+    }
+    offset += rawLines[i]!.length + 1;
+  }
+  return results;
+}
+
+function headerGovernance(files: ReadonlyMap<string, string>, graph?: Graph): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const allHeaders = new Set<string>();
+  const byBasename = new Map<string, string[]>();
+  let cmakeText = '';
+  let hasUnits = false;
+
+  for (const [file, source] of files) {
+    if (cmakePattern.test(file)) {
+      cmakeText += source + '\n';
+      continue;
+    }
+    if (unitPattern.test(file)) hasUnits = true;
+    if (realHeaderPattern.test(file)) {
+      allHeaders.add(file);
+      const base = posix.basename(file);
+      const list = byBasename.get(base) ?? [];
+      list.push(file);
+      byBasename.set(base, list);
+    }
+  }
+
+  const includers = new Map<string, Set<string>>();
+  const outgoing = new Map<string, Set<string>>();
+  const multiIncluded = new Set<string>();
+
+  for (const [file, source] of files) {
+    if (cmakePattern.test(file)) continue;
+    const perFileCounts = new Map<string, number>();
+    const addEdge = (target: string) => {
+      if (target === file || !allHeaders.has(target)) return;
+      const set = includers.get(target) ?? new Set<string>();
+      set.add(file);
+      includers.set(target, set);
+      const out = outgoing.get(file) ?? new Set<string>();
+      out.add(target);
+      outgoing.set(file, out);
+    };
+    for (const edge of graph?.get(file) ?? []) {
+      if (edge.kind === 'local') addEdge(edge.target);
+    }
+    const dir = posix.dirname(file);
+    for (const { name } of includes(source)) {
+      const base = posix.basename(name);
+      const normalized = name.startsWith('.') ? posix.normalize(posix.join(dir, name)) : name;
+      for (const candidate of byBasename.get(base) ?? []) {
+        if (candidate === file) continue;
+        if (
+          candidate === name ||
+          candidate === normalized ||
+          candidate.endsWith('/' + name) ||
+          candidate.endsWith('/' + normalized)
+        ) {
+          addEdge(candidate);
+          const count = (perFileCounts.get(candidate) ?? 0) + 1;
+          perFileCounts.set(candidate, count);
+          if (count > 1) multiIncluded.add(candidate);
+        }
+      }
+    }
+  }
+
+  const cmakeMentioned = new Set<string>();
+  if (cmakeText) {
+    for (const header of allHeaders) {
+      if (cmakeText.includes(posix.basename(header))) cmakeMentioned.add(header);
+    }
+  }
+
+  const reachable = new Set<string>();
+  if (graph && hasUnits) {
+    const queue: string[] = [];
+    for (const file of files.keys()) {
+      if (
+        unitPattern.test(file) ||
+        cmakeMentioned.has(file) ||
+        rules.publicEntrypointHeader.test(file) ||
+        rules.headerGuardExempt.some((pattern) => pattern.test(file))
+      ) {
+        reachable.add(file);
+        queue.push(file);
+      }
+    }
+    for (let i = 0; i < queue.length; i++) {
+      for (const next of outgoing.get(queue[i]!) ?? []) {
+        if (!reachable.has(next)) {
+          reachable.add(next);
+          queue.push(next);
+        }
+      }
+    }
+  }
+
+  for (const [file, source] of files) {
+    if (file.startsWith('backends/hip/') || cmakePattern.test(file)) continue;
+    if (!rules.duplicateIncludeExempt.test(file)) {
+      const seen = new Set<string>();
+      for (const { name, line, depth } of topLevelIncludes(source)) {
+        if (depth !== 0) continue;
+        const base = posix.basename(name);
+        const isMulti = (byBasename.get(base) ?? []).some((candidate) =>
+          multiIncluded.has(candidate),
+        );
+        if (isMulti) continue;
+        if (seen.has(name)) {
+          diagnostics.push({
+            rule: 'C4',
+            file,
+            line,
+            summary: 'duplicate include ' + name,
+          });
+        } else {
+          seen.add(name);
+        }
+      }
+    }
+
+    if (!realHeaderPattern.test(file)) continue;
+    const exemptGuard = rules.headerGuardExempt.some((pattern) => pattern.test(file));
+    if (!exemptGuard && !multiIncluded.has(file)) {
+      const nonComment = maskCpp(source.replace(/^\uFEFF/, '')).trim();
+      if (nonComment.length > 0 && !hasIncludeGuard(source)) {
+        diagnostics.push({
+          rule: 'C4',
+          file,
+          line: 1,
+          summary: 'header missing include guard',
+        });
+      }
+    }
+
+    if (!graph) continue;
+    if (hasUnits && !reachable.has(file)) {
+      diagnostics.push({
+        rule: 'C4',
+        file,
+        line: 1,
+        summary: 'unused header',
+      });
+      continue;
+    }
+
+    if (
+      !file.startsWith('engine/') ||
+      testPattern.test(file) ||
+      rules.publicEntrypointHeader.test(file) ||
+      cmakeMentioned.has(file)
+    ) {
+      continue;
+    }
+    const refs = includers.get(file);
+    if (!refs || refs.size !== 1) continue;
+    const sole = [...refs][0]!;
+    if (unitPattern.test(sole) && stemOf(sole) === stemOf(file)) {
+      diagnostics.push({
+        rule: 'C4',
+        file,
+        line: 1,
+        summary: 'header is only included by its own source',
+        evidence: [sole],
+      });
+      continue;
+    }
+    if (multiIncluded.has(file) || rules.microHeaderExempt.some((pattern) => pattern.test(file)))
+      continue;
+    const lines =
+      source.length === 0 ? 0 : source.split('\n').length - Number(source.endsWith('\n'));
+    if (lines > 0 && lines <= rules.microHeaderMaxLines) {
+      diagnostics.push({
+        rule: 'C4',
+        file,
+        line: 1,
+        summary: 'single-consumer micro-header',
+        evidence: [sole],
+      });
+    }
+  }
+  return diagnostics;
+}
+
+export function hygiene(files: ReadonlyMap<string, string>, graph?: Graph): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const names = new Map<string, string>();
   const skips = new Set<string>();
@@ -149,6 +397,7 @@ export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
       }
     }
   }
+  diagnostics.push(...headerGovernance(files, graph));
   return diagnostics;
 }
 

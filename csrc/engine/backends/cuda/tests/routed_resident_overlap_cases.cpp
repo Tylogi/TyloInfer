@@ -38,15 +38,6 @@
 #include "engine/backends/cuda/executor/residency/image_provider.h"
 #include "engine/backends/cuda/executor/residency/tq/routed.h"
 
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstring>
-#include <iostream>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <vector>
 
 namespace tyloi::cuda::test {
 namespace resident_overlap_detail {
@@ -56,8 +47,8 @@ void require(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
-void close(const DenseTensor& actual, const DenseTensor& expected) {
-    const auto a = actual.to(kFloat32).cpu(), e = expected.to(kFloat32).cpu();
+void close(const tensor::DenseTensor& actual, const tensor::DenseTensor& expected) {
+    const auto a = actual.to(tensor::kFloat32).cpu(), e = expected.to(tensor::kFloat32).cpu();
     require(a.sizes() == e.sizes(), "resident overlap output shape differs");
     float error = 0, peak = 0;
     for (std::int64_t i = 0; i < a.numel(); ++i) {
@@ -72,21 +63,21 @@ void close(const DenseTensor& actual, const DenseTensor& expected) {
                                  " tolerance=" + std::to_string(tolerance));
 }
 
-Tensor bank(const std::shared_ptr<weights::RoutedExpertCache>& storage, const std::shared_ptr<TqCache>& tq,
-            const std::shared_ptr<TqTable>& table, Device device, int kind, int outputs, bool permanent,
-            const std::string& role) {
+tensor::Tensor bank(const std::shared_ptr<weights::RoutedExpertCache>& storage, const std::shared_ptr<TqCache>& tq,
+                    const std::shared_ptr<encoding::TqTable>& table, tensor::Device device, int kind, int outputs,
+                    bool permanent, const std::string& role) {
     const auto name = "model.block.0.mlp.experts." + role + ".weight";
     if (kind == 1) {
         // Trim the provided eight-expert source to this fixture's four expert
         // identities, preserving its per-row 3/4-bit payloads for joined GU.
         auto wire = std::make_shared<std::vector<std::uint8_t>>(table->slice_rows(0, experts * outputs));
-        auto segment =
-            std::make_shared<TqRows>(wire->size(), [wire](std::uint64_t offset, std::byte* target, std::size_t bytes) {
+        auto segment = std::make_shared<encoding::TqRows>(
+            wire->size(), [wire](std::uint64_t offset, std::byte* target, std::size_t bytes) {
                 if (offset > wire->size() || bytes > wire->size() - offset)
                     throw std::out_of_range("resident overlap TQ source read");
                 std::memcpy(target, wire->data() + offset, bytes);
             });
-        auto source = std::make_shared<TqTable>(std::vector{segment}, width, experts * outputs, wire->size());
+        auto source = std::make_shared<encoding::TqTable>(std::vector{segment}, width, experts * outputs, wire->size());
         source->prepare_routed_metadata();
         auto result = std::make_shared<TqBank>();
         result->cache = tq;
@@ -94,7 +85,7 @@ Tensor bank(const std::shared_ptr<weights::RoutedExpertCache>& storage, const st
         result->experts = experts;
         result->input = width;
         result->out = outputs;
-        return Tensor(std::move(result));
+        return tensor::Tensor(std::move(result));
     }
     auto result = std::make_shared<GgmlExpertBank>();
     result->cache = storage;
@@ -125,10 +116,10 @@ Tensor bank(const std::shared_ptr<weights::RoutedExpertCache>& storage, const st
             std::memcpy(target, bytes->data() + offset, size);
         },
         {}, permanent);
-    return Tensor(std::move(result));
+    return tensor::Tensor(std::move(result));
 }
 
-void masked_projection(const Tensor& weight, const DenseTensor& ids, Device device) {
+void masked_projection(const tensor::Tensor& weight, const tensor::DenseTensor& ids, tensor::Device device) {
     const auto tokens = ids.size(0), routes = ids.size(1);
     require(supports_indexed_expert_mask(weight, tokens, routes),
             "indexed expert operator did not expose its masked-output contract");
@@ -136,23 +127,24 @@ void masked_projection(const Tensor& weight, const DenseTensor& ids, Device devi
     const std::array<std::int64_t, experts> all{0, 1, 2, 3};
     auto prepared = images->cache->prepare(*images, all);
     prepared.wait();
-    auto addresses = cuda::empty({experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    auto addresses = cuda::empty({experts}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64));
     for (int expert = 0; expert < experts; ++expert)
         addresses.data_ptr<std::int64_t>()[expert] =
             reinterpret_cast<std::intptr_t>(prepared.images[expert].data_ptr());
     const auto rows = weights::group_expert_rows(ids, experts, true);
     const auto host_ids = ids.cpu();
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     for (const bool routed : {false, true}) {
         const auto input =
             routed ? cuda::full({tokens, routes, width}, .0125, options) : cuda::full({tokens, width}, .0125, options);
-        const auto full = project_indexed_experts(weight, addresses.to(device), rows, input).to(kFloat32).cpu();
+        const auto full = project_indexed_experts(weight, addresses.to(device), rows, input).to(tensor::kFloat32).cpu();
         for (const unsigned mask : {0u, 5u, 10u}) {
             auto selected = addresses.clone();
             for (int expert = 0; expert < experts; ++expert)
                 if (!(mask & (1u << expert)))
                     selected.data_ptr<std::int64_t>()[expert] = 0;
-            const auto actual = project_indexed_experts(weight, selected.to(device), rows, input).to(kFloat32).cpu();
+            const auto actual =
+                project_indexed_experts(weight, selected.to(device), rows, input).to(tensor::kFloat32).cpu();
             auto expected = full.clone();
             for (int slot = 0; slot < tokens * routes; ++slot) {
                 const bool present = mask & (1u << host_ids.data_ptr<std::int32_t>()[slot]);
@@ -172,10 +164,10 @@ void masked_projection(const Tensor& weight, const DenseTensor& ids, Device devi
 
 } // namespace resident_overlap_detail
 
-void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Executor& executor) {
+void verify_routed_resident_overlap(const std::shared_ptr<encoding::TqTable>& table, Executor& executor) {
     using namespace resident_overlap_detail;
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     // This fixture checks the two GPU partitions. Host expert execution and
     // its third partition have independent numerical and ownership tests.
     struct Case {
@@ -211,7 +203,7 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                                   test.activation == ::tyloi::ops::MlpActivation::silu_gated;
             auto storage = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
             auto tq = std::make_shared<TqCache>(storage, executor.tq());
-            std::vector<Tensor> gate_up;
+            std::vector<tensor::Tensor> gate_up;
             for (std::size_t role = 0; role < test.gate_up.size(); ++role)
                 gate_up.push_back(bank(storage, tq, table, device, test.gate_up[role],
                                        test.gate_up.size() == 1 ? 2 * width : width, permanent_roles & (1u << role),
@@ -220,7 +212,7 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                                                                 : "gate"));
             const auto down =
                 bank(storage, tq, table, device, test.down, width, permanent_roles & (1u << gate_up.size()), "down");
-            std::vector<Tensor> projections = gate_up;
+            std::vector<tensor::Tensor> projections = gate_up;
             projections.push_back(down);
             std::vector<const weights::RoutedExpertBank*> banks;
             std::size_t budget = 0;
@@ -255,7 +247,7 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                 }
             }
             auto input = cuda::full({tokens, width}, .0125, options);
-            auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(kFloat32));
+            auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(tensor::kFloat32));
             const auto host_routes = [tokens](int shift) {
                 std::vector<std::int32_t> result{0, 1, 2, 2, 1, 0, 1, 0, 2};
                 result.resize(tokens * routes);
@@ -263,7 +255,7 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                     expert = (expert + shift) % experts;
                 return result;
             };
-            auto ids = cuda::tensor(host_routes(0), options.dtype(kInt32)).reshape({tokens, routes});
+            auto ids = cuda::tensor(host_routes(0), options.dtype(tensor::kInt32)).reshape({tokens, routes});
             for (std::size_t role = 0; role < projections.size(); ++role) {
                 const auto kind = role == gate_up.size() ? test.down : test.gate_up[role];
                 const auto joined = projections[role].size(1) == 2 * width;
@@ -272,10 +264,10 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                     tested_masks[kind][joined] = true;
                 }
             }
-            const std::array shared_gate_up{Tensor(cuda::full({width, width}, .01, options)),
-                                            Tensor(cuda::full({width, width}, .015, options))};
-            const Tensor shared_down(cuda::full({width, width}, .005, options));
-            const Tensor shared_gate(cuda::full({1, width}, .01, options));
+            const std::array shared_gate_up{tensor::Tensor(cuda::full({width, width}, .01, options)),
+                                            tensor::Tensor(cuda::full({width, width}, .015, options))};
+            const tensor::Tensor shared_down(cuda::full({width, width}, .005, options));
+            const tensor::Tensor shared_gate(cuda::full({1, width}, .01, options));
             const auto run = [&] {
                 if (test.trace) {
                     const auto traced = ::tyloi::cuda::ops::routed_geglu(input, ids, gate_up[0], down, true);
@@ -284,18 +276,20 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                     return std::array{moe_weighted_reduce_cuda(traced.pairs.dense(), scores), traced.gate_up.dense(),
                                       traced.hidden.dense()};
                 }
-                weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, tokens, test.activation);
+                weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids), 0, tokens, test.activation);
                 if (test.shared)
-                    return std::array{tyloi::ops::Ffn::routed_shared(Tensor(input), Tensor(scores), batch,
-                                                                     shared_gate_up, shared_down, Tensor(input),
-                                                                     shared_gate, {.activation = test.activation})
+                    return std::array{tyloi::ops::Ffn::routed_shared(tensor::Tensor(input), tensor::Tensor(scores),
+                                                                     batch, shared_gate_up, shared_down,
+                                                                     tensor::Tensor(input), shared_gate,
+                                                                     {.activation = test.activation})
                                           .dense(),
-                                      DenseTensor{}, DenseTensor{}};
-                return std::array{tyloi::ops::Ffn::combine(tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch,
-                                                                                   {.activation = test.activation}),
-                                                           Tensor(scores), {})
-                                      .dense(),
-                                  DenseTensor{}, DenseTensor{}};
+                                      tensor::DenseTensor{}, tensor::DenseTensor{}};
+                return std::array{
+                    tyloi::ops::Ffn::combine(tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores),
+                                                                     batch, {.activation = test.activation}),
+                                             tensor::Tensor(scores), {})
+                        .dense(),
+                    tensor::DenseTensor{}, tensor::DenseTensor{}};
             };
             const auto observe_once = [&](auto work) {
                 const std::array request_rows{tokens};
@@ -314,7 +308,7 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                 const auto host = ids.cpu();
                 for (int expert = 0; expert < experts; ++expert)
                     require(std::abs(heat.scores[expert] -
-                                     engine::expert_prefill_usage(
+                                     weights::expert_prefill_usage(
                                          std::count(host.data_ptr<std::int32_t>(),
                                                     host.data_ptr<std::int32_t>() + host.numel(), expert),
                                          tokens)) < 1e-6f,
@@ -324,10 +318,12 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
             // accept any complete resident subset without pinning an all-hit plan.
             executor.drain();
             storage->resize(0);
-            std::array<DenseTensor, 3> output{
+            std::array<tensor::DenseTensor, 3> output{
                 cuda::empty_like(input),
-                test.trace ? cuda::empty({tokens, routes, 2 * width}, options.dtype(kFloat32)) : DenseTensor{},
-                test.trace ? cuda::empty({tokens, routes, width}, options.dtype(kFloat32)) : DenseTensor{}};
+                test.trace ? cuda::empty({tokens, routes, 2 * width}, options.dtype(tensor::kFloat32))
+                           : tensor::DenseTensor{},
+                test.trace ? cuda::empty({tokens, routes, width}, options.dtype(tensor::kFloat32))
+                           : tensor::DenseTensor{}};
             DecodeWindow window(mfq_current_cuda_stream());
             auto capture = window.begin_capture();
             while (capture->next()) {
@@ -359,7 +355,7 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                     "Graph resident overlap disagrees with its trace contract");
             if (!partitioned)
                 require(std::none_of(stage->resident_addresses.begin(), stage->resident_addresses.end(),
-                                     [](const DenseTensor& value) { return value.defined(); }),
+                                     [](const tensor::DenseTensor& value) { return value.defined(); }),
                         "disabled overlap retained resident address tables");
             struct Replay {
                 std::vector<std::int64_t> resident;
@@ -376,10 +372,10 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
             for (std::size_t step = 0; step < replays.size(); ++step) {
                 const auto& replay = replays[step];
                 const auto selected = host_routes(replay.shift);
-                ids.copy_(cuda::tensor(selected, options.dtype(kInt32)).reshape({tokens, routes}));
+                ids.copy_(cuda::tensor(selected, options.dtype(tensor::kInt32)).reshape({tokens, routes}));
                 input.fill_(.0125 + .001 * step);
                 storage->resize(budget);
-                std::array<DenseTensor, 3> expected;
+                std::array<tensor::DenseTensor, 3> expected;
                 observe_once([&] {
                     const auto values = run();
                     for (int role = 0; role < 3; ++role)
@@ -391,11 +387,11 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                     // of the activation callback and the two Graph address masks.
                     auto project = executor.projector(Executor::current_ffn());
                     const auto packed = project.run(gate_up[0], input, ids);
-                    const auto hidden = moe_geglu_split_cuda(packed.to(kFloat16).contiguous());
+                    const auto hidden = moe_geglu_split_cuda(packed.to(tensor::kFloat16).contiguous());
                     close(expected[1], packed);
                     close(expected[2], hidden);
-                    expected[1] = packed.to(kFloat32).clone();
-                    expected[2] = hidden.to(kFloat32).clone();
+                    expected[1] = packed.to(tensor::kFloat32).clone();
+                    expected[2] = hidden.to(tensor::kFloat32).clone();
                 }
                 executor.drain();
                 storage->resize(0);

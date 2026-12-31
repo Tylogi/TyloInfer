@@ -2,7 +2,7 @@
 
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "engine/backends/cuda/executor/residency/tq/cache.h"
-#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 
 #include <algorithm>
 #include <array>
@@ -16,15 +16,12 @@
 #include "tests/packed_tq_fixture.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 
-#include <array>
 #include <bit>
-#include <iostream>
 #include <sstream>
-#include <stdexcept>
 
 namespace tyloi::cuda::test {
 namespace tq_tail_detail {
-using Fixture = ::tyloi::test::packed_tq::Fixture;
+using Fixture = ::tyloi::test::PackedTqFixture;
 
 float add(float a, float b) {
     volatile float result = a + b;
@@ -43,7 +40,7 @@ float relative(const Fixture& fixture, int row, int column) {
     }
     const int groups = (fixture.width + (1 << fixture.gslog) - 1) >> fixture.gslog;
     const int group = row * groups + (column >> fixture.gslog);
-    return ggml_fp16_to_fp32(kTqRelative[(fixture.scales[group / 2] >> ((group & 1) * 4)) & 15]);
+    return ggml_fp16_to_fp32(encoding::kTqRelative[(fixture.scales[group / 2] >> ((group & 1) * 4)) & 15]);
 }
 
 // Use the independent, individual-bit fixture decoder for the Gaussian book.
@@ -102,8 +99,8 @@ float reference(const Fixture& fixture, const Fixture& book, int row, const floa
 
 void verify_column_scale_alignment() {
     constexpr int outputs = 11, samples = 3;
-    const TensorOptions host = TensorOptions{}.device(kCPU);
-    const Device device{kCUDA, 0};
+    const tensor::TensorOptions host = tensor::TensorOptions{}.device(tensor::kCPU);
+    const tensor::Device device{tensor::kCUDA, 0};
     int cases = 0;
     // Stored scales contain a complete final decode vector even when the
     // logical input ends inside a pair. Relocate only this read-only field;
@@ -113,30 +110,32 @@ void verify_column_scale_alignment() {
         Fixture fixture(outputs, stored, true, 4, 193 + columns);
         const auto book = unit_book(fixture);
         const auto wire = fixture.wire();
-        const TqLayout layout(wire.data(), wire.size());
-        auto bytes = tq_image(wire, layout);
-        const auto image = cuda::from_blob(bytes.data(), {std::int64_t(bytes.size())}, host.dtype(kUInt8)).to(device);
+        const encoding::TqLayout layout(wire.data(), wire.size());
+        auto bytes = weights::tq_image(wire, layout);
+        const auto image =
+            cuda::from_blob(bytes.data(), {std::int64_t(bytes.size())}, host.dtype(tensor::kUInt8)).to(device);
         const auto matrix = tq_view(image, layout, columns);
-        for (const auto dtype : {kFloat16, kBFloat16, kFloat32}) {
-            const int type = dtype == kFloat16 ? 0 : dtype == kBFloat16 ? 1 : 2;
-            auto input = cuda::empty({samples, columns}, host.dtype(kFloat32));
+        for (const auto dtype : {tensor::kFloat16, tensor::kBFloat16, tensor::kFloat32}) {
+            const int type = dtype == tensor::kFloat16 ? 0 : dtype == tensor::kBFloat16 ? 1 : 2;
+            auto input = cuda::empty({samples, columns}, host.dtype(tensor::kFloat32));
             for (int sample = 0; sample < samples; ++sample)
                 for (int column = 0; column < columns; ++column)
                     input.data_ptr<float>()[sample * columns + column] =
                         float((sample * 43 + column * 19) % 103 - 51) / 41.f;
             input = input.to(dtype);
-            const auto rounded = input.to(kFloat32);
+            const auto rounded = input.to(tensor::kFloat32);
             const auto source = input.to(device);
-            auto resident_expected = cuda::empty({samples, outputs}, host.dtype(kFloat32));
+            auto resident_expected = cuda::empty({samples, outputs}, host.dtype(tensor::kFloat32));
             for (int sample = 0; sample < samples; ++sample)
                 for (int row = 0; row < outputs; ++row) {
                     const auto* x = rounded.data_ptr<float>() + sample * columns;
                     resident_expected.data_ptr<float>()[sample * outputs + row] =
-                        sample == 1 ? -37.f : reference(fixture, book, row, x, columns, dtype == kFloat16);
+                        sample == 1 ? -37.f : reference(fixture, book, row, x, columns, dtype == tensor::kFloat16);
                 }
-            resident_expected = resident_expected.to(dtype).to(kFloat32);
+            resident_expected = resident_expected.to(dtype).to(tensor::kFloat32);
             for (const int byte_offset : {0, 8, 4, 2}) {
-                auto scales = cuda::empty({std::int64_t(byte_offset + fixture.scales.size())}, host.dtype(kUInt8));
+                auto scales =
+                    cuda::empty({std::int64_t(byte_offset + fixture.scales.size())}, host.dtype(tensor::kUInt8));
                 std::fill_n(scales.data_ptr<std::uint8_t>(), scales.numel(), std::uint8_t(0xa5));
                 std::memcpy(scales.data_ptr<std::uint8_t>() + byte_offset, fixture.scales.data(),
                             fixture.scales.size());
@@ -145,8 +144,9 @@ void verify_column_scale_alignment() {
                 view.scales = scales.data_ptr<std::uint8_t>() + byte_offset;
                 if ((reinterpret_cast<std::uintptr_t>(view.scales) & 15) != std::uintptr_t(byte_offset))
                     throw std::runtime_error("TQ scale-alignment fixture did not obtain the requested alignment");
-                const auto check = [&](DenseTensor output, const DenseTensor& expected, const char* mode) {
-                    const auto actual = output.to(kCPU).to(kFloat32);
+                const auto check = [&](tensor::DenseTensor output, const tensor::DenseTensor& expected,
+                                       const char* mode) {
+                    const auto actual = output.to(tensor::kCPU).to(tensor::kFloat32);
                     for (int i = 0; i < samples * outputs; ++i)
                         if (std::bit_cast<std::uint32_t>(actual.data_ptr<float>()[i]) !=
                             std::bit_cast<std::uint32_t>(expected.data_ptr<float>()[i])) {
@@ -164,7 +164,7 @@ void verify_column_scale_alignment() {
                 auto output = cuda::full({samples, outputs}, -37.f, host.dtype(dtype)).to(device);
                 std::array views{view, TrellisProjectionView{}, view};
                 const auto table =
-                    cuda::from_blob(views.data(), {std::int64_t(sizeof(views))}, host.dtype(kUInt8)).to(device);
+                    cuda::from_blob(views.data(), {std::int64_t(sizeof(views))}, host.dtype(tensor::kUInt8)).to(device);
                 if (mfq_tq_resident_slot_down(table.data_ptr<TrellisProjectionView>(), source.data_ptr(),
                                               output.data_ptr(), samples, outputs, columns, type,
                                               mfq_current_cuda_stream()))
@@ -173,19 +173,19 @@ void verify_column_scale_alignment() {
                 for (const int tile : {1, 2, 3, 4}) {
                     // BF16/F32 multi-token kernels have their own reduction
                     // mapping; their existing numerical tests remain in place.
-                    if (tile > 1 && dtype != kFloat16)
+                    if (tile > 1 && dtype != tensor::kFloat16)
                         continue;
                     // Every F16 Down tile now retains the singleton V16
                     // reduction, including its separate compact V4 tail.
-                    const bool compact = dtype == kFloat16;
+                    const bool compact = dtype == tensor::kFloat16;
                     constexpr int vector = 16;
-                    auto indexed_expected = cuda::empty({samples, outputs}, host.dtype(kFloat32));
+                    auto indexed_expected = cuda::empty({samples, outputs}, host.dtype(tensor::kFloat32));
                     for (int sample = 0; sample < samples; ++sample)
                         for (int row = 0; row < outputs; ++row)
                             indexed_expected.data_ptr<float>()[((sample + 1) % samples) * outputs + row] =
                                 reference(fixture, book, row, rounded.data_ptr<float>() + sample * columns, columns,
-                                          dtype == kFloat16, compact, vector);
-                    indexed_expected = indexed_expected.to(dtype).to(kFloat32);
+                                          dtype == tensor::kFloat16, compact, vector);
+                    indexed_expected = indexed_expected.to(dtype).to(tensor::kFloat32);
                     std::array<TrellisIndexedProjectionJob, samples> jobs{};
                     for (int sample = 0; sample < samples; ++sample) {
                         auto& job = jobs[sample / tile];
@@ -195,7 +195,8 @@ void verify_column_scale_alignment() {
                         job.output_offsets[at] = ((sample + 1) % samples) * outputs;
                     }
                     const auto plan =
-                        cuda::from_blob(jobs.data(), {std::int64_t(sizeof(jobs))}, host.dtype(kUInt8)).to(device);
+                        cuda::from_blob(jobs.data(), {std::int64_t(sizeof(jobs))}, host.dtype(tensor::kUInt8))
+                            .to(device);
                     output = cuda::full({samples, outputs}, -37.f, host.dtype(dtype)).to(device);
                     if (mfq_tq_indexed(plan.data_ptr<TrellisIndexedProjectionJob>(), source.data_ptr(),
                                        output.data_ptr(), samples, outputs, type, tile, mfq_current_cuda_stream()))
@@ -211,8 +212,8 @@ void verify_column_scale_alignment() {
 }
 
 void verify_factored_fp16_edges() {
-    const TensorOptions host = TensorOptions{}.device(kCPU);
-    const Device device{kCUDA, 0};
+    const tensor::TensorOptions host = tensor::TensorOptions{}.device(tensor::kCPU);
+    const tensor::Device device{tensor::kCUDA, 0};
     constexpr int samples = 4;
     constexpr std::array<std::uint16_t, 18> edges{0x0000, 0x8000, 0x0001, 0x8001, 0x03ff, 0x83ff,
                                                   0x0400, 0x8400, 0x3555, 0xb555, 0x3c00, 0xbc00,
@@ -238,13 +239,13 @@ void verify_factored_fp16_edges() {
             }
             const auto book = unit_book(fixture);
             const auto wire = fixture.wire();
-            const TqLayout layout(wire.data(), wire.size());
-            auto bytes = tq_image(wire, layout);
+            const encoding::TqLayout layout(wire.data(), wire.size());
+            auto bytes = weights::tq_image(wire, layout);
             const auto image =
-                cuda::from_blob(bytes.data(), {std::int64_t(bytes.size())}, host.dtype(kUInt8)).to(device);
+                cuda::from_blob(bytes.data(), {std::int64_t(bytes.size())}, host.dtype(tensor::kUInt8)).to(device);
             const auto matrix = tq_view(image, layout, columns);
             const auto view = cuda::tq::view(matrix);
-            auto input = cuda::empty({samples, columns}, host.dtype(kFloat16));
+            auto input = cuda::empty({samples, columns}, host.dtype(tensor::kFloat16));
             for (int sample = 0; sample < samples; ++sample)
                 for (int column = 0; column < columns; ++column)
                     input.data_ptr<std::uint16_t>()[sample * columns + column] =
@@ -252,10 +253,11 @@ void verify_factored_fp16_edges() {
                         : sample == 1 ? 0x8000
                         : sample == 2 ? edges[(column * 7 + 3) % edges.size()]
                                       : finite_half();
-            const auto rounded = input.to(kFloat32);
+            const auto rounded = input.to(tensor::kFloat32);
             const auto source = input.to(device);
-            const auto check = [&](const DenseTensor& output, const DenseTensor& expected, const char* mode) {
-                const auto actual = output.to(kCPU);
+            const auto check = [&](const tensor::DenseTensor& output, const tensor::DenseTensor& expected,
+                                   const char* mode) {
+                const auto actual = output.to(tensor::kCPU);
                 for (std::int64_t i = 0; i < expected.numel(); ++i)
                     if (actual.data_ptr<std::uint16_t>()[i] != expected.data_ptr<std::uint16_t>()[i]) {
                         std::ostringstream message;
@@ -270,15 +272,15 @@ void verify_factored_fp16_edges() {
             std::array<TrellisProjectionView, samples> views;
             views.fill(view);
             const auto table =
-                cuda::from_blob(views.data(), {std::int64_t(sizeof(views))}, host.dtype(kUInt8)).to(device);
+                cuda::from_blob(views.data(), {std::int64_t(sizeof(views))}, host.dtype(tensor::kUInt8)).to(device);
             for (const int tile : {0, 1, 2, 3, 4}) {
                 const bool resident = tile == 0;
-                auto expected = cuda::empty({samples, outputs}, host.dtype(kFloat32));
+                auto expected = cuda::empty({samples, outputs}, host.dtype(tensor::kFloat32));
                 for (int sample = 0; sample < samples; ++sample)
                     for (int row = 0; row < outputs; ++row)
                         expected.data_ptr<float>()[sample * outputs + row] = reference(
                             fixture, book, row, rounded.data_ptr<float>() + sample * columns, columns, true, true, 16);
-                expected = expected.to(kFloat16);
+                expected = expected.to(tensor::kFloat16);
                 auto output = cuda::empty({samples, outputs}, source.options());
                 if (resident) {
                     if (mfq_tq_resident_slot_down(table.data_ptr<TrellisProjectionView>(), source.data_ptr(),
@@ -295,7 +297,8 @@ void verify_factored_fp16_edges() {
                         job.output_offsets[at] = sample * outputs;
                     }
                     const auto plan =
-                        cuda::from_blob(jobs.data(), {std::int64_t(sizeof(jobs))}, host.dtype(kUInt8)).to(device);
+                        cuda::from_blob(jobs.data(), {std::int64_t(sizeof(jobs))}, host.dtype(tensor::kUInt8))
+                            .to(device);
                     if (mfq_tq_indexed(plan.data_ptr<TrellisIndexedProjectionJob>(), source.data_ptr(),
                                        output.data_ptr(), samples, outputs, 0, tile, mfq_current_cuda_stream()))
                         throw std::runtime_error("TQ factored indexed launch failed");
@@ -311,13 +314,13 @@ void verify_factored_fp16_edges() {
             job.second = view;
             job.count = 1;
             job.input_offsets[0] = 3 * columns;
-            const auto plan = cuda::from_blob(&job, {std::int64_t(sizeof(job))}, host.dtype(kUInt8)).to(device);
+            const auto plan = cuda::from_blob(&job, {std::int64_t(sizeof(job))}, host.dtype(tensor::kUInt8)).to(device);
             for (const float limit : {0.f, .75f}) {
                 auto expected = cuda::empty({outputs}, source.options());
                 if (mfq_tq_indexed_swiglu(plan.data_ptr<TrellisIndexedProjectionJob>(), source.data_ptr(),
                                           expected.data_ptr(), 1, outputs, 0, 2, limit, mfq_current_cuda_stream()))
                     throw std::runtime_error("TQ unchanged SwiGLU reference launch failed");
-                expected = expected.to(kCPU);
+                expected = expected.to(tensor::kCPU);
                 auto output = cuda::empty({outputs}, source.options());
                 if (mfq_tq_indexed_swiglu(plan.data_ptr<TrellisIndexedProjectionJob>(), source.data_ptr(),
                                           output.data_ptr(), 1, outputs, 0, 1, limit, mfq_current_cuda_stream()))
@@ -338,8 +341,8 @@ void verify_factored_fp16_edges() {
 void verify_indexed_down_jobs() {
     constexpr int outputs = 11;
     constexpr std::uint16_t canary = 0x3555;
-    const TensorOptions host = TensorOptions{}.device(kCPU);
-    const Device device{kCUDA, 0};
+    const tensor::TensorOptions host = tensor::TensorOptions{}.device(tensor::kCPU);
+    const tensor::Device device{tensor::kCUDA, 0};
     int cases = 0;
     // Mode 0 is finite. Modes 1/2 poison only logical padding, so replacing
     // padded FMAs by logical-column guards would incorrectly produce finite
@@ -356,16 +359,17 @@ void verify_indexed_down_jobs() {
         }
         const auto book = unit_book(fixture);
         const auto wire = fixture.wire();
-        const TqLayout layout(wire.data(), wire.size());
-        auto bytes = tq_image(wire, layout);
-        const auto image = cuda::from_blob(bytes.data(), {std::int64_t(bytes.size())}, host.dtype(kUInt8)).to(device);
+        const encoding::TqLayout layout(wire.data(), wire.size());
+        auto bytes = weights::tq_image(wire, layout);
+        const auto image =
+            cuda::from_blob(bytes.data(), {std::int64_t(bytes.size())}, host.dtype(tensor::kUInt8)).to(device);
         const auto matrix = tq_view(image, layout, columns);
         auto view = cuda::tq::view(matrix);
         // Keep the biased FP32 epilogue in the independent reference too.
         std::array<float, outputs> bias{};
         for (int row = 0; row < outputs; ++row)
             bias[row] = float(row - 5) / 128.f;
-        const auto device_bias = cuda::from_blob(bias.data(), {outputs}, host.dtype(kFloat32)).to(device);
+        const auto device_bias = cuda::from_blob(bias.data(), {outputs}, host.dtype(tensor::kFloat32)).to(device);
         view.bias = device_bias.data_ptr<float>();
         for (const int tile : {1, 2, 3, 4}) {
             const int samples = 2 * tile, stride = outputs + 3;
@@ -375,7 +379,7 @@ void verify_indexed_down_jobs() {
                 offsets[sample] = input_size;
                 input_size += columns + 1 + sample % 4;
             }
-            auto input = cuda::full({input_size + 7}, -19.f, host.dtype(kFloat16));
+            auto input = cuda::full({input_size + 7}, -19.f, host.dtype(tensor::kFloat16));
             for (int sample = 0; sample < samples; ++sample)
                 for (int column = 0; column < columns; ++column)
                     input.data_ptr<std::uint16_t>()[offsets[sample] + column] =
@@ -384,7 +388,7 @@ void verify_indexed_down_jobs() {
                 input.data_ptr<std::uint16_t>()[offsets[0]] = 0x7c00;
                 input.data_ptr<std::uint16_t>()[offsets[1] + columns - 1] = 0xfe00;
             }
-            const auto rounded = input.to(kFloat32);
+            const auto rounded = input.to(tensor::kFloat32);
             const auto source = input.to(device);
             const std::int64_t output_size = 5 + (samples + 1) * stride + 7;
             std::vector<std::uint16_t> expected(output_size, canary);
@@ -408,13 +412,14 @@ void verify_indexed_down_jobs() {
                     }
                 }
             }
-            const auto plan = cuda::from_blob(jobs.data(), {std::int64_t(sizeof(jobs))}, host.dtype(kUInt8)).to(device);
+            const auto plan =
+                cuda::from_blob(jobs.data(), {std::int64_t(sizeof(jobs))}, host.dtype(tensor::kUInt8)).to(device);
             std::vector<std::uint16_t> initial(output_size, canary);
-            auto output = cuda::from_blob(initial.data(), {output_size}, host.dtype(kFloat16)).to(device);
+            auto output = cuda::from_blob(initial.data(), {output_size}, host.dtype(tensor::kFloat16)).to(device);
             if (mfq_tq_indexed(plan.data_ptr<TrellisIndexedProjectionJob>(), source.data_ptr(), output.data_ptr(),
                                int(jobs.size()), outputs, 0, tile, mfq_current_cuda_stream()))
                 throw std::runtime_error("TQ partial indexed Down launch failed");
-            const auto actual = output.to(kCPU);
+            const auto actual = output.to(tensor::kCPU);
             int expected_nonfinite = 0;
             for (std::int64_t i = 0; i < output_size; ++i) {
                 const auto wanted = expected[i], found = actual.data_ptr<std::uint16_t>()[i];
@@ -450,8 +455,8 @@ void verify_indexed_down_jobs() {
 void verify_tq_compact_tail() {
     using namespace tq_tail_detail;
     constexpr int outputs = 11, slots = 3;
-    const TensorOptions host = TensorOptions{}.device(kCPU);
-    const Device device{kCUDA, 0};
+    const tensor::TensorOptions host = tensor::TensorOptions{}.device(tensor::kCPU);
+    const tensor::Device device{tensor::kCUDA, 0};
     int cases = 0;
     // K=640 exercises the production Down geometry. Other widths cover empty
     // prefixes, full vectors, two-ring prefixes and the V4 admission boundary.
@@ -462,42 +467,42 @@ void verify_tq_compact_tail() {
             Fixture fixture(outputs, stored, column_scales, column_scales ? 4 : scale_mode, 97 + columns);
             const auto book = unit_book(fixture);
             const auto wire = fixture.wire();
-            const TqLayout layout(wire.data(), wire.size());
-            auto bytes = tq_image(wire, layout);
+            const encoding::TqLayout layout(wire.data(), wire.size());
+            auto bytes = weights::tq_image(wire, layout);
             const auto image =
-                cuda::from_blob(bytes.data(), {std::int64_t(bytes.size())}, host.dtype(kUInt8)).to(device);
+                cuda::from_blob(bytes.data(), {std::int64_t(bytes.size())}, host.dtype(tensor::kUInt8)).to(device);
             const auto matrix = tq_view(image, layout, columns);
             const auto view = cuda::tq::view(matrix);
             std::array views{view, TrellisProjectionView{}, view};
             const auto table =
-                cuda::from_blob(views.data(), {std::int64_t(sizeof(views))}, host.dtype(kUInt8)).to(device);
-            for (const auto dtype : {kFloat16, kBFloat16, kFloat32}) {
-                auto input = cuda::empty({slots, columns}, host.dtype(kFloat32));
+                cuda::from_blob(views.data(), {std::int64_t(sizeof(views))}, host.dtype(tensor::kUInt8)).to(device);
+            for (const auto dtype : {tensor::kFloat16, tensor::kBFloat16, tensor::kFloat32}) {
+                auto input = cuda::empty({slots, columns}, host.dtype(tensor::kFloat32));
                 for (int sample = 0; sample < slots; ++sample)
                     for (int column = 0; column < columns; ++column)
                         input.data_ptr<float>()[sample * columns + column] =
                             float((sample * 31 + column * 17) % 101 - 50) / 37.f;
                 input = input.to(dtype);
-                const auto rounded = input.to(kFloat32);
+                const auto rounded = input.to(tensor::kFloat32);
                 const auto source = input.to(device);
-                auto expected = cuda::empty({slots, outputs}, host.dtype(kFloat32));
+                auto expected = cuda::empty({slots, outputs}, host.dtype(tensor::kFloat32));
                 for (int sample = 0; sample < slots; ++sample)
                     for (int row = 0; row < outputs; ++row)
                         expected.data_ptr<float>()[sample * outputs + row] =
                             sample == 1 ? -37.f
                                         : reference(fixture, book, row, rounded.data_ptr<float>() + sample * columns,
-                                                    columns, dtype == kFloat16);
-                expected = expected.to(dtype).to(kFloat32);
-                auto output = cuda::empty({slots, outputs}, host.dtype(kFloat32));
+                                                    columns, dtype == tensor::kFloat16);
+                expected = expected.to(dtype).to(tensor::kFloat32);
+                auto output = cuda::empty({slots, outputs}, host.dtype(tensor::kFloat32));
                 std::fill_n(output.data_ptr<float>(), slots * outputs, -37.f);
                 output = output.to(dtype).to(device);
-                const int type = dtype == kFloat16 ? 0 : dtype == kBFloat16 ? 1 : 2;
+                const int type = dtype == tensor::kFloat16 ? 0 : dtype == tensor::kBFloat16 ? 1 : 2;
                 const int status = mfq_tq_resident_slot_down(table.data_ptr<TrellisProjectionView>(), source.data_ptr(),
                                                              output.data_ptr(), slots, outputs, columns, type,
                                                              mfq_current_cuda_stream());
                 if (status)
                     throw std::runtime_error("TQ resident compact-tail launch failed");
-                const auto actual = output.to(kCPU).to(kFloat32);
+                const auto actual = output.to(tensor::kCPU).to(tensor::kFloat32);
                 for (int i = 0; i < slots * outputs; ++i)
                     if (std::bit_cast<std::uint32_t>(actual.data_ptr<float>()[i]) !=
                         std::bit_cast<std::uint32_t>(expected.data_ptr<float>()[i])) {

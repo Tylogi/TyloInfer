@@ -28,11 +28,6 @@
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 
-#include <array>
-#include <cstring>
-#include <iostream>
-#include <optional>
-#include <stdexcept>
 
 namespace tyloi::cuda::test {
 namespace routed_prefill_fixture {
@@ -49,7 +44,7 @@ struct Bank {
     std::shared_ptr<weights::RoutedExpertBank> image;
     std::shared_ptr<std::vector<std::byte>> original;
 };
-Bank add(const std::shared_ptr<weights::RoutedExpertCache>& cache, Device device, std::string name, int experts,
+Bank add(const std::shared_ptr<weights::RoutedExpertCache>& cache, tensor::Device device, std::string name, int experts,
          std::size_t bytes, bool permanent) {
     Bank result{std::make_shared<weights::RoutedExpertBank>(),
                 std::make_shared<std::vector<std::byte>>(experts * bytes)};
@@ -62,7 +57,8 @@ Bank add(const std::shared_ptr<weights::RoutedExpertCache>& cache, Device device
     for (std::size_t i = 0; i < result.original->size(); ++i)
         (*result.original)[i] = std::byte((i * 11 + (i / bytes) * 17 + bank.name.size()) & 255);
     if (permanent) {
-        auto host = cuda::empty({std::int64_t(result.original->size())}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+        auto host = cuda::empty({std::int64_t(result.original->size())},
+                                tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
         std::memcpy(host.data_ptr(), result.original->data(), result.original->size());
         bank.resident = host.to(device);
     }
@@ -80,7 +76,7 @@ void verify(weights::RoutedExpertCache& cache, const Bank& bank, std::span<const
     auto images = cache.prepare(*bank.image, ids);
     images.wait();
     for (std::size_t i = 0; i < ids.size(); ++i) {
-        const auto host = images.images[i].to(kCPU);
+        const auto host = images.images[i].to(tensor::kCPU);
         check(!std::memcmp(host.data_ptr(), bank.original->data() + ids[i] * bank.image->expert_bytes, host.nbytes()),
               "prefill admission changed an expert image");
     }
@@ -92,7 +88,7 @@ struct Fixture {
     std::array<Bank, 3> physical;
     std::vector<const weights::RoutedExpertBank*> roles;
     std::size_t charge = 0, payload = 0;
-    Fixture(Device device, Schema schema, bool aligned) {
+    Fixture(tensor::Device device, Schema schema, bool aligned) {
         std::array<bool, 3> used{};
         for (std::size_t role = 0; role < schema.count; ++role)
             used[schema.roles[role]] = true;
@@ -191,7 +187,7 @@ void verify_cross_layer_slot_admission() {
     std::cout << "Shared cross-layer slot capacities, retention and readiness PASS\n";
 }
 
-void verify_routed_prefill_admission(Device device) {
+void verify_routed_prefill_admission(tensor::Device device) {
     verify_cross_layer_slot_admission();
     using namespace routed_prefill_fixture;
     constexpr std::array<Schema, 8> cases{{Schema{{0, 1, 0}, 2, 0}, Schema{{0, 1, 2}, 3, 0}, Schema{{0, 0, 1}, 3, 0},

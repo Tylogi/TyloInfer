@@ -303,12 +303,26 @@ export function leaksRpc(file: string, target: string): boolean {
 
 export const hygieneRules = {
   engineHeaderMaxLines: 500,
+  microHeaderMaxLines: 35,
   kernelDirectory: kernels,
   headerLimits: new Map([
     [types, 150],
     ['engine/residency.h', 300],
     ['engine/tensor/tensor.h', 300],
   ]),
+  headerGuardExempt: [
+    /^engine\/backends\/metal\/(?:kernels\/|ops\/gguf\/runtime\/metal\/kernels\/)/,
+    /^engine\/backends\/cuda\/kernels\/ggml\/mmq-config-.*\.cuh$/,
+    /^engine\/tensor\/encoding\/ggml\//,
+  ],
+  duplicateIncludeExempt: /^engine\/(?:tensor\/encoding|backends\/cuda\/kernels)\/ggml\//,
+  microHeaderExempt: [
+    /^engine\/[^/]+\.h$/,
+    /^engine\/(?:tensor\/encoding|backends\/cuda\/kernels)\/ggml\//,
+    /^engine\/backends\/metal\/(?:kernels\/|ops\/gguf\/runtime\/metal\/kernels\/)/,
+  ],
+  publicEntrypointHeader:
+    /^(?:engine\/[^/]+\.h$|plugins\/|transport\/rpc\/(?:server|client|auth|convert)\.(?:h|hpp)$)/,
   constants: /^\s*(?:0x[0-9a-f]+|\d+)(?:\s*,\s*(?:0x[0-9a-f]+|\d+))*\s*,?\s*$/i,
   controlledInc: ['engine/tensor/encoding/gyro/codebook_f16.inc'],
   backendPattern: /^engine\/backends\/[^/]+\//,

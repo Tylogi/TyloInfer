@@ -7,7 +7,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/models/source/model.h"
 #include "attention_runtime_fixture.h"
-#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "engine/tensor/encoding/readers/tq_table.h"
 #include "engine/ops/ops.h"
 #include "engine/weights/tables/rows.h"
@@ -20,7 +20,7 @@
 
 namespace tyloi::cuda::test::decode_window_ple {
 namespace tb = ::tyloi::cuda;
-using ::tyloi::DenseTensor;
+using tensor::DenseTensor;
 using namespace ::tyloi::cuda;
 using namespace ::tyloi;
 using namespace ::tyloi::models::qwen4_exp;
@@ -31,28 +31,28 @@ using ::tyloi::cuda::test::attention_window::linear;
 
 struct PleTqFixture {
     std::shared_ptr<tyloi::weights::Rows> rows;
-    tyloi::Tensor reference;
-    DenseTensor lookup(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
-                       tyloi::Device device) const {
+    tensor::Tensor reference;
+    tensor::DenseTensor lookup(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
+                               tensor::Device device) const {
         return tyloi::ops::embedding(tb::tensor(ids).reshape(shape).to(device), reference).dense();
     }
 };
 PleTqFixture ple_tq_fixture() {
-    auto bytes = std::make_shared<std::vector<std::uint8_t>>(tyloi::test::packed_tq::Fixture(529, 160, true, 5).wire());
-    auto rows = std::make_shared<tyloi::TqRows>(bytes->size(),
-                                                [bytes](std::uint64_t offset, std::byte* output, std::size_t count) {
-                                                    if (offset > bytes->size() || count > bytes->size() - offset)
-                                                        throw std::out_of_range("PLE fixture read exceeds its image");
-                                                    std::memcpy(output, bytes->data() + offset, count);
-                                                });
-    auto table = std::make_shared<tyloi::TqTable>(std::vector{rows}, 160, 529, bytes->size());
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>(tyloi::test::PackedTqFixture(529, 160, true, 5).wire());
+    auto rows = std::make_shared<encoding::TqRows>(
+        bytes->size(), [bytes](std::uint64_t offset, std::byte* output, std::size_t count) {
+            if (offset > bytes->size() || count > bytes->size() - offset)
+                throw std::out_of_range("PLE fixture read exceeds its image");
+            std::memcpy(output, bytes->data() + offset, count);
+        });
+    auto table = std::make_shared<encoding::TqTable>(std::vector{rows}, 160, 529, bytes->size());
     return {std::make_shared<tyloi::weights::Rows>(table),
             std::make_shared<tyloi::encoding::TqTensor>(to_device_tq(*bytes, 160, mfq_current_cuda_device()))};
 }
 void ple_prefix_context_case() {
     const auto fixture = ple_tq_fixture();
     const std::vector<int64_t> multipliers = {1237, 8713, 16381}, offsets = {0, 100, 200, 300}, vocab(4, 97);
-    const tyloi::Device device{tyloi::kCUDA, mfq_current_cuda_device()};
+    const tensor::Device device{tensor::kCUDA, mfq_current_cuda_device()};
     int cases = 0;
     for (int tokens : {2, 3, 4, 6, 8})
         for (bool eos : {false, true}) {
@@ -97,24 +97,24 @@ void ple_graph_batch_case() {
     constexpr int hidden = 256, streams = 2, width = hidden * streams, history = 4;
     NgramEmbedding embedding({fixture.rows}, 529, 160, 3, 2, 999, {1237, 8713, 16381}, {0, 100, 200, 300},
                              {97, 97, 97, 97});
-    PleWeights weights{data({width, hidden}, 1).to(kBFloat16),
-                       data({hidden, hidden}, 2).to(kBFloat16),
+    PleWeights weights{data({width, hidden}, 1).to(tensor::kBFloat16),
+                       data({hidden, hidden}, 2).to(tensor::kBFloat16),
                        data({width}, 3),
                        data({width}, 4),
                        data({width}, 5),
                        data({width, 3}, 6)};
     Ple block(std::move(embedding), std::move(weights), hidden, streams, 2, 1e-6);
-    for (auto dtype : {kFloat16, kFloat32})
+    for (auto dtype : {tensor::kFloat16, tensor::kFloat32})
         for (int tokens : {33, 257, 513}) {
             Ple::State reference, candidate;
-            reference.conv = data({1, history, width}, 31).to(kFloat32);
+            reference.conv = data({1, history, width}, 31).to(tensor::kFloat32);
             candidate.conv = reference.conv.dense().clone();
             for (int length : {tokens, 1}) {
                 auto x = data({1, length, width}, 17).to(dtype);
                 auto rows = data({1, length, hidden}, 18);
                 const auto expected = block.forward_chunk(reference, x, {}, true, {}, rows);
                 const auto actual = block.forward_chunk(candidate, x, {}, true, {}, rows);
-                const auto tolerance = dtype == kFloat16 ? 1e-3 : 1e-5;
+                const auto tolerance = dtype == tensor::kFloat16 ? 1e-3 : 1e-5;
                 equal(actual.dense(), expected.dense(), "PLE prefill and append", tolerance, tolerance);
                 equal(candidate.conv.dense(), reference.conv.dense(), "PLE retained state", 1e-5, 1e-5);
             }
@@ -122,10 +122,10 @@ void ple_graph_batch_case() {
     for (int batch : {2, 4}) {
         std::vector<Ple::State> states(batch), reference(batch);
         std::vector<Ple::GraphRow> lanes;
-        std::vector<DenseTensor> original;
+        std::vector<tensor::DenseTensor> original;
         auto x = data({batch, 1, width}, 17), rows = data({batch, 1, hidden}, 18), out = tb::empty_like(x);
         for (int i = 0; i < batch; ++i) {
-            original.push_back(data({1, history, width}, 19 + i).to(kFloat32));
+            original.push_back(data({1, history, width}, 19 + i).to(tensor::kFloat32));
             states[i].conv = original.back();
             reference[i].conv = original.back().clone();
             lanes.push_back({&states[i], x.narrow(0, i, 1), {}, rows.narrow(0, i, 1), 0, nullptr});
@@ -158,7 +158,7 @@ void ple_hash_lifecycle_case() {
     ple_graph_batch_case();
     const auto fixture = ple_tq_fixture();
     const std::vector<int64_t> multipliers = {1237, 8713, 16381}, offsets = {0, 100, 200, 300}, vocab(4, 97);
-    const tyloi::Device device{tyloi::kCUDA, mfq_current_cuda_device()};
+    const tensor::Device device{tensor::kCUDA, mfq_current_cuda_device()};
     int cases = 0;
     for (int batch : {1, 2})
         for (int tokens : {1, 2, 4, 8, 9}) {

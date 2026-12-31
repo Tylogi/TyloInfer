@@ -31,7 +31,6 @@
 #include "routed_resident_overlap_cases.h"
 #include "engine/backends/cuda/executor/graph/routed_requirements.h"
 
-#include <exception>
 
 namespace tyloi::cuda::test {
 namespace routed_full_resident_detail {
@@ -53,7 +52,7 @@ void prepare(weights::RoutedExpertCache& cache, const weights::RoutedExpertBank&
     images.retire();
 }
 
-void mixed_padded_sources(const std::shared_ptr<TqTable>& table, Executor& executor, Device device) {
+void mixed_padded_sources(const std::shared_ptr<encoding::TqTable>& table, Executor& executor, tensor::Device device) {
     auto cache = std::make_shared<weights::RoutedExpertCache>(0, 1 << 20, 0);
     auto tq = std::make_shared<TqCache>(cache, executor.tq());
     using resident_overlap_detail::bank;
@@ -119,7 +118,7 @@ void mixed_padded_sources(const std::shared_ptr<TqTable>& table, Executor& execu
             "repopulating evicted images changed demand or Graph eligibility");
 }
 
-void tq_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Device device, bool partial,
+void tq_graph(const std::shared_ptr<encoding::TqTable>& table, Executor& executor, tensor::Device device, bool partial,
               bool permanent_gate) {
     auto cache = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
     auto tq = std::make_shared<TqCache>(cache, executor.tq());
@@ -138,20 +137,21 @@ void tq_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Device 
             "TQ fixed-view eligibility disagreed with auto cache population");
     for (const auto tokens : {1, 3}) {
         constexpr int routes = 2;
-        const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+        const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
         const auto input = cuda::full({tokens, width}, 0.0125, options);
-        const auto coefficients = cuda::full({tokens, routes}, 0.5, options.dtype(kFloat32));
+        const auto coefficients = cuda::full({tokens, routes}, 0.5, options.dtype(tensor::kFloat32));
         const auto routes_for = [&](int start) {
             std::vector<std::int64_t> values(tokens * routes);
             for (std::size_t i = 0; i < values.size(); ++i)
                 values[i] = (start + i) % role_banks[0]->experts;
-            return cuda::tensor(values, options.dtype(kInt32)).reshape({tokens, routes});
+            return cuda::tensor(values, options.dtype(tensor::kInt32)).reshape({tokens, routes});
         };
         const auto ids = routes_for(0);
         auto output = cuda::empty_like(input);
         const auto run = [&] {
-            weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, tokens);
-            return ::tyloi::ops::Ffn::routed(Tensor(input), Tensor(coefficients), batch, {}).values.dense();
+            weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids), 0, tokens);
+            return ::tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(coefficients), batch, {})
+                .values.dense();
         };
         RoutedGraphRequirements requirements;
         require(routed_graph_requirements(gate_up, down, ::tyloi::ops::MlpActivation::silu_gated, device, tokens,
@@ -206,8 +206,8 @@ void tq_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Device 
 }
 } // namespace routed_full_resident_detail
 
-void verify_routed_full_resident(const std::shared_ptr<TqTable>& table, Executor& executor) {
-    const Device device(kCUDA, mfq_current_cuda_device());
+void verify_routed_full_resident(const std::shared_ptr<encoding::TqTable>& table, Executor& executor) {
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     routed_full_resident_detail::mixed_padded_sources(table, executor, device);
     for (const auto partial : {false, true})
         for (const auto permanent_gate : {false, true})

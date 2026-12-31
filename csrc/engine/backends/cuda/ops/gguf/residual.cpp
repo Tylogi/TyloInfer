@@ -5,7 +5,6 @@
 #include "engine/error.h"
 #include "../../kernels/projection/gguf/linear.h"
 #include "../../kernels/projection/gguf/residual/residual.h"
-#include "../../kernels/projection/gguf/residual/residual_prepare.h"
 #include <algorithm>
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
@@ -13,13 +12,13 @@
 
 namespace tyloi::cuda::gguf {
 
-::tyloi::DenseTensor residual_mix(const GgmlQuantizedTensor& weight, const ::tyloi::DenseTensor& input,
-                                  const ::tyloi::DenseTensor& normalized, std::int64_t streams) {
+tensor::DenseTensor residual_mix(const encoding::GgmlQuantizedTensor& weight, const tensor::DenseTensor& input,
+                                 const tensor::DenseTensor& normalized, std::int64_t streams) {
 
     if (original_input(weight) || !tyloi::cuda::gguf::residual_mix_supported(weight.type) || !weight.packed.is_cuda() ||
         !input.is_cuda() || !normalized.is_cuda() || input.device() != weight.packed.device() ||
-        normalized.device() != input.device() || input.scalar_type() != ::tyloi::kFloat32 ||
-        normalized.scalar_type() != ::tyloi::kFloat32 || !input.dim() || !normalized.dim() ||
+        normalized.device() != input.device() || input.scalar_type() != tensor::kFloat32 ||
+        normalized.scalar_type() != tensor::kFloat32 || !input.dim() || !normalized.dim() ||
         input.size(-1) != weight.neuron_len || weight.neuron_len < 1 || weight.neuron_len > INT_MAX ||
         weight.out > INT_MAX || streams < 1 || streams > INT_MAX || weight.out < streams || weight.out % streams ||
         normalized.size(-1) != weight.out)
@@ -39,9 +38,9 @@ namespace tyloi::cuda::gguf {
                 // the product live makes this admission conservative.
                 bool full = false;
                 {
-                    auto ordinary_output = cuda::empty({tokens, weight.out}, input.options().dtype(kFloat32));
-                    full = prefill_weight_rows(weight.out, uint64_t(weight.neuron_len) * 2 + uint64_t(tokens) * 2,
-                                               32, input.get_device(), true) == weight.out;
+                    auto ordinary_output = cuda::empty({tokens, weight.out}, input.options().dtype(tensor::kFloat32));
+                    full = prefill_weight_rows(weight.out, uint64_t(weight.neuron_len) * 2 + uint64_t(tokens) * 2, 32,
+                                               input.get_device(), true) == weight.out;
                 }
                 if (full) {
                     auto shape = normalized.sizes().vec();
@@ -57,7 +56,7 @@ namespace tyloi::cuda::gguf {
                     return output;
                 }
             }
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             // All temporary owners have unwound before ordinary projection.
         }
     }
@@ -83,15 +82,14 @@ namespace tyloi::cuda::gguf {
     return output;
 }
 
-std::vector<::tyloi::DenseTensor>
-gated_residual_pre(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& norm, const GgmlQuantizedTensor& down,
-                   const GgmlQuantizedTensor& up, const GgmlQuantizedTensor& injection, std::int64_t streams,
-                   double eps, const ::tyloi::DenseTensor& branch, const ::tyloi::DenseTensor& prior_injection,
-                   ResidualActivationMix activation_mix, std::int64_t maximum_tokens,
-                   ResidualInputPreparation input_preparation) {
+std::vector<tensor::DenseTensor> gated_residual_pre(
+    const tensor::DenseTensor& input, const tensor::DenseTensor& norm, const encoding::GgmlQuantizedTensor& down,
+    const encoding::GgmlQuantizedTensor& up, const encoding::GgmlQuantizedTensor& injection, std::int64_t streams,
+    double eps, const tensor::DenseTensor& branch, const tensor::DenseTensor& prior_injection,
+    ResidualActivationMix activation_mix, std::int64_t maximum_tokens, ResidualInputPreparation input_preparation) {
 
     if (!input.defined() || !input.is_cuda() || !input.is_contiguous() || input.dim() < 1 ||
-        input.scalar_type() != ::tyloi::kFloat32 || streams < 1 || streams > INT_MAX || input.size(-1) < 1 ||
+        input.scalar_type() != tensor::kFloat32 || streams < 1 || streams > INT_MAX || input.size(-1) < 1 ||
         input.size(-1) > INT_MAX || input.size(-1) % streams)
         return {};
     const auto width = input.size(-1), tokens = input.numel() / width, hidden = width / streams;
@@ -110,7 +108,7 @@ gated_residual_pre(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor
         auto gates = input.sizes().vec();
         gates.back() = streams;
         const auto floating = [](const auto& x) {
-            return x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32;
+            return x.scalar_type() == tensor::kFloat16 || x.scalar_type() == tensor::kFloat32;
         };
         if (!prior_injection.defined() || !branch.is_cuda() || !prior_injection.is_cuda() ||
             branch.device() != input.device() || prior_injection.device() != input.device() || !floating(branch) ||
@@ -119,8 +117,8 @@ gated_residual_pre(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor
     } else if (prior_injection.defined())
         return {};
     const MfqCudaGuard guard(input.device());
-    ::tyloi::DenseTensor updated = input, normalized, prepared_activation;
-    const std::vector<GgmlQuantizedTensor> pre_weights{down, injection};
+    tensor::DenseTensor updated = input, normalized, prepared_activation;
+    const std::vector<encoding::GgmlQuantizedTensor> pre_weights{down, injection};
     // This preparation emits the native Q8 packet. Existing aligned and
     // position-major groups retain their corresponding preparation layouts.
     const bool fused_input = hidden % 32 == 0 && !m1_aligned(pre_weights, tokens) &&
@@ -132,17 +130,17 @@ gated_residual_pre(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor
         if (branch.defined())
             updated = ::tyloi::cuda::empty_like(input);
         prepared_activation = ::tyloi::cuda::empty({std::int64_t(tokens * tyloi::cuda::gguf::q8_row_bytes(width))},
-                                                   input.options().dtype(::tyloi::kUInt8));
-        auto weight = norm.to(::tyloi::kFloat32).contiguous();
+                                                   input.options().dtype(tensor::kUInt8));
+        auto weight = norm.to(tensor::kFloat32).contiguous();
         const auto stream = mfq_get_current_cuda_stream(input.get_device());
         for (const auto& tensor : {input, branch, prior_injection, weight, updated, normalized, prepared_activation})
             if (tensor.defined())
                 mfq_cuda_record_stream(tensor, stream);
         const auto prepare = [&](auto kernel) {
             return kernel(input.data_ptr<float>(), branch.defined() ? branch.data_ptr() : nullptr,
-                          branch.defined() && branch.scalar_type() == ::tyloi::kFloat16,
+                          branch.defined() && branch.scalar_type() == tensor::kFloat16,
                           prior_injection.defined() ? prior_injection.data_ptr() : nullptr,
-                          prior_injection.defined() && prior_injection.scalar_type() == ::tyloi::kFloat16,
+                          prior_injection.defined() && prior_injection.scalar_type() == tensor::kFloat16,
                           weight.data_ptr<float>(), tokens, hidden, streams, float(eps),
                           branch.defined() ? updated.data_ptr<float>() : nullptr, normalized.data_ptr<float>(),
                           prepared_activation.data_ptr(), stream.stream());
@@ -157,17 +155,17 @@ gated_residual_pre(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor
         normalized = mfq_qwen4_exp::grouped_rms_norm(input, norm, hidden, eps);
     // Independent dense projections consume the shared packet directly.
     // Weights retain their standard formats outside routed expert caches.
-    std::vector<::tyloi::DenseTensor> projected;
+    std::vector<tensor::DenseTensor> projected;
     if (prepared_activation.defined()) {
         ProjectionInput prepared;
         prepared.native = prepared_activation;
         prepared.shape = normalized.sizes().vec();
         prepared.tokens = tokens;
-        prepared.dtype = ::tyloi::kFloat32;
+        prepared.dtype = tensor::kFloat32;
         projected = project_input(prepared, pre_weights);
     } else
         projected = project_group(pre_weights, normalized);
-    ::tyloi::DenseTensor inject, mixed;
+    tensor::DenseTensor inject, mixed;
     const bool fused_activation = down.out <= INT_MAX && down.out % 32 == 0;
     const bool customized = fused_activation && activation_mix &&
                             activation_mix(up, projected[0], projected[1], normalized, streams, mixed, inject);

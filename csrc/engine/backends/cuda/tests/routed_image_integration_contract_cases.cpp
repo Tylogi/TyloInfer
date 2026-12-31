@@ -40,9 +40,6 @@
 #include "engine/residency.h"
 #include "engine/weights/loader.h"
 
-#include <limits>
-#include <map>
-#include <mutex>
 
 namespace tyloi::cuda::test {
 namespace routed_image_integration_detail {
@@ -86,9 +83,9 @@ struct Reads {
     }
 };
 
-class Source final : public source::Source {
+class Source final : public weights::Source {
   public:
-    std::vector<TensorMetadata> records;
+    std::vector<weights::TensorMetadata> records;
     std::map<std::string, std::shared_ptr<Image>> images;
     std::shared_ptr<Reads> reads = std::make_shared<Reads>();
 
@@ -121,8 +118,8 @@ class Source final : public source::Source {
         static const std::unordered_map<std::string, std::string> empty;
         return empty;
     }
-    const std::vector<TensorMetadata>& tensors() const noexcept override { return records; }
-    const TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const std::vector<weights::TensorMetadata>& tensors() const noexcept override { return records; }
+    const weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         for (const auto& record : records)
             if (record.name == name)
                 return &record;
@@ -139,7 +136,7 @@ class Source final : public source::Source {
     }
     TensorBatchReader tensor_batch_reader(std::string_view name) const override {
         return [image = images.at(std::string(name)), log = reads,
-                name = std::string(name)](const std::vector<ReadSpan>& spans) {
+                name = std::string(name)](const std::vector<encoding::ReadSpan>& spans) {
             for (const auto& span : spans)
                 image->copy(span.offset, span.destination, span.size);
             std::lock_guard lock(log->mutex);
@@ -165,14 +162,14 @@ class Source final : public source::Source {
 struct Layer {
     Source source;
     Residency owner;
-    std::array<Tensor, 3> projections;
+    std::array<tensor::Tensor, 3> projections;
     std::array<const weights::RoutedExpertBank*, 3> banks{};
     std::array<std::string, 3> names;
     std::shared_ptr<weights::RoutedExpertCache> cache;
     weights::RoutedExpertCache::ResidentViews preloaded;
     static constexpr const char* unused = "model.block.0.unrelated.rank_three.weight";
 
-    Layer(Device device, int experts, int width, int hidden, bool preload = false) {
+    Layer(tensor::Device device, int experts, int width, int hidden, bool preload = false) {
         const std::string prefix = preload ? "predictor.experts." : "model.block.0.mlp.experts.";
         const std::array<std::string, 3> roles{"gate", "up", "down"};
         for (int role = 0; role < 3; ++role) {
@@ -207,15 +204,17 @@ struct Layer {
             bytes += bank->total_bytes();
         return bytes;
     }
-    DenseTensor run(const DenseTensor& input, const DenseTensor& ids, const DenseTensor& scores, bool prefill) const {
+    tensor::DenseTensor run(const tensor::DenseTensor& input, const tensor::DenseTensor& ids,
+                            const tensor::DenseTensor& scores, bool prefill) const {
         const std::array gate_up{projections[0], projections[1]};
-        weights::ExpertBatch batch(gate_up, projections[2], Tensor(ids), 0, input.size(0),
+        weights::ExpertBatch batch(gate_up, projections[2], tensor::Tensor(ids), 0, input.size(0),
                                    ::tyloi::ops::MlpActivation::silu_gated, prefill);
         ::tyloi::ops::ExpertSpec spec;
         spec.layer = 0;
         spec.swiglu_limit = .01;
-        return ::tyloi::ops::Ffn::combine(::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch, spec),
-                                          Tensor(scores), {})
+        return ::tyloi::ops::Ffn::combine(
+                   ::tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch, spec),
+                   tensor::Tensor(scores), {})
             .dense();
     }
 };
@@ -227,12 +226,12 @@ double metric(const weights::RoutedExpertCache& cache, const char* name) {
     throw std::runtime_error(std::string("image integration missing metric: ") + name);
 }
 
-void exact(const DenseTensor& actual, const DenseTensor& expected, const char* message) {
-    const auto left = actual.to(kCPU).contiguous(), right = expected.to(kCPU).contiguous();
+void exact(const tensor::DenseTensor& actual, const tensor::DenseTensor& expected, const char* message) {
+    const auto left = actual.to(tensor::kCPU).contiguous(), right = expected.to(tensor::kCPU).contiguous();
     require(left.scalar_type() == right.scalar_type() && left.sizes() == right.sizes() &&
                 left.nbytes() == right.nbytes() && std::memcmp(left.data_ptr(), right.data_ptr(), left.nbytes()) == 0,
             message);
-    const auto values = left.to(kFloat32);
+    const auto values = left.to(tensor::kFloat32);
     bool nonzero = false;
     for (std::int64_t i = 0; i < values.numel(); ++i) {
         const auto value = values.data_ptr<float>()[i];
@@ -242,15 +241,15 @@ void exact(const DenseTensor& actual, const DenseTensor& expected, const char* m
     require(nonzero, "image integration fixture produced only zero output");
 }
 
-DenseTensor inputs(int tokens, int width, Device device) {
-    auto host = cuda::empty({tokens, width}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+tensor::DenseTensor inputs(int tokens, int width, tensor::Device device) {
+    auto host = cuda::empty({tokens, width}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
     for (std::int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = (4.f + float(i % 11) / 256.f) / float(width);
-    return host.to(device, kFloat16);
+    return host.to(device, tensor::kFloat16);
 }
 
-DenseTensor routes(int tokens, int experts, int rotation, Device device) {
-    auto host = cuda::empty({tokens, 3}, TensorOptions{}.device(kCPU).dtype(kInt32));
+tensor::DenseTensor routes(int tokens, int experts, int rotation, tensor::Device device) {
+    auto host = cuda::empty({tokens, 3}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
     for (std::int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<std::int32_t>()[i] = (i + rotation) % experts;
     return host.to(device);
@@ -279,14 +278,14 @@ void once_per_expert(const Layer& layer, int experts, bool one_batch) {
             "routed startup read an unrelated rank-three tensor");
 }
 
-void prefill_and_startup(Executor& executor, Device device) {
+void prefill_and_startup(Executor& executor, tensor::Device device) {
     // Keep the same gathered MMQ math for preloaded and streamed images.
     for (const auto shape : {std::array{64, 7, 256, 640}, std::array{129, 17, 4096, 128}}) {
         const auto [tokens, experts, width, hidden] = shape;
         Layer reference(device, experts, width, hidden, true);
         executor.drain();
         const auto input = inputs(tokens, width, device);
-        const auto scores = cuda::full({tokens, 3}, .3, input.options().dtype(kFloat32));
+        const auto scores = cuda::full({tokens, 3}, .3, input.options().dtype(tensor::kFloat32));
         for (const bool startup : {false, true}) {
             Layer streamed(device, experts, width, hidden);
             require(streamed.source.reads->count() == 0,
@@ -309,8 +308,8 @@ void prefill_and_startup(Executor& executor, Device device) {
                 const auto transferred = streamed.cache->streamed_bytes();
                 const auto actual = streamed.run(input, ids, scores, true);
                 executor.drain();
-                const auto label = "streamed FFN M" + std::to_string(tokens) + " startup=" +
-                                   std::to_string(startup) + " rotation=" + std::to_string(rotation);
+                const auto label = "streamed FFN M" + std::to_string(tokens) + " startup=" + std::to_string(startup) +
+                                   " rotation=" + std::to_string(rotation);
                 exact(actual, expected, (label + " changed preloaded full-layer output bits").c_str());
                 require(streamed.cache->streamed_bytes() - transferred == streamed.payload(),
                         "phased FFN did not upload precisely one image per selected expert and role");
@@ -354,7 +353,7 @@ std::array<std::uintptr_t, 3> host_addresses(const Layer& layer, int expert) {
             reinterpret_cast<std::uintptr_t>(owners[2].get())};
 }
 
-void compact_then_replay(Executor& executor, Device device) {
+void compact_then_replay(Executor& executor, tensor::Device device) {
     int mapping = 0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&mapping, cudaDevAttrCanMapHostMemory, device.index));
     if (!mapping) {
@@ -387,8 +386,8 @@ void compact_then_replay(Executor& executor, Device device) {
     executor.drain();
     const auto original = host_addresses(layer, 1);
     auto input = inputs(1, width, device);
-    auto ids = cuda::zeros({1, 1}, input.options().dtype(kInt32));
-    auto scores = cuda::full({1, 1}, 1., input.options().dtype(kFloat32));
+    auto ids = cuda::zeros({1, 1}, input.options().dtype(tensor::kInt32));
+    auto scores = cuda::full({1, 1}, 1., input.options().dtype(tensor::kFloat32));
     auto output = cuda::empty_like(input);
     DecodeWindow window(mfq_current_cuda_stream());
     // Capture with the already resident expert. Warmup then retains no idle
@@ -483,7 +482,7 @@ void compact_then_replay(Executor& executor, Device device) {
 } // namespace routed_image_integration_detail
 
 void verify_routed_image_integration_contract(Executor& executor) {
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     auto mode = Executor::current_ffn();
     mode.batch_serial = false;
     const auto execution = executor.enter(mode);

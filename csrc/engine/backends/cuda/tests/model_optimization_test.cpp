@@ -4,7 +4,7 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "capture_fixture.h"
-#include "engine/plugins/qwen4/selection.h"
+#include "engine/plugins/qwen4/model.h"
 #include "tests/packed_tq_fixture.h"
 
 #include <cmath>
@@ -35,11 +35,11 @@ static std::shared_ptr<PackageSource> test_format_selection(models::qwen4::Model
     source->records.clear();
     model.source = source;
     model.graph.backbone = "qwen4";
-    auto hidden = values({1, 1, 32}, kFloat32);
+    auto hidden = values({1, 1, 32}, tyloi::tensor::kFloat32);
     models::qwen4::Model reference;
     same(model.repeat_hidden(hidden, 2), reference.repeat_hidden(hidden, 2));
     auto layer = model.layer_factory()();
-    layer->device = Device(kCUDA, 0);
+    layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
     ops::ExpertSpec experts;
     layer->configure_experts(experts);
     require(!experts.indexed_down && !experts.indexed_short && !experts.stage_indexed_jobs,
@@ -53,11 +53,12 @@ static void test_selected_experts(const auto& layer) {
     weights.top_k = 8;
     weights.routing = {ops::RouterActivation::softmax, true, false, 1.0};
     const auto equal = [](const ops::SelectedExperts& actual, const ops::SelectedExperts& expected) {
-        require(actual.ids.scalar_type() == kInt32 || actual.ids.scalar_type() == kInt64, "route IDs are not integers");
-        same(actual.ids.dense().to(kInt64), expected.ids.dense().to(kInt64));
+        require(actual.ids.scalar_type() == tyloi::tensor::kInt32 || actual.ids.scalar_type() == tyloi::tensor::kInt64,
+                "route IDs are not integers");
+        same(actual.ids.dense().to(tyloi::tensor::kInt64), expected.ids.dense().to(tyloi::tensor::kInt64));
         same(actual.weights, expected.weights);
     };
-    for (auto dtype : {kFloat32, kFloat16, kBFloat16})
+    for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16})
         for (int rows : {1, 2, 4, 9, 32, 129})
             for (int experts : {17, 256}) {
                 auto logits = random_values({rows, experts}, dtype, 71 + rows + experts);
@@ -76,7 +77,7 @@ static void test_selected_experts(const auto& layer) {
                          actual = layer.select_experts(logits, weights);
                     equal(actual, expected);
                 }
-                if (dtype == kBFloat16 || experts != 256)
+                if (dtype == tyloi::tensor::kBFloat16 || experts != 256)
                     continue;
                 ops::SelectedExperts captured;
                 cuda::DecodeWindow graph(stream);
@@ -107,7 +108,8 @@ static void test_shared_routing(models::qwen4_exp::Model& model, bool installed)
     model.graph.backbone = "qwen4_exp";
     require(!model.layer_factory(), "dense model enabled routed package");
     source->records.push_back({"projection.weight", "TQ", "TQ"});
-    for (const auto target : {Device(kCUDA, 0), Device(kCPU)}) {
+    for (const auto target :
+         {tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), tyloi::tensor::Device(tyloi::tensor::kCPU)}) {
         auto disabled = models::qwen4_exp::make_model(target, target.is_cpu());
         disabled->source = source;
         disabled->graph.backbone = "qwen4_exp";
@@ -122,15 +124,15 @@ static void test_shared_routing(models::qwen4_exp::Model& model, bool installed)
     if (!installed)
         return;
     auto layer = factory();
-    layer->device = Device(kCUDA, 0);
+    layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
     ops::ExpertSpec spec;
     spec.activation = ops::MlpActivation::silu_gated;
     layer->configure_experts(spec);
     require(spec.fixed && spec.indexed_down && !spec.gate_up, "TQ expert callbacks missing");
     models::qwen4_exp::Layer reference;
     for (int rows : {1, 4, 9}) {
-        auto input = random_values({rows, 37}, kFloat16, 15 + rows);
-        auto weight = random_values({256, 37}, kFloat32, 71);
+        auto input = random_values({rows, 37}, tyloi::tensor::kFloat16, 15 + rows);
+        auto weight = random_values({256, 37}, tyloi::tensor::kFloat32, 71);
         same(layer->router_logits(input, weight), reference.router_logits(input, weight));
     }
     test_selected_experts(*layer);
@@ -140,14 +142,14 @@ static void test_shared_routing(models::qwen4_exp::Model& model, bool installed)
     factory = model.layer_factory();
     require(factory != nullptr, "GGUF routed adapter missing");
     auto gguf_layer = factory();
-    gguf_layer->device = Device(kCUDA, 0);
+    gguf_layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
     ops::ExpertSpec clipped;
     clipped.activation = ops::MlpActivation::silu_gated;
     clipped.swiglu_limit = 1;
     gguf_layer->configure_experts(clipped);
     require(clipped.down && !clipped.gate_up && !clipped.fixed, "unsafe GGUF expert callback selection");
     ops::ExpertSpec cpu;
-    gguf_layer->device = Device(kCPU);
+    gguf_layer->device = tyloi::tensor::Device(tyloi::tensor::kCPU);
     gguf_layer->configure_experts(cpu);
     require(!cpu.down && !cpu.gate_up, "CPU layer enabled CUDA expert callbacks");
 }
@@ -178,12 +180,12 @@ int main(int argc, char** argv) try {
     require(!(router_only && moe_hc_only) && !(expect_present && expect_absent),
             "package test selectors are mutually exclusive");
     static_assert(!std::is_base_of_v<models::qwen4_exp::Model, models::qwen4::Model>);
-    auto flash = models::qwen4_exp::make_model(Device(kCUDA, 0));
+    auto flash = models::qwen4_exp::make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0));
     require(flash->optimization_package().empty() && !flash->layer_factory(),
             "unloaded Flash-Next claimed an optimization package");
-    auto cpu = make_model(Device(kCPU));
-    auto generic = make_model(Device(kCUDA, 0), false);
-    auto selected = make_model(Device(kCUDA, 0));
+    auto cpu = make_model(tyloi::tensor::Device(tyloi::tensor::kCPU));
+    auto generic = make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), false);
+    auto selected = make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0));
     if (expect_present || expect_absent)
         require(selected->optimization_package().empty() == expect_absent,
                 "runtime plugin selection did not match the expected installation");
@@ -192,7 +194,7 @@ int main(int argc, char** argv) try {
     require(!generic->layer_factory() && !cpu->layer_factory(), "generic layer selection changed");
     ops::ExpertSpec generic_experts;
     models::qwen4::Layer generic_layer;
-    generic_layer.device = Device(kCUDA, 0);
+    generic_layer.device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
     generic_layer.configure_experts(generic_experts);
     require(!generic_experts.gate_up && !generic_experts.down, "generic expert implementation changed");
     require(selected->optimization_package().empty() != optimization_package_available(),
@@ -203,7 +205,7 @@ int main(int argc, char** argv) try {
         require(!selected->optimization_package().empty(), "router check requires the package");
         test_format_selection(*selected);
         auto layer = selected->layer_factory()();
-        layer->device = Device(kCUDA, 0);
+        layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
         test_router_projection(*layer);
         return 0;
     }
@@ -211,7 +213,7 @@ int main(int argc, char** argv) try {
         test_format_selection(*selected);
         require(selected->layer_factory() != nullptr, "MoE/HC check requires the package");
         auto layer = selected->layer_factory()();
-        layer->device = Device(kCUDA, 0);
+        layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
         test_moe_hc_chain(*layer);
         return 0;
     }
@@ -223,7 +225,7 @@ int main(int argc, char** argv) try {
         test_format_selection(*selected);
     if (const auto factory = selected->layer_factory()) {
         auto layer = factory();
-        layer->device = Device(kCUDA, 0);
+        layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
         test_residual_dense_up(*layer);
     }
 
@@ -235,10 +237,10 @@ int main(int argc, char** argv) try {
     }
     if (selected->layer_factory()) {
         auto down_layer = selected->layer_factory()();
-        down_layer->device = Device(kCUDA, 0);
+        down_layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
         test_down(*down_layer);
         auto expert_layer = selected->layer_factory()();
-        expert_layer->device = Device(kCUDA, 0);
+        expert_layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
         test_gate_up(*expert_layer);
         test_residual_mix();
         test_residual_input();
@@ -254,7 +256,7 @@ int main(int argc, char** argv) try {
     for (int width : {37, 256, 513})
         for (int rows : {1, 4, 19})
             for (int streams : {1, 3, 4})
-                for (auto dtype : {kFloat16, kFloat32, kBFloat16}) {
+                for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32, tyloi::tensor::kBFloat16}) {
                     auto input = values({2, rows, width}, dtype);
                     const auto reference = generic->repeat_hidden(input, streams);
                     const auto actual = selected->repeat_hidden(input, streams);
@@ -265,7 +267,7 @@ int main(int argc, char** argv) try {
                     if (rows != 4 || streams != 3)
                         continue;
                     cuda::DecodeWindow graph(mfq_current_cuda_stream());
-                    Tensor captured;
+                    tyloi::tensor::Tensor captured;
                     cuda::test::capture_test_window(
                         graph, [&] { captured = selected->repeat_hidden(input, streams); }, [] {},
                         [&] { captured = {}; });

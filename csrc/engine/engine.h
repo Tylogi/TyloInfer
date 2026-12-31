@@ -8,7 +8,6 @@ class Residency;
 #include "models/source/decision.h"
 #include "scheduler/activity.h"
 #include "scheduler/admission.h"
-#include "scheduler/outbox.h"
 #include "requests/request.h"
 #include "requests/result.h"
 #include "engine/weights/moe/metrics.h"
@@ -23,12 +22,17 @@ class Residency;
 #include "scheduler/execution_group.h"
 
 #include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <deque>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace tyloi::models {
 class CausalModel;
@@ -44,15 +48,34 @@ namespace tyloi::state {
 class Sessions;
 }
 
+namespace tyloi::text {
+class TextProcessor;
+}
+
 namespace tyloi::engine {
 
 std::vector<std::string> optimization_packages();
 
 class Scheduler;
 class InferenceOutput;
-class TextProcessor;
 struct Request;
 struct EngineOptions;
+
+class Output {
+  public:
+    std::vector<EngineEvent> wait();
+    std::vector<EngineEvent> wait_for(std::chrono::milliseconds timeout);
+    bool done() const;
+
+  private:
+    friend class Scheduler;
+    mutable std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<EngineEvent> events_;
+    std::size_t bytes_ = 0;
+    bool terminal_ = false;
+    std::shared_ptr<std::condition_variable> wake_;
+};
 
 struct EngineInfo {
     std::size_t max_requests = 1;
@@ -151,14 +174,14 @@ class Engine : public ScheduledEngine {
     Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor, Config config,
            std::shared_ptr<const ModelSource> source, std::shared_ptr<weights::Memory> memory,
            std::unique_ptr<models::State> model_state, std::unique_ptr<state::Sessions> sessions,
-           std::unique_ptr<TextProcessor> text, models::ForwardOptions forward,
+           std::unique_ptr<text::TextProcessor> text, models::ForwardOptions forward,
            std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<Batch> batch = {},
            std::unique_ptr<tyloi::Executor> predictor_execution = {});
     // Retire active requests first. Failed retirement leaves incoming owners with the caller.
     void rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_ptr<tyloi::Executor>&& executor,
                 Config config, std::shared_ptr<const ModelSource>&& source, std::shared_ptr<weights::Memory>&& memory,
                 std::unique_ptr<models::State>&& model_state, std::unique_ptr<state::Sessions>&& sessions,
-                std::unique_ptr<TextProcessor>&& text, models::ForwardOptions forward,
+                std::unique_ptr<text::TextProcessor>&& text, models::ForwardOptions forward,
                 std::unique_ptr<tyloi::Executor::Graph>&& graph, std::unique_ptr<Batch>&& batch = {},
                 std::unique_ptr<tyloi::Executor>&& predictor_execution = {});
     ~Engine() override;
@@ -180,7 +203,7 @@ class Engine : public ScheduledEngine {
     ControlResult control_command(ControlRequest request) override;
     void reset_states(std::int64_t batch);
     void drain();
-    void borrow_execution_storage(Device device, std::size_t bytes, std::size_t contiguous_bytes = 0);
+    void borrow_execution_storage(tensor::Device device, std::size_t bytes, std::size_t contiguous_bytes = 0);
     void return_execution_storage();
     std::unique_ptr<models::CausalModel> model_;
     std::unique_ptr<tyloi::Executor> executor_;
@@ -213,7 +236,7 @@ class Engine : public ScheduledEngine {
     std::optional<Decode> graph_;
     std::unique_ptr<state::Sessions> cache_;
     std::unique_ptr<Batch> batch_;
-    std::unique_ptr<TextProcessor> text_;
+    std::unique_ptr<text::TextProcessor> text_;
     std::optional<models::DecisionSpec> decision_spec_;
     EngineInfo info_;
     bool ready_ = false;

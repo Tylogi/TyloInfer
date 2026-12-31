@@ -30,10 +30,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "cache_transfer.h"
 #include "raw.h"
 #include "reduce.cuh"
-#include "../copy_bytes.cuh"
 #include "../elementwise/glu.cuh"
 
 namespace {
@@ -41,46 +39,6 @@ namespace {
 constexpr int kWarpSize = 32;
 [[maybe_unused]] constexpr int kRowsPerBlock = 4;
 [[maybe_unused]] constexpr int kRouteTile = 8;
-
-__global__ void moe_cache_scatter_kernel(const std::uint8_t* staging, std::int64_t descriptor_offset,
-                                         int transfer_count) {
-    const int transfer = static_cast<int>(blockIdx.x);
-    if (transfer >= transfer_count)
-        return;
-    const auto* descriptors = reinterpret_cast<const tyloi::MoeCacheScatterDescriptor*>(staging + descriptor_offset);
-    const auto item = descriptors[transfer];
-    auto* destination = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(item.destination));
-    const auto* source = staging + item.source_offset;
-    const std::uint64_t nbytes = item.nbytes;
-    if ((((reinterpret_cast<std::uintptr_t>(destination) | reinterpret_cast<std::uintptr_t>(source) |
-           static_cast<std::uintptr_t>(nbytes)) &
-          15u) == 0u)) {
-        auto* output = reinterpret_cast<uint4*>(destination);
-        const auto* input = reinterpret_cast<const uint4*>(source);
-        const std::uint64_t count = nbytes / sizeof(uint4);
-        for (std::uint64_t index = threadIdx.x; index < count; index += blockDim.x) {
-            output[index] = input[index];
-        }
-        return;
-    }
-    for (std::uint64_t index = threadIdx.x; index < nbytes; index += blockDim.x) {
-        destination[index] = source[index];
-    }
-}
-
-__global__ void moe_cache_mapped_gather_kernel(const tyloi::MoeCacheMappedCopyDescriptor* descriptors,
-                                               int transfer_count) {
-    const int transfer = static_cast<int>(blockIdx.y);
-    if (transfer >= transfer_count)
-        return;
-    const auto item = descriptors[transfer];
-    auto* destination = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(item.destination));
-    const auto* source = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(item.source));
-    const std::uint64_t nbytes = item.nbytes;
-    const std::uint64_t worker = static_cast<std::uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const std::uint64_t workers = static_cast<std::uint64_t>(gridDim.x) * blockDim.x;
-    tyloi::cuda::copy_bytes(destination, source, nbytes, worker, workers);
-}
 
 __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
@@ -927,35 +885,6 @@ __global__ void moe_weighted_reduce_shared_gate_kernel(const __half* __restrict_
 }
 
 } // namespace
-
-void tyloi::moe_cache_scatter_cuda(const std::uint8_t* staging, std::int64_t descriptor_offset, int transfer_count,
-                                   cudaStream_t stream) {
-    if (!staging)
-        throw std::runtime_error("MoE cache staging pointer is null");
-    if (descriptor_offset < 0)
-        throw std::runtime_error("MoE cache descriptor offset must be non-negative");
-    if (transfer_count <= 0)
-        throw std::runtime_error("MoE cache scatter requires at least one transfer");
-    moe_cache_scatter_kernel<<<transfer_count, 256, 0, stream>>>(staging, descriptor_offset, transfer_count);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess)
-        throw std::runtime_error(std::string("MoE cache scatter: ") + cudaGetErrorString(error));
-}
-
-void tyloi::moe_cache_mapped_gather_cuda(const MoeCacheMappedCopyDescriptor* descriptors, int transfer_count,
-                                         int blocks_per_transfer, cudaStream_t stream) {
-    if (!descriptors)
-        throw std::runtime_error("MoE cache mapped-copy descriptor pointer is null");
-    if (transfer_count <= 0)
-        throw std::runtime_error("MoE cache mapped gather requires at least one transfer");
-    if (blocks_per_transfer < 1 || blocks_per_transfer > 128)
-        throw std::runtime_error("MoE cache mapped gather blocks must be in [1, 128]");
-    const dim3 grid(static_cast<unsigned int>(blocks_per_transfer), static_cast<unsigned int>(transfer_count));
-    moe_cache_mapped_gather_kernel<<<grid, 256, 0, stream>>>(descriptors, transfer_count);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess)
-        throw std::runtime_error(std::string("MoE cache gather: ") + cudaGetErrorString(error));
-}
 
 __global__ void moe_apply_expert_scale_kernel(float* __restrict__ weights, const int32_t* __restrict__ ids,
                                               const float* __restrict__ scales, int total) {

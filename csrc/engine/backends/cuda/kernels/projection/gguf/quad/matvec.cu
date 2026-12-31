@@ -5,7 +5,7 @@
 #include "../dot/dot.cuh"
 #include "../quantize.cuh"
 #include "../dense/rows.cuh"
-#include "../residual/m1_residual.h"
+#include "../residual/residual.h"
 #include <algorithm>
 #include <climits>
 #include <stdexcept>

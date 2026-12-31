@@ -122,6 +122,11 @@ C++ 缺乏语言级模块导入隔离，单靠 `clang-tidy` 无法阻止跨目�
 - **行数上限**：`csrc/engine/` 下非模板头文件 ≤ 500 行；`engine/tensor/types.h` ≤ 150 行；`engine/tensor/tensor.h` ≤ 300 行。
 - **`.inc` 约束**：禁止新增跨模型/跨目录复用的 `.inc` 代码片段与大表内联（仅允许 `rules.ts` 显式声明的受控纯码本常量）。
 - **私有命名归属**：禁止 `*_internal.h` 出现在不属于其后端实现层的目录。
+- **头文件治理（非 HIP）**：
+  - **包含守卫**：非空 `.h`/`.hpp`/`.cuh` 必须以 `#pragma once` 或 `#ifndef`+`#define` 守卫开头（豁免 Metal shader 与受控多次包含模板片段）。
+  - **禁止重复包含**：同一文件顶层禁止无条件重复 `#include` 同一头路径（豁免上游 `ggml/` 与无守卫多次实例化片段）。
+  - **禁止孤儿头**：从所有编译单元与 CMake 引用出发做传递可达性检查，禁止未被任何源码或构建脚本引用的死头文件。
+  - **防过碎拆分**：`csrc/engine/` 非公开入口头禁止仅被同名源文件自引用（`header is only included by its own source`），且禁止新增 ≤ 35 行的单消费者微头文件（`single-consumer micro-header`）。
 - **CMake 外部依赖约束**：扫描 `csrc/**/CMakeLists.txt` 与 `csrc/cmake/*.cmake`：
   - `FetchContent_Declare` 只允许出现在 `csrc/cmake/` 下；
   - 每个 `FetchContent_Declare` 必须同时具备固定归档 `URL` 与 `URL_HASH SHA256=...`；

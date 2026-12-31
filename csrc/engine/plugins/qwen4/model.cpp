@@ -2,7 +2,6 @@
 #include "plugins/cuda/qwen4/indexed.h"
 #include "engine/plugins/qwen4/model.h"
 #include "engine/plugins/cuda.h"
-#include "engine/plugins/qwen4/prefill_adapter.h"
 #include "plugins/cuda/qwen4/repeat.h"
 #include "plugins/cuda/qwen4/router.h"
 #include "plugins/cuda/qwen4/residual.h"
@@ -33,22 +32,24 @@
 
 namespace tyloi::optimizations::qwen4 {
 namespace {
-bool router_input_supported(const Tensor& input, const Tensor& weight, std::int64_t projection_rows) {
+bool router_input_supported(const tensor::Tensor& input, const tensor::Tensor& weight, std::int64_t projection_rows) {
     return input && weight && input.device().is_cuda() && input.device() == weight.device() && input.dim() == 2 &&
            weight.dim() == 2 && input.size(0) >= 1 && input.size(0) <= 8 &&
            (projection_rows <= 0 || input.size(0) <= projection_rows) && input.size(1) == weight.size(1) &&
            input.size(1) >= 1 && weight.size(0) >= 1 && weight.size(0) <= std::numeric_limits<int>::max() &&
            weight.size(1) <= std::numeric_limits<int>::max() &&
-           (input.scalar_type() == kFloat16 || input.scalar_type() == kFloat32) && weight.scalar_type() == kFloat32 &&
-           input.representation<DenseTensor>() && weight.representation<DenseTensor>() &&
-           input.dense().is_contiguous() && weight.dense().is_contiguous();
+           (input.scalar_type() == tensor::kFloat16 || input.scalar_type() == tensor::kFloat32) &&
+           weight.scalar_type() == tensor::kFloat32 && input.representation<tensor::DenseTensor>() &&
+           weight.representation<tensor::DenseTensor>() && input.dense().is_contiguous() &&
+           weight.dense().is_contiguous();
 }
 
-template <class RoutingInput> RoutingInput project_router(const Tensor& input, const Tensor& weight) {
+template <class RoutingInput> RoutingInput project_router(const tensor::Tensor& input, const tensor::Tensor& weight) {
     const MfqCudaGuard guard(input.device());
-    const bool half_input = input.scalar_type() == kFloat16;
-    auto source = half_input ? input : ops::empty({input.size(0), input.size(1)}, input.options().dtype(kFloat16));
-    auto output = ops::empty({input.size(0), weight.size(0)}, input.options().dtype(kFloat32));
+    const bool half_input = input.scalar_type() == tensor::kFloat16;
+    auto source =
+        half_input ? input : ops::empty({input.size(0), input.size(1)}, input.options().dtype(tensor::kFloat16));
+    auto output = ops::empty({input.size(0), weight.size(0)}, input.options().dtype(tensor::kFloat32));
     const auto stream = mfq_get_current_cuda_stream(input.dense().get_device());
     for (const auto& value : {input, source, weight, output})
         mfq_cuda_record_stream(value.dense(), stream);
@@ -61,8 +62,9 @@ template <class RoutingInput> RoutingInput project_router(const Tensor& input, c
     return {std::move(source), std::move(output)};
 }
 
-bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down, const DenseTensor& injection,
-                    const DenseTensor& normalized, std::int64_t streams, DenseTensor& mixed, DenseTensor& gate) {
+bool activation_mix(const encoding::GgmlQuantizedTensor& up, const tensor::DenseTensor& down,
+                    const tensor::DenseTensor& injection, const tensor::DenseTensor& normalized, std::int64_t streams,
+                    tensor::DenseTensor& mixed, tensor::DenseTensor& gate) {
     const auto rank = up.neuron_len, tokens = down.numel() / rank, hidden = up.out / streams;
     if (up.type != GGML_TYPE_Q8_0 || rank < 32 || rank % 32 || rank > std::numeric_limits<int>::max() || tokens < 1 ||
         tokens > 32 || (tokens > 8 && (tokens % 4 || rank / 32 * 4 >= 64)) ||
@@ -98,17 +100,18 @@ bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down, cons
 }
 
 ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights, std::int64_t streams, double eps,
-                                     const Tensor& input, const Tensor& branch, const Tensor& prior_gate) {
+                                     const tensor::Tensor& input, const tensor::Tensor& branch,
+                                     const tensor::Tensor& prior_gate) {
     // Wide prefill uses Core from the first guard, before constructing views.
     if (input.dim() < 1 || input.size(-1) < 1 || input.numel() / input.size(-1) > 32)
         return {};
-    const auto* down = weights.down.representation<GgmlQuantizedTensor>();
-    const auto* up = weights.up.representation<GgmlQuantizedTensor>();
-    const auto* injection = weights.injection.representation<GgmlQuantizedTensor>();
-    if (!down || !up || !injection || up->type != GGML_TYPE_Q8_0 || !input.representation<DenseTensor>() ||
-        !weights.norm.representation<DenseTensor>())
+    const auto* down = weights.down.representation<encoding::GgmlQuantizedTensor>();
+    const auto* up = weights.up.representation<encoding::GgmlQuantizedTensor>();
+    const auto* injection = weights.injection.representation<encoding::GgmlQuantizedTensor>();
+    if (!down || !up || !injection || up->type != GGML_TYPE_Q8_0 || !input.representation<tensor::DenseTensor>() ||
+        !weights.norm.representation<tensor::DenseTensor>())
         return {};
-    if (input.scalar_type() == kFloat16 && input.is_contiguous() && input.device().is_cuda() &&
+    if (input.scalar_type() == tensor::kFloat16 && input.is_contiguous() && input.device().is_cuda() &&
         residual_half_available()) {
         const auto width = input.size(-1), tokens = input.numel() / width;
         if (tokens < 1 || tokens > 32 || (streams != 1 && streams != 2 && streams != 4) || width % streams ||
@@ -121,10 +124,10 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights, std::i
                 return {};
         if (bool(branch) != bool(prior_gate))
             return {};
-        if (branch && (branch.scalar_type() != kFloat16 || prior_gate.scalar_type() != kFloat16))
+        if (branch && (branch.scalar_type() != tensor::kFloat16 || prior_gate.scalar_type() != tensor::kFloat16))
             return {};
         const MfqCudaGuard guard(input.device());
-        DenseTensor updated = input.dense(), normalized;
+        tensor::DenseTensor updated = input.dense(), normalized;
         if (branch) {
             auto prepared = mfq_qwen4_exp::gated_residual_post_norm(branch.dense(), input.dense(), prior_gate.dense(),
                                                                     weights.norm.dense(), streams, eps);
@@ -138,7 +141,8 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights, std::i
             auto inject = mfq_qwen4_exp::gated_residual_injection(projected[1], streams);
             auto mixing = cuda::gguf::project_group({*up}, low).front();
             auto mixed = mfq_qwen4_exp::gated_residual_mix(mixing, normalized, streams);
-            return {Tensor{std::move(mixed)}, Tensor{std::move(updated)}, Tensor{std::move(inject)}};
+            return {tensor::Tensor{std::move(mixed)}, tensor::Tensor{std::move(updated)},
+                    tensor::Tensor{std::move(inject)}};
         }
         auto shape = normalized.sizes().vec();
         shape.back() /= streams;
@@ -153,44 +157,47 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights, std::i
                                                 gate.data_ptr(), stream.stream()))
             return {};
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-        return {Tensor{std::move(mixed)}, Tensor{std::move(updated)}, Tensor{std::move(gate)}};
+        return {tensor::Tensor{std::move(mixed)}, tensor::Tensor{std::move(updated)}, tensor::Tensor{std::move(gate)}};
     }
     auto result = cuda::gguf::gated_residual_pre(input.dense(), weights.norm.dense(), *down, *up, *injection, streams,
-                                                 eps, branch.defined() ? branch.dense() : DenseTensor{},
-                                                 prior_gate.defined() ? prior_gate.dense() : DenseTensor{},
+                                                 eps, branch.defined() ? branch.dense() : tensor::DenseTensor{},
+                                                 prior_gate.defined() ? prior_gate.dense() : tensor::DenseTensor{},
                                                  activation_mix, 32, residual_prepare_input_cuda);
     if (result.size() != 3)
         return {};
-    return {Tensor{std::move(result[0])}, Tensor{std::move(result[1])}, Tensor{std::move(result[2])}};
+    return {tensor::Tensor{std::move(result[0])}, tensor::Tensor{std::move(result[1])},
+            tensor::Tensor{std::move(result[2])}};
 }
 
 ops::ResidualResult prepare_final_residual(const ops::ResidualWeights& weights, std::int64_t streams, double eps,
-                                           const Tensor& input, const Tensor& branch, const Tensor& prior_gate) {
+                                           const tensor::Tensor& input, const tensor::Tensor& branch,
+                                           const tensor::Tensor& prior_gate) {
     if (branch || prior_gate || weights.injection || !residual_finalize_available() ||
-        !input.representation<DenseTensor>() || !input.is_contiguous() || !input.device().is_cuda() ||
-        input.scalar_type() != kFloat32 || input.dim() < 1 || input.size(-1) < 1 ||
+        !input.representation<tensor::DenseTensor>() || !input.is_contiguous() || !input.device().is_cuda() ||
+        input.scalar_type() != tensor::kFloat32 || input.dim() < 1 || input.size(-1) < 1 ||
         (streams != 1 && streams != 2 && streams != 4))
         return {};
     const auto width = input.size(-1), tokens = input.numel() / width, hidden = width / streams;
-    const auto* down = weights.down.representation<GgmlQuantizedTensor>();
-    const auto* up = weights.up.representation<GgmlQuantizedTensor>();
+    const auto* down = weights.down.representation<encoding::GgmlQuantizedTensor>();
+    const auto* up = weights.up.representation<encoding::GgmlQuantizedTensor>();
     if (tokens < 1 || tokens > 2 || width % streams || hidden % 32 || width > std::numeric_limits<int>::max() ||
         !down || !up || down->neuron_len != width || up->out != width || up->neuron_len != down->out ||
         down->out < 32 || down->out % 32 || down->out > std::numeric_limits<int>::max() / tokens ||
-        up->type != GGML_TYPE_Q8_0 || !weights.norm.representation<DenseTensor>() ||
-        weights.norm.scalar_type() != kFloat32 || weights.norm.numel() != width ||
+        up->type != GGML_TYPE_Q8_0 || !weights.norm.representation<tensor::DenseTensor>() ||
+        weights.norm.scalar_type() != tensor::kFloat32 || weights.norm.numel() != width ||
         weights.norm.device() != input.device() || !weights.norm.is_contiguous())
         return {};
     for (const auto* weight : {down, up})
         if (weight->packed.device() != input.device() || cuda::gguf::original_input(*weight))
             return {};
-    const std::vector<GgmlQuantizedTensor> projections{*down};
+    const std::vector<encoding::GgmlQuantizedTensor> projections{*down};
     if (cuda::gguf::m1_aligned(projections, tokens) || cuda::gguf::position_major_q8(*down, tokens))
         return {};
     const MfqCudaGuard guard(input.device());
     const auto stream = mfq_get_current_cuda_stream(input.dense().get_device());
     auto normalized = cuda::empty_like(input.dense());
-    auto packet = cuda::empty({std::int64_t(tokens * cuda::gguf::q8_row_bytes(width))}, input.options().dtype(kUInt8));
+    auto packet =
+        cuda::empty({std::int64_t(tokens * cuda::gguf::q8_row_bytes(width))}, input.options().dtype(tensor::kUInt8));
     for (const auto& value : {input.dense(), weights.norm.dense(), normalized, packet})
         mfq_cuda_record_stream(value, stream);
     if (!residual_prepare_input_cuda(input.dense().data_ptr<float>(), nullptr, false, nullptr, false,
@@ -201,7 +208,7 @@ ops::ResidualResult prepare_final_residual(const ops::ResidualWeights& weights, 
     prepared.native = packet;
     prepared.shape = normalized.sizes().vec();
     prepared.tokens = tokens;
-    prepared.dtype = kFloat32;
+    prepared.dtype = tensor::kFloat32;
     auto projected = cuda::gguf::project_input(prepared, projections).front();
     auto shape = input.dense().sizes().vec();
     shape.back() = hidden;
@@ -214,38 +221,40 @@ ops::ResidualResult prepare_final_residual(const ops::ResidualWeights& weights, 
                                    mixed.data_ptr<float>(), stream.stream()))
         return {};
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-    return {Tensor{std::move(mixed)}, input, Tensor{DenseTensor{}}};
+    return {tensor::Tensor{std::move(mixed)}, input, tensor::Tensor{tensor::DenseTensor{}}};
 }
 
 ops::ResidualResult prepare_tq_residual(const ops::ResidualWeights& weights, std::int64_t streams, double eps,
-                                        const Tensor& input, const Tensor& branch, const Tensor& prior) {
+                                        const tensor::Tensor& input, const tensor::Tensor& branch,
+                                        const tensor::Tensor& prior) {
     if (!cuda::Executor::current().residual_options().fused_activation || streams != 4 ||
-        !input.representation<DenseTensor>() || !input.device().is_cuda() || input.dim() < 1 ||
-        input.size(-1) != 8192 || input.numel() != 8192 || input.scalar_type() != kFloat32 || !input.is_contiguous() ||
-        bool(branch) != bool(prior))
+        !input.representation<tensor::DenseTensor>() || !input.device().is_cuda() || input.dim() < 1 ||
+        input.size(-1) != 8192 || input.numel() != 8192 || input.scalar_type() != tensor::kFloat32 ||
+        !input.is_contiguous() || bool(branch) != bool(prior))
         return {};
     for (const auto* value : {&weights.norm, &weights.down, &weights.up, &weights.injection})
-        if (!value->representation<DenseTensor>() || value->device() != input.device() || !value->is_contiguous())
+        if (!value->representation<tensor::DenseTensor>() || value->device() != input.device() ||
+            !value->is_contiguous())
             return {};
-    const auto matrix = [](const Tensor& tensor, int rows, int columns) {
+    const auto matrix = [](const tensor::Tensor& tensor, int rows, int columns) {
         return tensor.dim() == 2 && tensor.size(0) == rows && tensor.size(1) == columns &&
-               tensor.scalar_type() == kBFloat16;
+               tensor.scalar_type() == tensor::kBFloat16;
     };
-    if (weights.norm.dim() != 1 || weights.norm.numel() != 8192 || weights.norm.scalar_type() != kFloat32 ||
+    if (weights.norm.dim() != 1 || weights.norm.numel() != 8192 || weights.norm.scalar_type() != tensor::kFloat32 ||
         !matrix(weights.down, 256, 8192) || !matrix(weights.up, 8192, 256) || !matrix(weights.injection, 4, 8192))
         return {};
     if (branch) {
         for (const auto* value : {&branch, &prior})
-            if (!value->representation<DenseTensor>() || value->device() != input.device() || !value->is_contiguous() ||
-                value->dim() != input.dim())
+            if (!value->representation<tensor::DenseTensor>() || value->device() != input.device() ||
+                !value->is_contiguous() || value->dim() != input.dim())
                 return {};
         auto expected = input.dense().sizes().vec();
         expected.back() = 2048;
         if (branch.dense().sizes().vec() != expected ||
-            (branch.scalar_type() != kFloat16 && branch.scalar_type() != kFloat32))
+            (branch.scalar_type() != tensor::kFloat16 && branch.scalar_type() != tensor::kFloat32))
             return {};
         expected.back() = 4;
-        if (prior.dense().sizes().vec() != expected || prior.scalar_type() != kFloat32)
+        if (prior.dense().sizes().vec() != expected || prior.scalar_type() != tensor::kFloat32)
             return {};
     }
     const MfqCudaGuard guard(input.device());
@@ -258,13 +267,13 @@ ops::ResidualResult prepare_tq_residual(const ops::ResidualWeights& weights, std
     for (const auto& value : {updated, normalized})
         mfq_cuda_record_stream(value, stream);
     if (!tq_residual_input_cuda(input.dense().data_ptr<float>(), branch ? branch.dense().data_ptr() : nullptr,
-                                branch && branch.scalar_type() == kFloat16,
+                                branch && branch.scalar_type() == tensor::kFloat16,
                                 prior ? prior.dense().data_ptr<float>() : nullptr,
                                 weights.norm.dense().data_ptr<float>(), 1, 2048, 4, float(eps),
                                 updated.data_ptr<float>(), normalized.data_ptr<float>(), stream.stream()))
         return {};
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-    std::vector<DenseTensor> projected;
+    std::vector<tensor::DenseTensor> projected;
     if (tq_gr_down_available()) {
         auto shape = normalized.sizes().vec();
         shape.back() = 256;
@@ -284,7 +293,7 @@ ops::ResidualResult prepare_tq_residual(const ops::ResidualWeights& weights, std
             try_gr_bf16_down_injection_cuda(normalized, weights.down.dense(), weights.injection.dense(), streams);
     if (projected.size() != 2)
         return {};
-    DenseTensor mixed;
+    tensor::DenseTensor mixed;
     if (tq_gr_up_available()) {
         auto shape = normalized.sizes().vec();
         shape.back() = 2048;
@@ -300,13 +309,14 @@ ops::ResidualResult prepare_tq_residual(const ops::ResidualWeights& weights, std
         mixed = try_gr_bf16_up_mix_cuda(projected[0], normalized, weights.up.dense(), streams);
     if (!mixed.defined())
         return {};
-    return {Tensor{std::move(mixed)}, Tensor{std::move(updated)}, Tensor{std::move(projected[1])}};
+    return {tensor::Tensor{std::move(mixed)}, tensor::Tensor{std::move(updated)},
+            tensor::Tensor{std::move(projected[1])}};
 }
 
-DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const Tensor& down,
-                                   const DenseTensor& gate_addresses, const DenseTensor& up_addresses,
-                                   const weights::ExpertRows& rows, const DenseTensor& gate_input,
-                                   const DenseTensor& up_input) {
+tensor::DenseTensor project_expert_gate_up(const tensor::Tensor& gate, const tensor::Tensor& up,
+                                           const tensor::Tensor& down, const tensor::DenseTensor& gate_addresses,
+                                           const tensor::DenseTensor& up_addresses, const weights::ExpertRows& rows,
+                                           const tensor::DenseTensor& gate_input, const tensor::DenseTensor& up_input) {
     const auto* g = gate.representation<GgmlExpertBank>();
     const auto* u = up.representation<GgmlExpertBank>();
     const auto* d = down.representation<GgmlExpertBank>();
@@ -323,7 +333,7 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
         gw.out % 32 || gw.out > std::numeric_limits<int>::max() || gw.out != uw.out || gw.out != dw.neuron_len ||
         gw.neuron_len != uw.neuron_len || gw.neuron_len < 256 || gw.neuron_len % 256 ||
         gw.neuron_len > std::numeric_limits<int>::max() || !gate_input.is_cuda() ||
-        gate_input.scalar_type() != kUInt8 || !gate_input.is_contiguous() ||
+        gate_input.scalar_type() != tensor::kUInt8 || !gate_input.is_contiguous() ||
         gate_input.data_ptr() != up_input.data_ptr() ||
         gate_input.nbytes() != rows.tokens * cuda::gguf::q8_row_bytes(gw.neuron_len) || !rows.device_ids.defined() ||
         rows.device_ids.numel() != rows.tokens * rows.routes || gate_addresses.numel() != rows.experts ||
@@ -332,12 +342,12 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
     const auto stream = cuda::current_stream(gate_input.get_device());
     const auto pairs = rows.tokens * rows.routes;
     auto hidden = cuda::empty({std::int64_t(pairs * cuda::gguf::q8_row_bytes(gw.out))}, gate_input.options());
-    DenseTensor output;
+    tensor::DenseTensor output;
     // Pack the hidden block directly, including slots masked out of the
     // streamed pass. Two IQ4 rows favor the smaller paired projection tile.
     const bool fused = rows.tokens != 2 || gw.type != GGML_TYPE_IQ4_XS;
     if (!fused)
-        output = cuda::empty({2, pairs, gw.out}, gate_input.options().dtype(kFloat32));
+        output = cuda::empty({2, pairs, gw.out}, gate_input.options().dtype(tensor::kFloat32));
     for (const auto& value :
          {gate_input, up_input, gate_addresses, up_addresses, rows.device_ids, rows.device_groups, hidden, output})
         if (value.defined())
@@ -359,8 +369,9 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
     return hidden;
 }
 
-bool project_expert_down(const Tensor& weight, const DenseTensor& addresses, const weights::ExpertRows& rows,
-                         const DenseTensor& input, DenseTensor& output, bool preserve) {
+bool project_expert_down(const tensor::Tensor& weight, const tensor::DenseTensor& addresses,
+                         const weights::ExpertRows& rows, const tensor::DenseTensor& input, tensor::DenseTensor& output,
+                         bool preserve) {
     const auto* bank = weight.representation<GgmlExpertBank>();
     if (!bank || rows.tokens < 1 || rows.tokens > 32 || rows.experts < 1 ||
         rows.experts > std::numeric_limits<int>::max() || rows.routes < 1 || rows.routes > 65535 / rows.tokens ||
@@ -372,9 +383,9 @@ bool project_expert_down(const Tensor& weight, const DenseTensor& addresses, con
         image.quad_storage_rows || !cuda::gguf::supports_indexed_routed(image) || cuda::gguf::original_input(image) ||
         image.out < 1 || image.out > std::numeric_limits<int>::max() || image.neuron_len < 256 ||
         image.neuron_len % 256 || image.neuron_len > std::numeric_limits<int>::max() || !input.is_cuda() ||
-        input.scalar_type() != kUInt8 || !input.is_contiguous() ||
+        input.scalar_type() != tensor::kUInt8 || !input.is_contiguous() ||
         input.nbytes() != rows.tokens * rows.routes * cuda::gguf::q8_row_bytes(image.neuron_len) ||
-        output.scalar_type() != kFloat32 || !output.is_contiguous() || output.device() != input.device() ||
+        output.scalar_type() != tensor::kFloat32 || !output.is_contiguous() || output.device() != input.device() ||
         output.numel() != rows.tokens * rows.routes * image.out || !rows.device_ids.defined() ||
         rows.device_ids.numel() != rows.tokens * rows.routes || addresses.numel() != rows.experts)
         return false;
@@ -393,17 +404,19 @@ bool project_expert_down(const Tensor& weight, const DenseTensor& addresses, con
     return true;
 }
 
-bool project_fixed_experts(const DenseTensor& gate, const DenseTensor& up, const DenseTensor& down,
-                           const DenseTensor& ids, const void* input, const float* weights, DenseTensor& hidden,
-                           DenseTensor& output, int input_width, int hidden_width, int output_width, int experts,
-                           float limit, std::uintptr_t native_stream) {
-    if (input_width < 1 || hidden_width < 1 || output_width < 1 || experts < 1 ||
-        ids.numel() < 1 || ids.numel() > INT_MAX || !ids.is_cuda() || !ids.is_contiguous() ||
-        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) || !input || !weights ||
+bool project_fixed_experts(const tensor::DenseTensor& gate, const tensor::DenseTensor& up,
+                           const tensor::DenseTensor& down, const tensor::DenseTensor& ids, const void* input,
+                           const float* weights, tensor::DenseTensor& hidden, tensor::DenseTensor& output,
+                           int input_width, int hidden_width, int output_width, int experts, float limit,
+                           std::uintptr_t native_stream) {
+    if (input_width < 1 || hidden_width < 1 || output_width < 1 || experts < 1 || ids.numel() < 1 ||
+        ids.numel() > INT_MAX || !ids.is_cuda() || !ids.is_contiguous() ||
+        (ids.scalar_type() != tensor::kInt32 && ids.scalar_type() != tensor::kInt64) || !input || !weights ||
         hidden.numel() != ids.numel() * hidden_width || output.numel() != output_width ||
-        hidden.scalar_type() != kFloat16 || output.scalar_type() != kFloat16 || !hidden.is_contiguous() ||
-        !output.is_contiguous() || hidden.device() != ids.device() || output.device() != ids.device() ||
-        !tq_fixed_available() || !supports_fixed_experts(input_width, hidden_width, output_width, int(ids.numel())))
+        hidden.scalar_type() != tensor::kFloat16 || output.scalar_type() != tensor::kFloat16 ||
+        !hidden.is_contiguous() || !output.is_contiguous() || hidden.device() != ids.device() ||
+        output.device() != ids.device() || !tq_fixed_available() ||
+        !supports_fixed_experts(input_width, hidden_width, output_width, int(ids.numel())))
         return false;
     for (const auto& table : {gate, up, down})
         if (!table.is_contiguous() || table.device() != ids.device() ||
@@ -415,12 +428,13 @@ bool project_fixed_experts(const DenseTensor& gate, const DenseTensor& up, const
                          reinterpret_cast<cudaStream_t>(native_stream));
 }
 
-DenseTensor project_shared_scale(const DenseTensor& input, const DenseTensor& weight, const DenseTensor& expert) {
-    if (input.dim() != 2 || input.size(0) != 1 || input.size(1) < 1 ||
-        input.size(1) > INT_MAX || expert.sizes() != input.sizes() || weight.sizes() != input.sizes() ||
-        input.scalar_type() != kFloat16 || expert.scalar_type() != kFloat16 || weight.scalar_type() != kBFloat16 ||
-        !input.is_cuda() || input.device() != weight.device() || input.device() != expert.device() ||
-        !input.is_contiguous() || !weight.is_contiguous() || !expert.is_contiguous() || !tq_shared_gate_available() ||
+tensor::DenseTensor project_shared_scale(const tensor::DenseTensor& input, const tensor::DenseTensor& weight,
+                                         const tensor::DenseTensor& expert) {
+    if (input.dim() != 2 || input.size(0) != 1 || input.size(1) < 1 || input.size(1) > INT_MAX ||
+        expert.sizes() != input.sizes() || weight.sizes() != input.sizes() || input.scalar_type() != tensor::kFloat16 ||
+        expert.scalar_type() != tensor::kFloat16 || weight.scalar_type() != tensor::kBFloat16 || !input.is_cuda() ||
+        input.device() != weight.device() || input.device() != expert.device() || !input.is_contiguous() ||
+        !weight.is_contiguous() || !expert.is_contiguous() || !tq_shared_gate_available() ||
         !supports_shared_gate(int(input.size(1))))
         return {};
     const MfqCudaGuard guard(input.device());
@@ -468,22 +482,24 @@ bool project_gdn_decode(const void* raw, std::uintptr_t native_stream) {
     return tq_gdn_decode_cuda(args, reinterpret_cast<cudaStream_t>(native_stream));
 }
 
-bool gguf_wide_input(const Tensor& input) {
-    const auto* value = input.representation<DenseTensor>();
-    if (!value || !value->is_cuda() || value->scalar_type() != kFloat32 || !value->is_contiguous() || value->dim() < 2)
+bool gguf_wide_input(const tensor::Tensor& input) {
+    const auto* value = input.representation<tensor::DenseTensor>();
+    if (!value || !value->is_cuda() || value->scalar_type() != tensor::kFloat32 || !value->is_contiguous() ||
+        value->dim() < 2)
         return false;
     const auto columns = value->size(-1);
     return (columns == 256 || columns == 2048 || columns == 4096 || columns == 8192) && value->numel() / columns >= 9 &&
            value->numel() / columns <= 512;
 }
-Tensor project_gguf_wide(const Tensor& input, const Tensor& weight) {
-    const auto* packed = weight.representation<GgmlQuantizedTensor>();
+tensor::Tensor project_gguf_wide(const tensor::Tensor& input, const tensor::Tensor& weight) {
+    const auto* packed = weight.representation<encoding::GgmlQuantizedTensor>();
     if (!packed || !gguf_wide_input(input) || weight.device() != input.device())
         return {};
     const cuda::gguf::GgufMmqPreparationScope preparation(mmq_scaled_cuda, true);
-    return Tensor{cuda::gguf::project(*packed, input.dense())};
+    return tensor::Tensor{cuda::gguf::project(*packed, input.dense())};
 }
-std::vector<Tensor> project_gguf_group(const Tensor& input, std::span<const Tensor> weights, std::size_t prefix) {
+std::vector<tensor::Tensor> project_gguf_group(const tensor::Tensor& input, std::span<const tensor::Tensor> weights,
+                                               std::size_t prefix) {
     if (!gguf_wide_input(input))
         return {};
     const cuda::gguf::GgufMmqPreparationScope preparation(mmq_scaled_cuda, true);
@@ -491,11 +507,11 @@ std::vector<Tensor> project_gguf_group(const Tensor& input, std::span<const Tens
 }
 
 bool project_tq_indexed_short(const void* host_jobs, const void* device_jobs, std::size_t job_size,
-                              const DenseTensor& input, DenseTensor& output, std::size_t count, std::int64_t rows,
-                              int tile, bool pair, float limit, std::uintptr_t stream) {
-    if (!tq_indexed_short_available() || !input.is_cuda() ||
-        output.device() != input.device() || input.scalar_type() != kFloat16 || output.scalar_type() != kFloat16 ||
-        !input.is_contiguous() || !output.is_contiguous() || count > INT_MAX || rows < 1 || rows > INT_MAX ||
+                              const tensor::DenseTensor& input, tensor::DenseTensor& output, std::size_t count,
+                              std::int64_t rows, int tile, bool pair, float limit, std::uintptr_t stream) {
+    if (!tq_indexed_short_available() || !input.is_cuda() || output.device() != input.device() ||
+        input.scalar_type() != tensor::kFloat16 || output.scalar_type() != tensor::kFloat16 || !input.is_contiguous() ||
+        !output.is_contiguous() || count > INT_MAX || rows < 1 || rows > INT_MAX ||
         job_size != sizeof(TrellisIndexedProjectionJob))
         return false;
     const MfqCudaGuard guard(input.device());
@@ -511,11 +527,11 @@ bool project_tq_indexed_short(const void* host_jobs, const void* device_jobs, st
 }
 
 bool project_tq_indexed_down(const void* host_jobs, const void* device_jobs, std::size_t job_size,
-                             const DenseTensor& input, DenseTensor& output, std::size_t count, std::int64_t rows,
-                             std::uintptr_t stream) {
-    if (!tq_indexed_down_available() || !input.is_cuda() ||
-        output.device() != input.device() || input.scalar_type() != kFloat16 || output.scalar_type() != kFloat16 ||
-        !input.is_contiguous() || !output.is_contiguous() || count > INT_MAX || rows < 1 || rows > INT_MAX ||
+                             const tensor::DenseTensor& input, tensor::DenseTensor& output, std::size_t count,
+                             std::int64_t rows, std::uintptr_t stream) {
+    if (!tq_indexed_down_available() || !input.is_cuda() || output.device() != input.device() ||
+        input.scalar_type() != tensor::kFloat16 || output.scalar_type() != tensor::kFloat16 || !input.is_contiguous() ||
+        !output.is_contiguous() || count > INT_MAX || rows < 1 || rows > INT_MAX ||
         job_size != sizeof(TrellisIndexedWideProjectionJob))
         return false;
     const MfqCudaGuard guard(input.device());
@@ -535,8 +551,9 @@ bool project_tq_indexed_down(const void* host_jobs, const void* device_jobs, std
 // path independently for each consumer. This is a representation guard, with
 // no file names, prompt shape, or CPU/GPU routing policy involved.
 bool reuse_gguf_residual_input(const ops::ResidualWeights& weights) {
-    return weights.down.representation<GgmlQuantizedTensor>() && weights.up.representation<GgmlQuantizedTensor>() &&
-           weights.injection.representation<GgmlQuantizedTensor>();
+    return weights.down.representation<encoding::GgmlQuantizedTensor>() &&
+           weights.up.representation<encoding::GgmlQuantizedTensor>() &&
+           weights.injection.representation<encoding::GgmlQuantizedTensor>();
 }
 
 // Both families use the same routed FFN contract. Attention and residual
@@ -563,25 +580,25 @@ template <class Base> class RoutedLayer : public Base {
             spec.swiglu_limit == 0)
             spec.gate_up = project_expert_gate_up;
     }
-    RoutingInput prepare_routing(const Tensor& input, const models::Moe& weights,
+    RoutingInput prepare_routing(const tensor::Tensor& input, const models::Moe& weights,
                                  std::int64_t projection_rows) const override {
         if (input && input.dim() >= 2 && input.size(-1) > 0 && input.numel() / input.size(-1) <= 8 &&
-            input.scalar_type() == kFloat32 && input.representation<DenseTensor>() && input.dense().is_contiguous() &&
-            !weights.gate_up.empty()) {
+            input.scalar_type() == tensor::kFloat32 && input.representation<tensor::DenseTensor>() &&
+            input.dense().is_contiguous() && !weights.gate_up.empty()) {
             auto flat = ops::reshape(input, {-1, input.size(-1)});
             if (router_input_supported(flat, weights.router, projection_rows) &&
-                ops::Ffn::input_type(weights.gate_up.front(), input.scalar_type()) == kFloat16)
+                ops::Ffn::input_type(weights.gate_up.front(), input.scalar_type()) == tensor::kFloat16)
                 return project_router<RoutingInput>(flat, weights.router);
         }
         return Base::prepare_routing(input, weights, projection_rows);
     }
 
-    ops::SelectedExperts select_experts(const Tensor& logits, const models::Moe& weights) const override {
+    ops::SelectedExperts select_experts(const tensor::Tensor& logits, const models::Moe& weights) const override {
         const auto fallback = [&] { return Base::select_experts(logits, weights); };
-        if (!logits.representation<DenseTensor>() || !logits.device().is_cuda() ||
-            (logits.scalar_type() != kFloat32 && logits.scalar_type() != kFloat16) || !logits.is_contiguous() ||
-            logits.dim() != 2 || logits.size(0) < 1 || logits.size(0) > std::numeric_limits<int>::max() ||
-            logits.size(1) != 256 || weights.top_k != 8 ||
+        if (!logits.representation<tensor::DenseTensor>() || !logits.device().is_cuda() ||
+            (logits.scalar_type() != tensor::kFloat32 && logits.scalar_type() != tensor::kFloat16) ||
+            !logits.is_contiguous() || logits.dim() != 2 || logits.size(0) < 1 ||
+            logits.size(0) > std::numeric_limits<int>::max() || logits.size(1) != 256 || weights.top_k != 8 ||
             weights.routing.activation != ops::RouterActivation::softmax || !weights.routing.normalize ||
             weights.routing.delayed_softmax || !topk256_available())
             return fallback();
@@ -590,13 +607,13 @@ template <class Base> class RoutedLayer : public Base {
             return fallback();
         const MfqCudaGuard guard(logits.device());
         const bool wide = rows == 1 && topk256_wide_available();
-        auto ids = ops::empty({rows, 8}, logits.options().dtype(wide ? kInt64 : kInt32));
-        auto selected = ops::empty({rows, 8}, logits.options().dtype(kFloat32));
+        auto ids = ops::empty({rows, 8}, logits.options().dtype(wide ? tensor::kInt64 : tensor::kInt32));
+        auto selected = ops::empty({rows, 8}, logits.options().dtype(tensor::kFloat32));
         const auto stream = mfq_get_current_cuda_stream(logits.dense().get_device());
         for (const auto& value : {logits, ids, selected})
             mfq_cuda_record_stream(value.dense(), stream);
         const auto* data = logits.dense().data_ptr();
-        const bool half = logits.scalar_type() == kFloat16;
+        const bool half = logits.scalar_type() == tensor::kFloat16;
         const float scale = float(weights.routing.scale);
         auto* output = selected.dense().data_ptr<float>();
         const bool launched =
@@ -611,8 +628,9 @@ template <class Base> class RoutedLayer : public Base {
             window->mark_current("router_selection_end");
         return {std::move(ids), std::move(selected)};
     }
-    Tensor router_logits(const Tensor& input, const Tensor& weight, std::int64_t projection_rows) const override {
-        if (!router_input_supported(input, weight, projection_rows) || input.scalar_type() != kFloat16)
+    tensor::Tensor router_logits(const tensor::Tensor& input, const tensor::Tensor& weight,
+                                 std::int64_t projection_rows) const override {
+        if (!router_input_supported(input, weight, projection_rows) || input.scalar_type() != tensor::kFloat16)
             return Base::router_logits(input, weight, projection_rows);
         return project_router<RoutingInput>(input, weight).logits;
     }
@@ -651,8 +669,7 @@ class Layer final : public RoutedLayer<models::qwen4::Layer> {
             config.prepare_max_tokens = 32;
             if (mmq_scaled_available()) {
                 config.projection = project_gguf_wide;
-                config.reuse_projection_input =
-                    config.hidden == 2048 && config.streams == 4;
+                config.reuse_projection_input = config.hidden == 2048 && config.streams == 4;
                 config.reuse_projection_input_if = reuse_gguf_residual_input;
             }
         }
@@ -672,7 +689,7 @@ template <class Base, class Adapter> auto factory_for(Format format) -> std::uni
 }
 } // namespace
 
-bool select_package(Device target) {
+bool select_package(tensor::Device target) {
     if (!target.is_cuda())
         return false;
     const MfqCudaGuard guard(target);
@@ -692,13 +709,13 @@ models::qwen4_exp::LayerFactory RoutedModel::layer_factory() const {
     return active_ ? factory_for<Base, RoutedLayer<Base>>(format) : nullptr;
 }
 
-Tensor Model::repeat_hidden(const Tensor& hidden, std::int64_t streams) const {
-    const auto* value = hidden.representation<DenseTensor>();
+tensor::Tensor Model::repeat_hidden(const tensor::Tensor& hidden, std::int64_t streams) const {
+    const auto* value = hidden.representation<tensor::DenseTensor>();
     if (format_ == Format::gguf && hidden.dim() >= 2 && hidden.size(-1) > 0 && hidden.numel() / hidden.size(-1) > 8)
         return models::qwen4::Model::repeat_hidden(hidden, streams);
-    if (format_ == Format::unsupported || activation_type != kFloat16 || !value || !hidden.device().is_cuda() ||
+    if (format_ == Format::unsupported || activation_type != tensor::kFloat16 || !value || !hidden.device().is_cuda() ||
         hidden.dim() != 3 || !value->is_contiguous() ||
-        (hidden.scalar_type() != kFloat16 && hidden.scalar_type() != kFloat32))
+        (hidden.scalar_type() != tensor::kFloat16 && hidden.scalar_type() != tensor::kFloat32))
         return models::qwen4::Model::repeat_hidden(hidden, streams);
     if (streams <= 0 || hidden.size(-1) <= 0 || hidden.numel() > std::numeric_limits<std::int64_t>::max() / streams ||
         hidden.size(-1) > std::numeric_limits<std::int64_t>::max() / streams)
@@ -706,12 +723,12 @@ Tensor Model::repeat_hidden(const Tensor& hidden, std::int64_t streams) const {
     const MfqCudaGuard guard(hidden.device());
     auto shape = value->sizes().vec();
     shape.back() *= streams;
-    auto output = ops::empty(shape, hidden.options().dtype(kFloat16));
+    auto output = ops::empty(shape, hidden.options().dtype(tensor::kFloat16));
     const auto stream = mfq_get_current_cuda_stream(value->get_device());
     mfq_cuda_record_stream(*value, stream);
     mfq_cuda_record_stream(output.dense(), stream);
     repeat_hidden_cuda(value->data_ptr(), output.dense().data_ptr(), hidden.numel(), hidden.size(-1), streams,
-                       hidden.scalar_type() == kFloat16, stream.stream());
+                       hidden.scalar_type() == tensor::kFloat16, stream.stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output;
 }

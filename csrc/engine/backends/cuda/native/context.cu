@@ -5,7 +5,6 @@
 #include "vmm.h"
 #include "prefill_allocations.h"
 #include "engine/error.h"
-#include "process_memory.h"
 #include "engine/memory/policy.h"
 #include <cuda.h>
 
@@ -143,8 +142,9 @@ struct AllocationBudget {
         do {
             if (bytes > std::numeric_limits<std::size_t>::max() - before ||
                 (limit && (before > limit || bytes > limit - before)))
-                throw ResourceExhausted("CUDA VRAM limit exceeded: requested=" + std::to_string(bytes) +
-                                        " allocated=" + std::to_string(before) + " limit=" + std::to_string(limit));
+                throw engine::ResourceExhausted("CUDA VRAM limit exceeded: requested=" + std::to_string(bytes) +
+                                                " allocated=" + std::to_string(before) +
+                                                " limit=" + std::to_string(limit));
         } while (!allocated.compare_exchange_weak(before, before + bytes, std::memory_order_relaxed));
         auto maximum = peak.load(std::memory_order_relaxed);
         while (maximum < before + bytes &&
@@ -469,28 +469,6 @@ std::size_t Context::local_memory_usage() const {
     return memory_stats().allocated;
 }
 
-std::optional<ProcessDeviceMemoryStats> process_device_memory_stats(int device) {
-#ifdef _WIN32
-    const auto allocation = device_allocation_budget(device);
-    if (allocation->adapter) {
-        DXGI_QUERY_VIDEO_MEMORY_INFO memory{};
-        if (SUCCEEDED(allocation->adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory))) {
-            ProcessDeviceMemoryStats result{std::size_t(memory.Budget), std::size_t(memory.CurrentUsage),
-                                            std::size_t(memory.CurrentReservation)};
-            DXGI_QUERY_VIDEO_MEMORY_INFO shared{};
-            if (SUCCEEDED(allocation->adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared))) {
-                result.shared_budget = std::size_t(shared.Budget);
-                result.shared_usage = std::size_t(shared.CurrentUsage);
-            }
-            return result;
-        }
-    }
-#else
-    (void)device;
-#endif
-    return {};
-}
-
 std::size_t Context::resident_memory_usage() const {
     DeviceGuard guard(device_);
     auto bytes = memory_stats().allocated;
@@ -739,13 +717,13 @@ void Context::reclaim_routed_segments(bool shutting_down) {
 }
 
 void Context::reclaim_idle_memory() {
-    const engine::memory_timing::Scope timing(engine::memory_timing::Operation::device_reclaim);
+    const memory::TimingScope timing(memory::TimingOperation::device_reclaim);
     DeviceGuard guard(device_);
     // Phase transitions must retire frees on all compute/transfer streams.
     // Trimming unused pages leaves live graph-pool allocations untouched.
     const auto unfenced = routed_segments_->unfenced_issued.load(std::memory_order_acquire);
     {
-        const engine::memory_timing::Scope wait(engine::memory_timing::Operation::device_reclaim_wait);
+        const memory::TimingScope wait(memory::TimingOperation::device_reclaim_wait);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
     }
     auto synchronized = routed_segments_->unfenced_synchronized.load(std::memory_order_relaxed);
@@ -754,11 +732,11 @@ void Context::reclaim_idle_memory() {
                synchronized, unfenced, std::memory_order_release, std::memory_order_relaxed)) {
     }
     {
-        const engine::memory_timing::Scope segments(engine::memory_timing::Operation::device_reclaim_segments);
+        const memory::TimingScope segments(memory::TimingOperation::device_reclaim_segments);
         reclaim_routed_segments(false);
     }
     {
-        const engine::memory_timing::Scope trim(engine::memory_timing::Operation::device_reclaim_trim);
+        const memory::TimingScope trim(memory::TimingOperation::device_reclaim_trim);
         trim_pool_pages();
     }
 }
@@ -793,7 +771,7 @@ void Context::check_memory_limit(std::size_t additional) const {
     }
     if (usage > allocation_budget_->limit || additional > allocation_budget_->limit - usage) {
         const auto [pool_used, pool_reserved] = pool_memory_stats();
-        throw ResourceExhausted(
+        throw engine::ResourceExhausted(
             "CUDA process VRAM limit exceeded: local_usage=" + std::to_string(usage) +
             " requested=" + std::to_string(additional) + " limit=" + std::to_string(allocation_budget_->limit) +
             " owned=" + std::to_string(memory_stats().allocated) + " pool_used=" + std::to_string(pool_used) +
@@ -1279,7 +1257,7 @@ void GraphAllocationPlan::seed(std::span<const Sizes::value_type> sizes, const s
     for (const auto& [bytes, count] : sizes)
         add(Miss{context, stream, bytes, count});
 }
-std::vector<std::pair<tyloi::Device, std::size_t>> GraphAllocationPlan::growth() const {
+std::vector<std::pair<tensor::Device, std::size_t>> GraphAllocationPlan::growth() const {
     std::map<int, std::size_t> bytes;
     for (const auto& [key, bucket] : buckets_) {
         const auto [device, stream, size] = key;
@@ -1289,10 +1267,10 @@ std::vector<std::pair<tyloi::Device, std::size_t>> GraphAllocationPlan::growth()
             throw Error("CUDA graph workspace growth overflows");
         bytes[device] += size * count;
     }
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     for (const auto& [device, size] : bytes)
         if (size)
-            result.emplace_back(tyloi::Device{tyloi::kCUDA, device}, size);
+            result.emplace_back(tensor::Device{tensor::kCUDA, device}, size);
     return result;
 }
 void GraphAllocationPlan::materialize() {
@@ -1434,7 +1412,7 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
     void* pointer = nullptr;
     const bool async = async_allocations_;
     if (!allocation_retry && !async)
-        throw ResourceExhausted("opportunistic CUDA allocation needs an asynchronous allocator");
+        throw engine::ResourceExhausted("opportunistic CUDA allocation needs an asynchronous allocator");
     if (async && (resident_allocations || prefill_allocations) && !pooled_allocation) {
         // Pack the many small recurrent tensors into their own pages instead
         // of paying cudaMalloc's WDDM allocation granularity for every layer.
@@ -1505,8 +1483,8 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
             // A caller may continue with a smaller allocation or a different
             // staging path. Do not report the failed retry on its next launch.
             (void)cudaGetLastError();
-            throw ResourceExhausted("CUDA allocation failed: requested=" + std::to_string(bytes) +
-                                    " allocated=" + std::to_string(memory_stats().allocated));
+            throw engine::ResourceExhausted("CUDA allocation failed: requested=" + std::to_string(bytes) +
+                                            " allocated=" + std::to_string(memory_stats().allocated));
         }
         TYLOINFER_NATIVE_CUDA_CHECK(result);
         if (verify_pool_reuse)

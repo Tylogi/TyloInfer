@@ -4,13 +4,12 @@
 #include "engine/models/qwen4_exp/factory.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "capture_fixture.h"
-#include "engine/plugins/qwen4/prefill_adapter.h"
 #include "plugins/cuda/qwen4/prefill.h"
 #include "plugins/cuda/qwen4/decode.h"
 #include "plugins/cuda/qwen4/mmq_prepare.h"
 #include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
-#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "tests/packed_tq_fixture.h"
 
 #include <cmath>
@@ -35,7 +34,7 @@ void test_tq_prefill(models::qwen4::Model& model) {
     source->records.push_back({"projection.weight", "TQ", "TQ"});
     model.source = source;
     auto layer = model.layer_factory()();
-    layer->device = Device(kCUDA, 0);
+    layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
     ops::GdnWeights gdn;
     ops::QsaWeights qsa;
     layer->configure_gdn(gdn);
@@ -47,12 +46,13 @@ void test_tq_prefill(models::qwen4::Model& model) {
     for (bool columns : {false, true})
         for (const auto shape :
              {Shape{8192, 2048}, Shape{9216, 2048}, Shape{12288, 2048}, Shape{2048, 4096}, Shape{1024, 8192}}) {
-            ::tyloi::test::packed_tq::Fixture fixture(shape.outputs, shape.columns, columns, 6, 193);
+            ::tyloi::test::PackedTqFixture fixture(shape.outputs, shape.columns, columns, 6, 193);
             for (auto& descriptor : fixture.descriptors)
                 descriptor =
                     (descriptor & ~(std::uint64_t(0xffff) << 40)) | (std::uint64_t(ggml_fp32_to_fp16(.125f)) << 40);
-            Tensor weight(std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(), shape.columns, 0)));
-            auto input = random_values({1, 128, shape.columns}, kFloat32, 74);
+            tyloi::tensor::Tensor weight(
+                std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(), shape.columns, 0)));
+            auto input = random_values({1, 128, shape.columns}, tyloi::tensor::kFloat32, 74);
             auto expected = ops::project(input, weight);
             auto actual = gdn.projection.function(input, weight);
             if (!available) {
@@ -62,10 +62,10 @@ void test_tq_prefill(models::qwen4::Model& model) {
             require(bool(actual), "supported exact TQ prefill declined");
             same(actual, expected);
             for (int rows : {1, 4, 127, 129})
-                require(!optimizations::qwen4::project_tq_prefill(random_values({1, rows, shape.columns}, kFloat32, 13),
-                                                                  weight),
+                require(!optimizations::qwen4::project_tq_prefill(
+                            random_values({1, rows, shape.columns}, tyloi::tensor::kFloat32, 13), weight),
                         "TQ prefill changed unsupported token count");
-            for (auto dtype : {kFloat16, kBFloat16})
+            for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16})
                 require(!gdn.projection.function(ops::cast(input, dtype), weight), "TQ prefill narrowed input");
             if (shape.outputs == 8192 && shape.columns == 2048 && !columns) {
                 cuda::DecodeWindow graph(mfq_current_cuda_stream());
@@ -77,12 +77,13 @@ void test_tq_prefill(models::qwen4::Model& model) {
                     graph.run();
                     same(actual, ops::project(input, weight));
                 }
-                const std::array<Tensor, 3> mixed{weight, random_values({32, shape.columns}, kBFloat16, 61), weight};
+                const std::array<tyloi::tensor::Tensor, 3> mixed{
+                    weight, random_values({32, shape.columns}, tyloi::tensor::kBFloat16, 61), weight};
                 const auto before = ops::project_group(input, mixed, 2), after = gdn.projection.group(input, mixed, 2);
                 require(before.size() == after.size(), "TQ prefill group join changed");
                 for (std::size_t i = 0; i < before.size(); ++i)
                     same(after[i], before[i]);
-                const auto short_input = random_values({1, 4, shape.columns}, kFloat32, 11);
+                const auto short_input = random_values({1, 4, shape.columns}, tyloi::tensor::kFloat32, 11);
                 const auto short_before = ops::project_group(short_input, mixed, 2),
                            short_after = gdn.projection.group(short_input, mixed, 2);
                 for (std::size_t i = 0; i < short_before.size(); ++i)
@@ -91,7 +92,7 @@ void test_tq_prefill(models::qwen4::Model& model) {
         }
     model.source = saved;
     auto gguf_layer = model.layer_factory()();
-    gguf_layer->device = Device(kCUDA, 0);
+    gguf_layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
     ops::GdnWeights gguf_gdn;
     ops::QsaWeights gguf_qsa;
     gguf_layer->configure_gdn(gguf_gdn);
@@ -104,13 +105,14 @@ void test_tq_prefill(models::qwen4::Model& model) {
         require(gguf_gdn.projection.function != gdn.projection.function &&
                     gguf_qsa.projection.function != qsa.projection.function,
                 "TQ prefill callback selected for GGUF");
-        auto input = random_values({1, 128, 2048}, kFloat32, 73);
-        ::tyloi::test::packed_tq::Fixture fixture(256, 2048, true, 5, 51);
-        Tensor tq_weight(std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(), 2048, 0)));
+        auto input = random_values({1, 128, 2048}, tyloi::tensor::kFloat32, 73);
+        ::tyloi::test::PackedTqFixture fixture(256, 2048, true, 5, 51);
+        tyloi::tensor::Tensor tq_weight(std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(), 2048, 0)));
         require(!gguf_gdn.projection.function(input, tq_weight), "GGUF preparation admitted TQ weights");
         auto weight = quantized_residual_weight(256, 2048, GGML_TYPE_Q8_0);
         same(gguf_gdn.projection.function(input, weight), ops::project(input, weight));
-        const std::array<Tensor, 3> mixed{weight, random_values({32, 2048}, kBFloat16, 61), weight};
+        const std::array<tyloi::tensor::Tensor, 3> mixed{
+            weight, random_values({32, 2048}, tyloi::tensor::kBFloat16, 61), weight};
         const auto before = ops::project_group(input, mixed, 2), after = gguf_gdn.projection.group(input, mixed, 2);
         require(before.size() == after.size(), "GGUF preparation changed joined prefix");
         for (std::size_t i = 0; i < before.size(); ++i)
@@ -126,16 +128,17 @@ void test_tq_decode() {
     const bool available = optimizations::qwen4::tq_decode_f32_available();
     for (bool columns : {false, true})
         for (int width : {2048, 4096, 8192}) {
-            ::tyloi::test::packed_tq::Fixture fixture(2048, width, columns, 6, 217);
+            ::tyloi::test::PackedTqFixture fixture(2048, width, columns, 6, 217);
             for (auto& descriptor : fixture.descriptors)
                 descriptor =
                     (descriptor & ~(std::uint64_t(0xffff) << 40)) | (std::uint64_t(ggml_fp32_to_fp16(.125f)) << 40);
-            Tensor weight(std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(), width, 0)));
+            tyloi::tensor::Tensor weight(std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(), width, 0)));
             for (int tokens : {1, 2, 4})
-                for (auto dtype : {kFloat32, kFloat16, kBFloat16}) {
+                for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16}) {
                     auto input = random_values({1, tokens, width}, dtype, 97);
                     auto actual = project_tq_decode(input, weight);
-                    const bool supported = available && columns && width >= 4096 && tokens == 1 && dtype == kFloat32;
+                    const bool supported =
+                        available && columns && width >= 4096 && tokens == 1 && dtype == tyloi::tensor::kFloat32;
                     require(bool(actual) == supported, "TQ decode admission differs");
                     if (!supported)
                         continue;
@@ -149,7 +152,8 @@ void test_tq_decode() {
                         graph.run();
                         same(actual, ops::project(input, weight));
                     }
-                    const std::array<Tensor, 3> group{weight, random_values({32, width}, kBFloat16, 83), weight};
+                    const std::array<tyloi::tensor::Tensor, 3> group{
+                        weight, random_values({32, width}, tyloi::tensor::kBFloat16, 83), weight};
                     ops::ProjectionOverride policy{optimizations::qwen4::project_tq};
                     const auto before = ops::project_group(input, group, 2), after = policy.group(input, group, 2);
                     require(before.size() == after.size(), "TQ decode mixed group changed length");
@@ -162,14 +166,15 @@ void test_tq_decode() {
 }
 
 void test_tq_wide() {
-    std::vector<Tensor> packed;
+    std::vector<tyloi::tensor::Tensor> packed;
     for (int rows : {12288, 6144, 1024}) {
-        ::tyloi::test::packed_tq::Fixture f(rows, 2048, true, 6, rows + 7);
+        ::tyloi::test::PackedTqFixture f(rows, 2048, true, 6, rows + 7);
         packed.emplace_back(std::make_shared<encoding::TqTensor>(to_device_tq(f.wire(), 2048, 0)));
     }
-    std::vector<Tensor> weights{packed[0], packed[1], random_values({32, 2048}, kBFloat16, 13), packed[2],
-                                random_values({32, 2048}, kBFloat16, 19)};
-    auto input = random_values({1, 1, 2048}, kFloat32, 101);
+    std::vector<tyloi::tensor::Tensor> weights{packed[0], packed[1],
+                                               random_values({32, 2048}, tyloi::tensor::kBFloat16, 13), packed[2],
+                                               random_values({32, 2048}, tyloi::tensor::kBFloat16, 19)};
+    auto input = random_values({1, 1, 2048}, tyloi::tensor::kFloat32, 101);
     ops::ProjectionOverride numeric;
     numeric.function = optimizations::qwen4::project_tq;
     numeric.group_function = optimizations::qwen4::project_tq_group;
@@ -179,7 +184,7 @@ void test_tq_wide() {
         for (std::size_t i = 0; i < baseline.size(); ++i)
             same(actual[i], baseline[i]);
         cuda::DecodeWindow graph(mfq_current_cuda_stream());
-        std::vector<Tensor> captured;
+        std::vector<tyloi::tensor::Tensor> captured;
         cuda::test::capture_test_window(
             graph, [&] { captured = numeric.group(input, weights, prefix); }, [] {}, [&] { captured.clear(); });
         require(graph.valid(), "wide TQ mixed group capture failed");
@@ -191,17 +196,18 @@ void test_tq_wide() {
                 same(captured[i], expected[i]);
         }
     }
-    for (auto bad : {random_values({1, 2, 2048}, kFloat32, 3), random_values({1, 1, 2048}, kFloat16, 7)})
+    for (auto bad : {random_values({1, 2, 2048}, tyloi::tensor::kFloat32, 3),
+                     random_values({1, 1, 2048}, tyloi::tensor::kFloat16, 7)})
         require(optimizations::qwen4::project_tq_group(bad, weights, 1).empty(),
                 "wide TQ shape/dtype admission too broad");
-    ::tyloi::test::packed_tq::Fixture fallback(1024, 2048, false, 6, 29);
-    weights[1] = Tensor(std::make_shared<encoding::TqTensor>(to_device_tq(fallback.wire(), 2048, 0)));
+    ::tyloi::test::PackedTqFixture fallback(1024, 2048, false, 6, 29);
+    weights[1] = tyloi::tensor::Tensor(std::make_shared<encoding::TqTensor>(to_device_tq(fallback.wire(), 2048, 0)));
     auto expected = ops::project_group(input, weights, 1), actual = numeric.group(input, weights, 1);
     for (std::size_t i = 0; i < expected.size(); ++i)
         same(actual[i], expected[i]);
-    std::vector<Tensor> small;
+    std::vector<tyloi::tensor::Tensor> small;
     for (int rows : {16, 32}) {
-        ::tyloi::test::packed_tq::Fixture f(rows, 2048, true, 6, rows + 7);
+        ::tyloi::test::PackedTqFixture f(rows, 2048, true, 6, rows + 7);
         small.emplace_back(std::make_shared<encoding::TqTensor>(to_device_tq(f.wire(), 2048, 0)));
     }
     auto a = numeric.group(input, small, 1), b = ops::project_group(input, small, 1);
@@ -223,24 +229,26 @@ void test_tq_fixed(ops::ExpertFixed override) {
             for (int misaligned : {0, 1, 2}) {
                 if (!columns && misaligned == 2)
                     continue;
-                std::vector<Tensor> retained;
-                std::array<DenseTensor, 3> tables;
+                std::vector<tyloi::tensor::Tensor> retained;
+                std::array<tyloi::tensor::DenseTensor, 3> tables;
                 std::array<std::vector<TrellisProjectionView>, 3> host;
                 for (int role = 0; role < 3; ++role) {
                     for (int e = 0; e < experts; ++e) {
                         const int rows = role == 2 ? 2048 : 512, width = role == 2 ? 512 : 2048;
-                        ::tyloi::test::packed_tq::Fixture f(rows, width + (padded ? 256 : 0), columns, 6,
-                                                            101 + e + role * 17);
+                        ::tyloi::test::PackedTqFixture f(rows, width + (padded ? 256 : 0), columns, 6,
+                                                         101 + e + role * 17);
                         for (auto& d : f.descriptors)
                             d = (d & ~(std::uint64_t(0xffff) << 40)) |
                                 (std::uint64_t(ggml_fp32_to_fp16(.015625f)) << 40);
-                        Tensor w(std::make_shared<encoding::TqTensor>(to_device_tq(f.wire(), width, 0)));
+                        tyloi::tensor::Tensor w(std::make_shared<encoding::TqTensor>(to_device_tq(f.wire(), width, 0)));
                         host[role].push_back(cuda::tq::view(*w.representation<encoding::TqTensor>()));
                         retained.push_back(w);
                         if (misaligned == 2) {
                             const auto stored = host[role].back().stored_columns;
                             auto storage = cuda::empty({int64_t(stored + 1)},
-                                                       TensorOptions{}.device(Device(kCUDA, 0)).dtype(kFloat16));
+                                                       tyloi::tensor::TensorOptions{}
+                                                           .device(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0))
+                                                           .dtype(tyloi::tensor::kFloat16));
                             auto shifted = storage.narrow(0, 1, stored);
                             TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(shifted.data_ptr(), host[role].back().scales,
                                                                  stored * sizeof(uint16_t), cudaMemcpyDeviceToDevice,
@@ -250,16 +258,18 @@ void test_tq_fixed(ops::ExpertFixed override) {
                         }
                     }
                     tables[role] = cuda::empty({int64_t(experts * sizeof(TrellisProjectionView))},
-                                               TensorOptions{}.device(Device(kCUDA, 0)).dtype(kUInt8));
+                                               tyloi::tensor::TensorOptions{}
+                                                   .device(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0))
+                                                   .dtype(tyloi::tensor::kUInt8));
                     TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(tables[role].data_ptr(), host[role].data(),
                                                          tables[role].nbytes(), cudaMemcpyHostToDevice, stream));
                 }
-                auto input_storage = random_values({1, 2048 + (misaligned == 1)}, kFloat16, 43).dense();
+                auto input_storage = random_values({1, 2048 + (misaligned == 1)}, tyloi::tensor::kFloat16, 43).dense();
                 auto input = input_storage.narrow(1, misaligned == 1 ? 1 : 0, 2048);
-                auto coefficients = random_values({1, 8}, kFloat32, 21).dense();
+                auto coefficients = random_values({1, 8}, tyloi::tensor::kFloat32, 21).dense();
                 auto a = cuda::empty({1, 2048}, input.options()), b = cuda::empty_like(a);
                 auto ha = cuda::empty({8, 512}, input.options()), hb = cuda::empty_like(ha);
-                for (auto dtype : {kInt32, kInt64})
+                for (auto dtype : {tyloi::tensor::kInt32, tyloi::tensor::kInt64})
                     for (float limit : {0.f, .05f}) {
                         auto ids = cuda::empty({1, 8}, input.options().dtype(dtype));
                         const auto run = [&] {
@@ -303,7 +313,7 @@ void test_tq_fixed(ops::ExpertFixed override) {
                                 selected.fill(3);
                             if (replay == 2)
                                 selected = {-1, 8, 2, 3, 4, 5, 6, 7};
-                            if (dtype == kInt32) {
+                            if (dtype == tyloi::tensor::kInt32) {
                                 std::array<int32_t, 8> small;
                                 std::copy(selected.begin(), selected.end(), small.begin());
                                 TYLOINFER_CUDA_CHECK(
@@ -332,16 +342,17 @@ void test_tq_fixed(ops::ExpertFixed override) {
 void test_tq_shared_scale(ops::SharedExpertScale function) {
     require(function != nullptr, "shared gate numeric callback missing");
     const auto stream = mfq_current_cuda_stream();
-    auto input = random_values({1, 2048}, kFloat16, 19).dense(),
-         weight = random_values({1, 2048}, kBFloat16, 7).dense();
-    auto expert = random_values({1, 2048}, kFloat16, 13).dense();
+    auto input = random_values({1, 2048}, tyloi::tensor::kFloat16, 19).dense(),
+         weight = random_values({1, 2048}, tyloi::tensor::kBFloat16, 7).dense();
+    auto expert = random_values({1, 2048}, tyloi::tensor::kFloat16, 13).dense();
     auto baseline = try_shared_gate_multiply_cuda(input, weight, expert);
     require(bool(baseline), "shared gate baseline declined");
     auto candidate = function(input, weight, expert);
     require(candidate.defined(), "shared gate candidate declined");
     same(candidate, *baseline);
-    require(!function(input.to(kFloat32), weight, expert).defined(), "shared gate dtype fallback ignored");
-    auto short_input = random_values({1, 1024}, kFloat16, 7).dense();
+    require(!function(input.to(tyloi::tensor::kFloat32), weight, expert).defined(),
+            "shared gate dtype fallback ignored");
+    auto short_input = random_values({1, 1024}, tyloi::tensor::kFloat16, 7).dense();
     require(!function(short_input, weight, expert).defined(), "shared gate shape fallback ignored");
     cuda::DecodeWindow graph(stream);
     cuda::test::capture_test_window(

@@ -97,22 +97,34 @@ await test('extract literal directives at physical lines and resolve local, csrc
 
 await test('C1–C5 allow public contracts, private device code, and isolated implementation dependencies', (t) => {
   const { scan } = fixture(t, {
-    'engine/tensor/types.h': '#include <array>\n#include <cstddef>\n#include <cstdint>',
-    'engine/tensor/tensor.h': '#include "types.h"\n#include <memory>',
-    'engine/media/decode.h': '#include "tensor/types.h"',
-    'engine/media/decode.mm': '#include <AVFoundation/AVFoundation.h>',
-    'engine/text/jinja/runtime.h': '#include <fstream>',
+    'engine/tensor/types.h':
+      '#pragma once\n#include <array>\n#include <cstddef>\n#include <cstdint>',
+    'engine/tensor/tensor.h': '#pragma once\n#include "types.h"\n#include <memory>',
+    'engine/media/decode.h':
+      '#pragma once\n#include "engine/requests/media.h"\n#include "tensor/types.h"',
+    'engine/media/decode.mm': '#include "decode.h"\n#include <AVFoundation/AVFoundation.h>',
+    'engine/media/other.cpp': '#include "decode.h"',
+    'engine/text/jinja/runtime.h': '#pragma once\n#include <fstream>',
     'engine/text/chat/format.cpp':
       '#include "engine/text/jinja/runtime.h"\n#include <nlohmann/json.hpp>',
-    'engine/requests/media.h': '#include <string>',
-    'transport/rpc/transport.h': '#include "common.pb.h"',
+    'engine/text/chat/extra.cpp': '#include "engine/text/jinja/runtime.h"',
+    'engine/requests/media.h': '#pragma once\n#include <string>',
+    'transport/rpc/transport.h': '#pragma once\n#include "common.pb.h"',
+    'transport/rpc/transport.cpp': '#include "transport.h"',
     'transport/rpc/common.pb.h': '',
-    'engine/engine.h': '',
-    'plugins/abi.h': '#include <stdint.h>',
+    'engine/engine.h':
+      '#pragma once\n#include "engine/requests/media.h"\n#include "tensor/tensor.h"',
+    'engine/engine.cpp': '#include "engine/engine.h"\n#include "tensor/tensor.h"',
+    'plugins/abi.h': '#pragma once\n#include <stdint.h>',
     'engine/plugins/loader.cpp': '#include "plugins/abi.h"',
     'optimizations/fast/op.cu': '#include "plugins/abi.h"\n#include <cuda_runtime.h>',
-    'engine/backends/cuda/op_internal.h': '#include <cublasLt.h>',
-    'engine/backends/metal/kernel.h': '#include <Metal/Metal.h>\n#include <mlx/mlx.h>',
+    'engine/backends/cuda/op_internal.h': '#pragma once\n#include <cublasLt.h>',
+    'engine/backends/cuda/op_a.cpp': '#include "op_internal.h"',
+    'engine/backends/cuda/op_b.cpp': '#include "op_internal.h"',
+    'engine/backends/metal/kernel.h':
+      '#pragma once\n#include <Metal/Metal.h>\n#include <mlx/mlx.h>',
+    'engine/backends/metal/kernel_a.mm': '#include "kernel.h"',
+    'engine/backends/metal/kernel_b.mm': '#include "kernel.h"',
     'host/meta.cpp': '#include <nlohmann/json.hpp>\n#include "transport/rpc/server.h"',
     'apps/main.cpp': '#include "engine/engine.h"',
   });
@@ -170,8 +182,8 @@ await test('RPC headers are isolated and engine core cannot depend on worker ent
 
 await test('RPC keeps generated headers private', (t) => {
   const { scan } = fixture(t, {
-    'transport/rpc/server.h': '#include "detail.h"',
-    'transport/rpc/detail.h': '#include "host.grpc.pb.h"',
+    'transport/rpc/server.h': '#pragma once\n#include "detail.h"',
+    'transport/rpc/detail.h': '#pragma once\n#include "host.grpc.pb.h"',
   });
   const { diagnostics } = scan(1);
   assert.deepEqual(
@@ -377,25 +389,26 @@ await test('httplib is forbidden in every module, including transitive includes'
 });
 
 await test('C4 checks actual lines, template definitions, numeric codebooks and backend ownership', (t) => {
-  const template = 'template <typename T>\nstruct Box { T value; };\n';
+  const template = '#pragma once\ntemplate <typename T>\nstruct Box { T value; };\n';
   const codebook = 'engine/tensor/encoding/gyro/codebook_f16.inc';
   const { scan, write } = fixture(t, {
     'engine/tensor/types.h': '\n'.repeat(150),
     'engine/tensor/tensor.h': '\r\n'.repeat(300),
     'engine/ok.h': '\n'.repeat(500),
-    'engine/box.hpp': '/* doc */\n' + template + '\n'.repeat(497),
+    'engine/box.hpp': '/* doc */\n' + template + '\n'.repeat(496),
     'engine/backends/cuda/x_internal.h': '',
     [codebook]: '/* data */ 0x100, 0xff,\n',
   });
   scan(0);
-  write('engine/tensor/types.h', template + '\n'.repeat(149));
-  write('engine/tensor/tensor.h', '\r\n'.repeat(300) + 'int x;');
+  write('engine/tensor/types.h', template + '\n'.repeat(148));
+  write('engine/tensor/tensor.h', '#pragma once\r\n' + '\r\n'.repeat(299) + 'int x;');
   write(
     'engine/ok.h',
-    '// template <class T> struct Box {};\n' +
+    '#pragma once\n' +
+      '// template <class T> struct Box {};\n' +
       'auto x = R"(template <class T> void f() {})";\n' +
       'template <class T> struct A;\n' +
-      '\n'.repeat(498),
+      '\n'.repeat(497),
   );
   write('engine/models/x_internal.h', '');
   write('engine/models/weights.inc', '1, 2, 3');
@@ -418,18 +431,20 @@ await test('C4 applies the header limit to template fragments and exempts only d
   const helper = 'template<class T> T identity(T value) { return value; }\n';
   const concrete = 'class Cache {\n' + '  void update() {}\n'.repeat(500) + '};\n';
   const { scan } = fixture(t, {
-    'engine/weights/cache.h': helper + concrete,
-    'engine/models/mixed.h': concrete + helper,
-    'engine/models/inline.h': helper + 'inline int load() { return 1; }\n'.repeat(500),
+    'engine/weights/cache.h': '#pragma once\n' + helper + concrete,
+    'engine/models/mixed.h': '#pragma once\n' + concrete + helper,
+    'engine/models/inline.h':
+      '#pragma once\n' + helper + 'inline int load() { return 1; }\n'.repeat(500),
     'engine/models/pure.hpp':
       '#pragma once\nnamespace model {\n' +
       helper +
       'template<class T> struct Box {\n' +
       '  T get() { return {}; }\n'.repeat(500) +
       '};\n}\n',
-    'engine/backends/cuda/executor/plans.h': helper.repeat(501),
-    'engine/backends/cuda/kernels/host.h': '// __device__\n' + helper.repeat(500),
-    'engine/backends/cuda/kernels/device.cuh': '__device__ int get() { return 0; }\n'.repeat(501),
+    'engine/backends/cuda/executor/plans.h': '#pragma once\n' + helper.repeat(501),
+    'engine/backends/cuda/kernels/host.h': '#pragma once\n// __device__\n' + helper.repeat(500),
+    'engine/backends/cuda/kernels/device.cuh':
+      '#pragma once\n__device__ int get() { return 0; }\n'.repeat(501),
   });
   assert.deepEqual(
     scan(1).diagnostics.map((d) => d.file),
@@ -487,32 +502,39 @@ await test('C4 checks CMake placement, literal archives, SHA256 and duplicate li
 
 await test('C3 and C5 distinguish public chat DTOs from the private Jinja and PEG headers', (t) => {
   const { scan, write } = fixture(t, {
-    'engine/requests/request.h': '#include "chat.h"',
-    'engine/requests/chat.h': '#include <string>',
-    'engine/text/chat/format.h': '#include "engine/text/jinja/runtime.h"\n#include "peg.h"',
+    'engine/requests/request.h': '#pragma once\n#include "chat.h"',
+    'engine/requests/chat.h': '#pragma once\n#include <string>',
+    'engine/text/chat/format.h':
+      '#pragma once\n#include "engine/text/jinja/runtime.h"\n#include "peg.h"',
+    'engine/text/chat/a.cpp': '#include "format.h"',
+    'engine/text/chat/b.cpp': '#include "format.h"',
     'engine/text/jinja/runtime.h': '',
     'engine/text/chat/peg.h': '',
   });
-  for (let i = 0; i < 21; i++) write('tests/u' + i + '.cpp', '#include "requests/request.h"');
+  for (let i = 0; i < 21; i++)
+    write('tests/u' + i + '.cpp', '#include "requests/chat.h"\n#include "requests/request.h"');
   assert.deepEqual(scan(0).diagnostics, []);
-  write('engine/requests/request.h', '#include "engine/text/chat/format.h"');
+  write('engine/requests/request.h', '#pragma once\n#include "engine/text/chat/format.h"');
   const { diagnostics } = scan(1);
   for (const header of ['engine/text/jinja/runtime.h', 'engine/text/chat/peg.h']) {
     const chain = 'engine/requests/request.h -> engine/text/chat/format.h -> ' + header;
     const leak = diagnostics.find((d) => d.rule === 'C3' && d.summary === 'leaks ' + header);
     assert.deepEqual(leak?.evidence, [chain]);
     const budget = diagnostics.find((d) => d.rule === 'C5' && d.file === 'csrc/' + header);
-    assert.equal(budget?.value, 21);
-    assert.equal(budget.evidence?.[0], 'tests/u0.cpp -> ' + chain);
+    assert.equal(budget?.value, 23);
+    assert.equal(
+      budget.evidence?.[0],
+      'engine/text/chat/a.cpp -> engine/text/chat/format.h -> ' + header,
+    );
   }
 });
 
 await test('C5 uses each target’s -I and -isystem roots through shared headers without mixing targets', (t) => {
   const { root, scan, write } = fixture(t, {
-    'tests/bridge.h': '#include "adapter.h"',
-    'target one/adapter.h': '#include "internal.h"',
+    'tests/bridge.h': '#pragma once\n#include "adapter.h"',
+    'target one/adapter.h': '#pragma once\n#include "internal.h"',
     'target two/adapter.h': '',
-    'common/internal.h': '#include "jinja/runtime.h"',
+    'common/internal.h': '#pragma once\n#include "jinja/runtime.h"',
     'common/jinja/runtime.h': '',
   });
   const commands = [];
@@ -604,6 +626,7 @@ await test('baseline ratchets down, ignores location changes and rejects suppres
   const { root, run, write, scan } = fixture(t, {
     [file]: include,
     'engine/backends/cuda/a.h': '',
+    'engine/backends/cuda/use.cpp': '#include "a.h"',
     'engine/long.h': '\n'.repeat(501),
   });
   const base = ['--baseline', 'baseline.json'];
@@ -616,7 +639,10 @@ await test('baseline ratchets down, ignores location changes and rejects suppres
   const original = readFileSync(path, 'utf8');
   write(file, '\n' + include);
   assert.equal(scan(0, ...base).accepted, 2);
-  write(file, include + '\n' + include + '\n#include "transport/x.h" // lint-disable');
+  write(
+    file,
+    include + '\n#ifdef EXTRA\n' + include + '\n#endif\n#include "transport/x.h" // lint-disable',
+  );
   write('engine/long.h', '\n'.repeat(502));
   assert.deepEqual(
     scan(1, ...base).diagnostics.map((d) => d.rule),
@@ -637,18 +663,22 @@ await test('baseline ratchets down, ignores location changes and rejects suppres
 
 await test('C2 ratchets cyclic edges even when the shortest cycle stays unchanged or splits', (t) => {
   const { write, scan } = fixture(t, {
-    'engine/a/a.h': '#include "../b/b.h"',
-    'engine/b/b.h': '#include "../a/a.h"\n#include "../c/c.h"',
-    'engine/c/c.h': '#include "../a/a.h"',
+    'engine/a/a.h': '#pragma once\n#include "../b/b.h"\n' + '// pad\n'.repeat(35),
+    'engine/b/b.h':
+      '#pragma once\n#include "../a/a.h"\n#include "../c/c.h"\n' + '// pad\n'.repeat(35),
+    'engine/c/c.h': '#pragma once\n#include "../a/a.h"\n' + '// pad\n'.repeat(35),
   });
   const base = ['--baseline', 'cycles.json'];
   scan(0, '--write-baseline', ...base);
-  write('engine/c/c.h', '#include "../a/a.h"\n#include "../b/b.h"');
+  write(
+    'engine/c/c.h',
+    '#pragma once\n#include "../a/a.h"\n#include "../b/b.h"\n' + '// pad\n'.repeat(35),
+  );
   const extra = scan(1, ...base).diagnostics;
   assert.equal(extra[0]?.summary, 'module cycle engine/a -> engine/b -> engine/a');
   assert.equal(extra[0]?.evidence?.at(-1), 'new: engine/c -> engine/b');
-  write('engine/c/c.h', '#include "../a/a.h"');
-  write('engine/b/b.h', '#include "../c/c.h"');
+  write('engine/c/c.h', '#pragma once\n#include "../a/a.h"\n' + '// pad\n'.repeat(35));
+  write('engine/b/b.h', '#pragma once\n#include "../c/c.h"\n' + '// pad\n'.repeat(35));
   const smaller = scan(1, ...base);
   assert.equal(smaller.stale.length, 1);
   assert.deepEqual(smaller.diagnostics, []);
@@ -683,18 +713,25 @@ await test('C4 keeps residency thin and rejects backend copies of weights and mo
   write('engine/backends/cuda/weights/a.cu', '');
   write('engine/backends/metal/models/a.h', '');
   assert.deepEqual(
-    scan(1).diagnostics.map((d) => d.rule),
+    scan(1)
+      .diagnostics.filter((d) => d.summary !== 'unused header')
+      .map((d) => d.rule),
     ['C4', 'C4', 'C4'],
   );
 });
 
 await test('C1 limits weight headers, readers and loader assembly to their dependencies', (t) => {
   const { scan, write } = fixture(t, {
-    'engine/weights/loader.h': '#include "residency.h"\n#include "tensor/encoding/dense/blob.h"',
-    'engine/weights/loader.cpp': '#include "residency.h"\n#include "memory/parallel.h"',
-    'engine/weights/source/source.h': '#include "io/reader.h"\n#include "memory/host.h"',
-    'engine/weights/source/meta.cpp': '#include <nlohmann/json.hpp>\n#include <fstream>',
-    'engine/weights/moe/profile.cpp': '#include <nlohmann/json.hpp>\n#include <fstream>',
+    'engine/weights/loader.h':
+      '#pragma once\n#include "residency.h"\n#include "tensor/encoding/dense/blob.h"',
+    'engine/weights/loader.cpp':
+      '#include "loader.h"\n#include "residency.h"\n#include "memory/parallel.h"',
+    'engine/weights/source/source.h':
+      '#pragma once\n#include "io/reader.h"\n#include "memory/host.h"',
+    'engine/weights/source/meta.cpp':
+      '#include "source.h"\n#include <nlohmann/json.hpp>\n#include <fstream>',
+    'engine/weights/moe/profile.cpp':
+      '#include "engine/weights/loader.h"\n#include "engine/weights/source/source.h"\n#include <nlohmann/json.hpp>\n#include <fstream>',
     'engine/weights/tables/rows.cpp': '#include "io/window.h"\n#include "memory/pool.h"',
   });
   const forbidden = [
@@ -713,27 +750,34 @@ await test('C1 limits weight headers, readers and loader assembly to their depen
   ];
   for (const name of [...forbidden, 'tensor/encoding/dense/blob.h', 'io/reader.h', 'memory/host.h'])
     write('engine/' + name, '');
-  scan(0);
-  write('engine/weights/moe/spec.h', forbidden.map((name) => '#include "' + name + '"').join('\n'));
+  assert.deepEqual(
+    scan(1).diagnostics.filter((d) => d.rule !== 'C4' || d.summary !== 'unused header'),
+    [],
+  );
+  write(
+    'engine/weights/moe/spec.h',
+    '#pragma once\n' + forbidden.map((name) => '#include "' + name + '"').join('\n'),
+  );
   write(
     'engine/weights/moe/policy.cpp',
-    '#include <fstream>\n#include <nlohmann/json.hpp>\n#include "budget.h"',
+    '#include "spec.h"\n#include <fstream>\n#include <nlohmann/json.hpp>\n#include "budget.h"',
   );
-  const issues = scan(1).diagnostics;
-  assert(issues.every((d) => d.rule === 'C1'));
+  const issues = scan(1).diagnostics.filter((d) => d.rule === 'C1');
   assert.equal(issues.filter((d) => d.file.endsWith('spec.h')).length, forbidden.length);
   assert.equal(issues.filter((d) => d.file.endsWith('policy.cpp')).length, 3);
 });
 
 await test('C1 forbids cross-device includes and kernel dependencies on executors', (t) => {
   const { scan } = fixture(t, {
-    'engine/backends/cuda/executor/cache.h': '#include "../native/x.h"',
+    'engine/backends/cuda/executor/cache.h': '#pragma once\n#include "../native/x.h"',
     'engine/backends/cuda/native/x.h': '',
     'engine/backends/metal/ops/x.cpp': '#include "../../cuda/native/x.h"',
     'engine/backends/cuda/kernels/x.cu': '#include "../executor/cache.h"\n#include "../native/x.h"',
   });
   assert.deepEqual(
-    scan(1).diagnostics.map((d) => d.summary),
+    scan(1)
+      .diagnostics.filter((d) => d.rule === 'C1')
+      .map((d) => d.summary),
     [
       'forbidden include engine/backends/cuda/executor/cache.h',
       'forbidden include engine/backends/cuda/native/x.h',

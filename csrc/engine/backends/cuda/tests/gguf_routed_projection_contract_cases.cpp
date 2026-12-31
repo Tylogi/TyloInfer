@@ -20,12 +20,6 @@
 #include "engine/residency.h"
 #include "engine/backends/cuda/executor/residency/image_provider.h"
 
-#include <cmath>
-#include <iostream>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <vector>
 
 namespace tyloi::cuda::test {
 namespace gguf_routed_projection_contract_detail {
@@ -54,28 +48,29 @@ struct Bank {
     }
 };
 
-DenseTensor input(std::int64_t tokens, bool routed, Device device) {
+tensor::DenseTensor input(std::int64_t tokens, bool routed, tensor::Device device) {
     const auto shape = routed ? std::vector<std::int64_t>{tokens, Bank::routes, Bank::width}
                               : std::vector<std::int64_t>{tokens, Bank::width};
-    auto host = cuda::empty(shape, TensorOptions{}.device(kCPU).dtype(kFloat32));
+    auto host = cuda::empty(shape, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
     for (std::int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = std::sin(float(i) * .17f) * .1f;
     return host.to(device);
 }
 
-DenseTensor ids(std::int64_t tokens, int rotation, Device device) {
-    auto host = cuda::empty({tokens, Bank::routes}, TensorOptions{}.device(kCPU).dtype(kInt64));
+tensor::DenseTensor ids(std::int64_t tokens, int rotation, tensor::Device device) {
+    auto host = cuda::empty({tokens, Bank::routes}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64));
     for (std::int64_t slot = 0; slot < host.numel(); ++slot)
         host.data_ptr<std::int64_t>()[slot] = (slot + rotation) % Bank::experts;
     return host.to(device);
 }
 
-void check(const DenseTensor& result, const DenseTensor& input, const DenseTensor& ids, const Bank& bank) {
+void check(const tensor::DenseTensor& result, const tensor::DenseTensor& input, const tensor::DenseTensor& ids,
+           const Bank& bank) {
     require(result.sizes().vec() == std::vector<std::int64_t>{input.size(0), Bank::routes, Bank::output},
             "public routed projection changed its token/route/output dimensions");
-    const auto actual = result.to(kCPU, kFloat32).contiguous();
-    const auto activation = input.to(kCPU).contiguous();
-    const auto selected = ids.to(kCPU).contiguous();
+    const auto actual = result.to(tensor::kCPU, tensor::kFloat32).contiguous();
+    const auto activation = input.to(tensor::kCPU).contiguous();
+    const auto selected = ids.to(tensor::kCPU).contiguous();
     for (std::int64_t slot = 0; slot < selected.numel(); ++slot) {
         const auto expert = selected.data_ptr<std::int64_t>()[slot];
         const auto* x = activation.data_ptr<float>() + (input.dim() == 3 ? slot : slot / Bank::routes) * Bank::width;
@@ -99,7 +94,7 @@ void check(const DenseTensor& result, const DenseTensor& input, const DenseTenso
 
 void verify_gguf_routed_projection_contract(Executor& executor) {
     using namespace gguf_routed_projection_contract_detail;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     const Bank fixture;
     Residency owner;
     owner.begin_load();

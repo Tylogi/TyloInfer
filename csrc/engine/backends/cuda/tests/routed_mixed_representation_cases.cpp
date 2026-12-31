@@ -38,30 +38,22 @@
 #include "engine/backends/cuda/executor/residency/image_provider.h"
 #include "engine/backends/cuda/executor/residency/tq/routed.h"
 
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstring>
-#include <iostream>
 #include <memory>
-#include <stdexcept>
-#include <string>
-#include <vector>
 
 #include "routed_resident_overlap_cases.h"
 
 namespace tyloi::cuda::test {
 
-void verify_routed_mixed_representations(const std::shared_ptr<TqTable>& table, Executor& executor) {
+void verify_routed_mixed_representations(const std::shared_ptr<encoding::TqTable>& table, Executor& executor) {
     constexpr int width = 256, experts = 8, routes = 3;
-    const Device device(kCUDA, 0);
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const tensor::Device device(tensor::kCUDA, 0);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     const auto require = [](bool value, const char* message) {
         if (!value)
             throw std::runtime_error(message);
     };
-    const auto close = [&](const DenseTensor& actual, const DenseTensor& expected) {
-        const auto a = actual.to(kFloat32).cpu(), b = expected.to(kFloat32).cpu();
+    const auto close = [&](const tensor::DenseTensor& actual, const tensor::DenseTensor& expected) {
+        const auto a = actual.to(tensor::kFloat32).cpu(), b = expected.to(tensor::kFloat32).cpu();
         require(a.sizes() == b.sizes(), "mixed representation FFN shape changed");
         float magnitude = 0, error = 0;
         for (std::int64_t i = 0; i < a.numel(); ++i) {
@@ -75,7 +67,7 @@ void verify_routed_mixed_representations(const std::shared_ptr<TqTable>& table, 
     for (const auto combination : combinations) {
         auto storage = std::make_shared<weights::RoutedExpertCache>(256 << 10, 8 << 20, 0);
         auto tq = std::make_shared<TqCache>(storage, executor.tq());
-        const auto make_bank = [&](int kind, int role) -> Tensor {
+        const auto make_bank = [&](int kind, int role) -> tensor::Tensor {
             const auto name =
                 std::string("model.block.0.mlp.experts.") + std::array{"gate.weight", "up.weight", "down.weight"}[role];
             if (kind == 1) {
@@ -84,7 +76,7 @@ void verify_routed_mixed_representations(const std::shared_ptr<TqTable>& table, 
                 bank->source_id = tq->add(table, width, false, name);
                 bank->experts = experts;
                 bank->input = bank->out = width;
-                return Tensor(std::move(bank));
+                return tensor::Tensor(std::move(bank));
             }
             auto bank = std::make_shared<GgmlExpertBank>();
             bank->cache = storage;
@@ -115,7 +107,7 @@ void verify_routed_mixed_representations(const std::shared_ptr<TqTable>& table, 
                                              std::memcpy(destination, bytes->data() + offset, size);
                                          },
                                          {});
-            return Tensor(std::move(bank));
+            return tensor::Tensor(std::move(bank));
         };
         const std::array gate_up{make_bank(combination[0], 0), make_bank(combination[1], 1)};
         const auto down = make_bank(combination[2], 2);
@@ -134,18 +126,18 @@ void verify_routed_mixed_representations(const std::shared_ptr<TqTable>& table, 
             mode.batch_serial = tokens == tiled_tokens;
             auto mode_scope = executor.enter(mode);
             auto input = cuda::full({tokens, width}, .0125, options);
-            const std::array shared_gate_up{Tensor(cuda::full({width, width}, .01, options)),
-                                            Tensor(cuda::full({width, width}, .015, options))};
-            const Tensor shared_down(cuda::full({width, width}, .005, options));
-            const Tensor shared_gate(cuda::full({1, width}, .01, options));
+            const std::array shared_gate_up{tensor::Tensor(cuda::full({width, width}, .01, options)),
+                                            tensor::Tensor(cuda::full({width, width}, .015, options))};
+            const tensor::Tensor shared_down(cuda::full({width, width}, .005, options));
+            const tensor::Tensor shared_gate(cuda::full({1, width}, .01, options));
             const auto ids_for = [&](int shift) {
                 std::vector<std::int32_t> selected(tokens * routes);
                 for (int slot = 0; slot < tokens * routes; ++slot)
                     selected[slot] = (slot + slot / 2 + shift) % experts;
-                return cuda::tensor(selected, options.dtype(kInt32)).reshape({tokens, routes});
+                return cuda::tensor(selected, options.dtype(tensor::kInt32)).reshape({tokens, routes});
             };
             auto ids = ids_for(0);
-            auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(kFloat32));
+            auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(tensor::kFloat32));
             const auto reference = [&] {
                 // Separate projection calls bypass ExpertBatch and the fused
                 // three-role dispatcher being tested.
@@ -155,7 +147,7 @@ void verify_routed_mixed_representations(const std::shared_ptr<TqTable>& table, 
                 const auto hidden = moe_swiglu_split_cuda(cuda::cat({gate, up}, -1).contiguous());
                 auto result = moe_weighted_reduce_cuda(project.run(down, hidden, ids), scores);
                 if (shared) {
-                    const auto shared_value = tyloi::ops::Ffn::dense(Tensor(input), shared_gate_up, shared_down,
+                    const auto shared_value = tyloi::ops::Ffn::dense(tensor::Tensor(input), shared_gate_up, shared_down,
                                                                      tyloi::ops::MlpActivation::silu_gated, 0)
                                                   .dense();
                     result = result + shared_value * cuda::sigmoid(project.run(shared_gate, input));
@@ -163,17 +155,18 @@ void verify_routed_mixed_representations(const std::shared_ptr<TqTable>& table, 
                 return result;
             };
             const auto execute = [&] {
-                weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, tokens, tyloi::ops::MlpActivation::silu_gated,
-                                           tokens > 32);
+                weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids), 0, tokens,
+                                           tyloi::ops::MlpActivation::silu_gated, tokens > 32);
                 if (shared)
-                    return tyloi::ops::Ffn::routed_shared(Tensor(input), Tensor(scores), batch, shared_gate_up,
-                                                          shared_down, Tensor(input), shared_gate,
+                    return tyloi::ops::Ffn::routed_shared(tensor::Tensor(input), tensor::Tensor(scores), batch,
+                                                          shared_gate_up, shared_down, tensor::Tensor(input),
+                                                          shared_gate,
                                                           {.activation = tyloi::ops::MlpActivation::silu_gated})
                         .dense();
                 return tyloi::ops::Ffn::combine(
-                           tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch,
+                           tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch,
                                                    {.activation = tyloi::ops::MlpActivation::silu_gated}),
-                           Tensor(scores), {})
+                           tensor::Tensor(scores), {})
                     .dense();
             };
             const auto observe_once = [&](auto work) {
@@ -194,8 +187,8 @@ void verify_routed_mixed_representations(const std::shared_ptr<TqTable>& table, 
                 const auto* first = host.data_ptr<std::int32_t>();
                 for (int expert = 0; expert < experts; ++expert)
                     require(std::abs(heat.scores[expert] -
-                                     engine::expert_prefill_usage(std::count(first, first + host.numel(), expert),
-                                                                  tokens)) < 1e-6f,
+                                     weights::expert_prefill_usage(std::count(first, first + host.numel(), expert),
+                                                                   tokens)) < 1e-6f,
                             "mixed representation route heat differs");
             };
             const auto expected = reference();

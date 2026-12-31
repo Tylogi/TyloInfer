@@ -6,7 +6,7 @@
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ops.h"
 #include "engine/weights/loader.h"
-#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/load.h"
 
 #include <array>
 #include <cmath>
@@ -44,8 +44,9 @@ struct QuantizedTable {
     }
 };
 
-DenseTensor input(std::int64_t tokens, Device device) {
-    auto host = cuda::empty({1, tokens, QuantizedTable::columns}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+tensor::DenseTensor input(std::int64_t tokens, tensor::Device device) {
+    auto host = cuda::empty({1, tokens, QuantizedTable::columns},
+                            tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
     for (std::int64_t row = 0; row < tokens; ++row)
         for (std::int64_t column = 0; column < QuantizedTable::columns; ++column)
             host.data_ptr<float>()[row * QuantizedTable::columns + column] = float(row + 1) / 1024.f;
@@ -54,7 +55,8 @@ DenseTensor input(std::int64_t tokens, Device device) {
 
 MemoryTensorSource auxiliary() {
     constexpr std::int64_t rows = 7, columns = QuantizedTable::columns;
-    const auto data = cuda::empty({rows, columns}, TensorOptions{}.device(kCPU).dtype(kBFloat16));
+    const auto data =
+        cuda::empty({rows, columns}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kBFloat16));
     for (std::int64_t row = 0; row < rows; ++row)
         data.narrow(0, row, 1).fill_(std::ldexp(1., int(row) - 6));
     const std::uint32_t rank = 2;
@@ -69,16 +71,16 @@ MemoryTensorSource auxiliary() {
     return source;
 }
 
-void sliced(const QuantizedTable& table, Device device) {
+void sliced(const QuantizedTable& table, tensor::Device device) {
     // This is the same bounded loader used by Loader's tensor-parallel slices.
     // Calling it directly exercises both axes without requiring a second GPU.
-    for (const auto target : {Device(kCPU), device}) {
+    for (const auto target : {tensor::Device(tensor::kCPU), device}) {
         const auto weight = weights::load_gguf(table.source, "weight", target, 2, 5, 32, 128);
         require(weight.type == GGML_TYPE_Q4_0 && weight.out == 3 && weight.neuron_len == 96 &&
                     weight.packed.device() == target,
                 "GGUF block slice changed its layout or placement");
-        const auto actual = gguf::dequantize(weight).to(kCPU).contiguous();
-        require(actual.sizes().vec() == std::vector<std::int64_t>{3, 96} && actual.scalar_type() == kFloat32,
+        const auto actual = gguf::dequantize(weight).to(tensor::kCPU).contiguous();
+        require(actual.sizes().vec() == std::vector<std::int64_t>{3, 96} && actual.scalar_type() == tensor::kFloat32,
                 "GGUF block slice changed shape or decoded precision");
         for (std::int64_t row = 0; row < 3; ++row)
             for (std::int64_t column = 0; column < 96; ++column)
@@ -91,31 +93,32 @@ void sliced(const QuantizedTable& table, Device device) {
 void projections(TestExecution& execution, const QuantizedTable& table) {
     const auto loader = tyloi::weights::Loader(table.source, execution.weights, {}, {.target = execution.device});
     const auto head = loader.weight("weight");
-    require(head.representation<GgmlQuantizedTensor>() && head.dim() == 2 && head.size(0) == QuantizedTable::rows &&
-                head.size(1) == QuantizedTable::columns,
+    require(head.representation<encoding::GgmlQuantizedTensor>() && head.dim() == 2 &&
+                head.size(0) == QuantizedTable::rows && head.size(1) == QuantizedTable::columns,
             "public Loader did not retain the GGUF output-head representation");
     const auto dense_source = auxiliary();
     const auto auxiliary_weight =
         tyloi::weights::Loader(dense_source, execution.weights, {}, {.target = execution.device}).weight("weight");
-    require(auxiliary_weight.scalar_type() == kBFloat16 && auxiliary_weight.device() == execution.device,
+    require(auxiliary_weight.scalar_type() == tensor::kBFloat16 && auxiliary_weight.device() == execution.device,
             "public Loader changed native BF16 auxiliary precision or placement");
     FfnMode mode;
     const auto project = execution.executor.projector(mode);
     for (const int tokens : {1, 2, 4, 5, 8, 64}) {
         const auto x = input(tokens, execution.device);
-        const auto output = project.run(head, x.to(kBFloat16));
-        require(output.scalar_type() == kFloat16 &&
+        const auto output = project.run(head, x.to(tensor::kBFloat16));
+        require(output.scalar_type() == tensor::kFloat16 &&
                     output.sizes().vec() == std::vector<std::int64_t>{1, tokens, QuantizedTable::rows},
                 "GGUF BF16 input produced logits unsupported by CUDA sampling");
-        const auto head_values = output.to(kCPU, kFloat32).contiguous();
+        const auto head_values = output.to(tensor::kCPU, tensor::kFloat32).contiguous();
         for (std::int64_t i = 0; i < head_values.numel(); ++i)
             require(std::isfinite(head_values.data_ptr<float>()[i]), "GGUF BF16 output head produced nonfinite logits");
 
         const auto logits = project.run(auxiliary_weight, x).contiguous();
-        require(logits.scalar_type() == kFloat32 && logits.sizes().vec() == std::vector<std::int64_t>{1, tokens, 7},
+        require(logits.scalar_type() == tensor::kFloat32 &&
+                    logits.sizes().vec() == std::vector<std::int64_t>{1, tokens, 7},
                 "BF16 auxiliary changed native FP32 activation precision or shape");
-        const auto actual = logits.to(kCPU);
-        const auto host_input = x.to(kCPU);
+        const auto actual = logits.to(tensor::kCPU);
+        const auto host_input = x.to(tensor::kCPU);
         for (int row = 0; row < tokens; ++row) {
             // Operands and results are exact in BF16 as well as FP32, including
             // the large-M GEMM's documented BF16 input/output rounding.
@@ -126,11 +129,12 @@ void projections(TestExecution& execution, const QuantizedTable& table) {
                 require(actual.data_ptr<float>()[row * 7 + expert] == float(std::ldexp(sum, expert - 6)),
                         "BF16 auxiliary changed exact FP32 projection values");
         }
-        const auto selected = tyloi::ops::topk(Tensor(logits.reshape({tokens, 7})), 2, tyloi::ops::MoeRouting{});
+        const auto selected =
+            tyloi::ops::topk(tensor::Tensor(logits.reshape({tokens, 7})), 2, tyloi::ops::MoeRouting{});
         require(selected.ids.numel() == tokens * 2 && selected.weights.numel() == tokens * 2,
                 "BF16 auxiliary could not feed the public CUDA router");
-        const auto ids = selected.ids.dense().to(kCPU, kInt64).contiguous();
-        const auto probabilities = selected.weights.dense().to(kCPU, kFloat32).contiguous();
+        const auto ids = selected.ids.dense().to(tensor::kCPU, tensor::kInt64).contiguous();
+        const auto probabilities = selected.weights.dense().to(tensor::kCPU, tensor::kFloat32).contiguous();
         for (int row = 0; row < tokens; ++row) {
             require(ids.data_ptr<std::int64_t>()[row * 2] == 6 && ids.data_ptr<std::int64_t>()[row * 2 + 1] == 5,
                     "public router changed the BF16 auxiliary's expert order");

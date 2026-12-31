@@ -4,15 +4,16 @@
 #include <vector>
 
 namespace tyloi {
+namespace tensor {
 struct TensorStorage;
 }
+} // namespace tyloi
 
 #include "engine/backends/metal/native/tensor/tensor.h"
 
 #include <mlx/mlx.h>
 #include <array>
 #include <optional>
-#include <memory>
 #include <string>
 #include <utility>
 
@@ -38,7 +39,7 @@ class MlxAffineRoutePlan {
 
 class MlxAffineWeight {
   public:
-    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const;
     void prepare_native(bool draft = false);
     const MlxNativeGgufWeight* native_weight_ref() const noexcept { return native_.get(); }
     static bool supports_native(const MfqContainer& model, const std::string& name);
@@ -65,7 +66,7 @@ class MlxAffineWeight {
   private:
     MlxAffineWeight(mlx::core::array values, mlx::core::array scales, mlx::core::array biases, int bits, int group_size,
                     int width);
-    tyloi::Tensor values_, scales_, biases_;
+    tensor::Tensor values_, scales_, biases_;
     int bits_, group_size_, width_;
     std::shared_ptr<const MlxNativeGgufWeight> native_;
     friend class MlxAffineStaged;

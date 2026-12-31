@@ -40,9 +40,7 @@
 #include "engine/weights/loader.h"
 #include "engine/weights/layout/prefetch.h"
 
-#include <atomic>
 #include <future>
-#include <thread>
 
 namespace tyloi::cuda::test {
 namespace routed_failure_detail {
@@ -81,10 +79,10 @@ struct SourceState {
     std::array<std::size_t, 3> read_counts() const { return {reads[0].load(), reads[1].load(), reads[2].load()}; }
 };
 
-class Source final : public source::Source {
+class Source final : public weights::Source {
   public:
     std::shared_ptr<SourceState> state = std::make_shared<SourceState>();
-    std::vector<TensorMetadata> records;
+    std::vector<weights::TensorMetadata> records;
     Source() {
         for (int role = 0; role < 3; ++role)
             records.push_back({std::array{"gate", "up", "down"}[role], "GGUF_Q4_0", "GGUF_Q4_0",
@@ -99,8 +97,8 @@ class Source final : public source::Source {
         static const std::unordered_map<std::string, std::string> empty;
         return empty;
     }
-    const std::vector<TensorMetadata>& tensors() const noexcept override { return records; }
-    const TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const std::vector<weights::TensorMetadata>& tensors() const noexcept override { return records; }
+    const weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         for (const auto& record : records)
             if (record.name == name)
                 return &record;
@@ -128,17 +126,17 @@ class Source final : public source::Source {
     }
 };
 
-std::array<Tensor, 3> load(Residency& owner, Source& source, Device device) {
+std::array<tensor::Tensor, 3> load(Residency& owner, Source& source, tensor::Device device) {
     owner.begin_load();
     const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
-    std::array<Tensor, 3> result;
+    std::array<tensor::Tensor, 3> result;
     for (int role = 0; role < 3; ++role)
         result[role] = loader.routed(source.records[role].name, 0, SourceState::experts, SourceState::width,
                                      SourceState::width, source.records[role].name);
     return result;
 }
 
-void graph_source_retry(Executor& executor, Device device) {
+void graph_source_retry(Executor& executor, tensor::Device device) {
     std::weak_ptr<weights::RoutedExpertCache> pool_lifetime;
     std::weak_ptr<SourceState> source_lifetime;
     {
@@ -156,15 +154,16 @@ void graph_source_retry(Executor& executor, Device device) {
         owner.share_host(SIZE_MAX);
         const std::array gate_up{banks[0], banks[1]};
         constexpr int tokens = 3;
-        const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+        const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
         auto input = cuda::full({tokens, SourceState::width}, .0125, options);
-        auto ids = cuda::zeros({tokens, 1}, options.dtype(kInt32));
-        auto scores = cuda::full({tokens, 1}, 1., options.dtype(kFloat32));
+        auto ids = cuda::zeros({tokens, 1}, options.dtype(tensor::kInt32));
+        auto scores = cuda::full({tokens, 1}, 1., options.dtype(tensor::kFloat32));
         auto output = cuda::empty_like(input);
         const auto run = [&] {
-            weights::ExpertBatch batch(gate_up, banks[2], Tensor(ids), 0, tokens);
-            return ::tyloi::ops::Ffn::combine(::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {}),
-                                              Tensor(scores), {})
+            weights::ExpertBatch batch(gate_up, banks[2], tensor::Tensor(ids), 0, tokens);
+            return ::tyloi::ops::Ffn::combine(
+                       ::tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch, {}),
+                       tensor::Tensor(scores), {})
                 .dense();
         };
         const auto capture = [&] {
@@ -226,7 +225,7 @@ void graph_source_retry(Executor& executor, Device device) {
             "failed/reconstructed Graph retained its cache or bounded source reader");
 }
 
-void outstanding_cache(Executor& executor, Device device) {
+void outstanding_cache(Executor& executor, tensor::Device device) {
     for (int round = 0; round < 4; ++round) {
         std::weak_ptr<weights::RoutedExpertCache> pool_lifetime;
         std::weak_ptr<SourceState> source_lifetime;
@@ -250,7 +249,8 @@ void outstanding_cache(Executor& executor, Device device) {
                 prepared.wait();
                 prepared.retire();
             }
-            const auto ids = cuda::full({16, 1}, double(expert), TensorOptions{}.device(kCPU).dtype(kInt32));
+            const auto ids =
+                cuda::full({16, 1}, double(expert), tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
             {
                 Residency::Routes routes;
                 routes.begin(*owner, 16);
@@ -278,11 +278,12 @@ void outstanding_cache(Executor& executor, Device device) {
     }
 }
 
-void admission_callback_failure(Device device) {
+void admission_callback_failure(tensor::Device device) {
     using Admission = weights::RoutedAdmission;
     for (const bool fail_publish : {false, true}) {
         Admission admission;
-        auto host = std::make_shared<DenseTensor>(cuda::full({256}, 73, TensorOptions{}.device(kCPU).dtype(kUInt8)));
+        auto host = std::make_shared<tensor::DenseTensor>(
+            cuda::full({256}, 73, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8)));
         const auto producer = current_stream(device.index);
         ContextSet contexts{{device.index, default_context(device.index)}};
         const auto caller = std::this_thread::get_id();
@@ -310,7 +311,7 @@ void admission_callback_failure(Device device) {
                 };
                 const auto bytes = admission.admit(
                     std::span{&candidate, 1}, device, 256, 256, 0, 4096, retain,
-                    [](const Admission::Image&) { return DenseTensor{}; },
+                    [](const Admission::Image&) { return tensor::DenseTensor{}; },
                     [](const Admission::Image&) { return Admission::Backup{}; }, publish, [&](auto) { ++rollbacks; },
                     SIZE_MAX, false, 0, 4096, [](auto, const auto&) { return std::array<std::size_t, 3>{0, 4096, 0}; },
                     [](auto&) {});
@@ -344,7 +345,7 @@ void admission_callback_failure(Device device) {
 } // namespace routed_failure_detail
 
 void verify_routed_failure_lifetimes(Executor& executor) {
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     routed_failure_detail::graph_source_retry(executor, device);
     routed_failure_detail::outstanding_cache(executor, device);
     routed_failure_detail::admission_callback_failure(device);

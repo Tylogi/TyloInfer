@@ -1,45 +1,13 @@
 #include "engine/backends/cuda/ops/projection/quant.h"
 #include "engine/tensor/indexing.h"
 #include "tensor.h"
-#include "engine/backends/cuda/kernels/projection/mx/grouped_gemm.h"
-#include "engine/backends/cuda/ops/projection/cpu_rows.h"
 #include <stdexcept>
 #include <cmath>
 
-CpuProjectionRows make_cpu_projection_rows(const tyloi::Mxfp4Tensor& w) {
-    if (!(!w.values.is_cuda() && !w.scales.is_cuda() && w.neuron_len > 0 && w.neuron_len % 32 == 0 &&
-          w.values.numel() == w.out * (w.neuron_len / 2) && w.scales.numel() == w.out * (w.neuron_len / 32)))
-        throw std::runtime_error("invalid CPU MXFP4 projection fields");
-    CpuProjectionRows plan;
-    plan.width = int(w.neuron_len);
-    plan.outputs = int(w.out);
-    const auto* values = w.values.data_ptr<uint8_t>();
-    const auto* scales = w.scales.data_ptr<uint8_t>();
-    const int width = plan.width;
-    plan.scalar_rows = [values, scales, width](const float* input, int batch, int input_stride, float* output,
-                                               int output_stride, int begin, int end) {
-        static constexpr float table[16] = {0, .5f, 1, 1.5f, 2, 3, 4, 6, 0, -.5f, -1, -1.5f, -2, -3, -4, -6};
-        for (int row = begin; row < end; ++row)
-            for (int token = 0; token < batch; ++token) {
-                float sum = 0;
-                for (int group = 0; group < width / 32; ++group) {
-                    const float scale = std::ldexp(1.0f, int(scales[std::size_t(row) * (width / 32) + group]) - 127);
-                    const auto* packed = values + std::size_t(row) * (width / 2) + group * 16;
-                    const auto* x = input + std::size_t(token) * input_stride + group * 32;
-                    for (int i = 0; i < 16; ++i) {
-                        sum += x[2 * i] * float(mfq_half(table[packed[i] & 15] * scale));
-                        sum += x[2 * i + 1] * float(mfq_half(table[packed[i] >> 4] * scale));
-                    }
-                }
-                output[std::size_t(token) * output_stride + row] = sum;
-            }
-    };
-    return plan;
-}
-
-using ::tyloi::indexing::Slice;
-::tyloi::DenseTensor mxfp8_matmul(CudaProfiler& profiler, const tyloi::Mxfp8Tensor& weight, ::tyloi::DenseTensor x) {
-    x = x.contiguous().to(::tyloi::kFloat16);
+using tyloi::tensor::Slice;
+tyloi::tensor::DenseTensor mxfp8_matmul(CudaProfiler& profiler, const tyloi::encoding::Mxfp8Tensor& weight,
+                                        tyloi::tensor::DenseTensor x) {
+    x = x.contiguous().to(tyloi::tensor::kFloat16);
     if (!(x.dim() == 2 && x.size(1) == weight.neuron_len))
         throw std::runtime_error("MXFP8 activation width mismatch");
     if (!x.is_cuda()) {
@@ -54,8 +22,8 @@ using ::tyloi::indexing::Slice;
         const auto* input = x.data_ptr<mfq_half>();
         const auto* values = weight.values.data_ptr<uint8_t>();
         const auto* scales = weight.scales.data_ptr<uint8_t>();
-        auto result = ::tyloi::cuda::empty({rows, outputs},
-                                           ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat16));
+        auto result = ::tyloi::cuda::empty(
+            {rows, outputs}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat16));
         auto* output = result.data_ptr<mfq_half>();
         mfq_parallel_for(0, outputs, 1, [&](int64_t begin, int64_t end) {
             std::vector<float> accumulators(static_cast<size_t>(rows));
@@ -92,9 +60,9 @@ using ::tyloi::indexing::Slice;
                             [&]() { return mxfp8_matmul_f16_cuda(weight.values, weight.scales, x); });
 }
 
-::tyloi::DenseTensor mxfp8_matmul_f32(CudaProfiler& profiler, const tyloi::Mxfp8Tensor& weight,
-                                      ::tyloi::DenseTensor x) {
-    x = x.contiguous().to(::tyloi::kFloat16);
+tyloi::tensor::DenseTensor mxfp8_matmul_f32(CudaProfiler& profiler, const tyloi::encoding::Mxfp8Tensor& weight,
+                                            tyloi::tensor::DenseTensor x) {
+    x = x.contiguous().to(tyloi::tensor::kFloat16);
     if (!(x.dim() == 2 && x.size(1) == weight.neuron_len))
         throw std::runtime_error("MXFP8 FP32-output activation width mismatch");
     if (x.size(0) <= 8) {
@@ -104,9 +72,9 @@ using ::tyloi::indexing::Slice;
     return profiler.measure("mxfp8.gemm_f32", [&]() { return mxfp8_gemm_f32_cuda(weight.values, weight.scales, x); });
 }
 
-::tyloi::DenseTensor mxfp8_cpu_reference(const tyloi::Mxfp8Tensor& weight) {
-    auto values = weight.values.to(::tyloi::kCPU).contiguous();
-    auto scales = weight.scales.to(::tyloi::kCPU).contiguous();
+tyloi::tensor::DenseTensor mxfp8_cpu_reference(const tyloi::encoding::Mxfp8Tensor& weight) {
+    auto values = weight.values.to(tyloi::tensor::kCPU).contiguous();
+    auto scales = weight.scales.to(tyloi::tensor::kCPU).contiguous();
     const auto* value_bytes = values.data_ptr<uint8_t>();
     const auto* scale_bytes = scales.data_ptr<uint8_t>();
     const int64_t scale_columns = scales.size(1);
@@ -135,16 +103,16 @@ using ::tyloi::indexing::Slice;
         }
     }
     return ::tyloi::cuda::from_blob(dense.data(), {weight.out, weight.neuron_len},
-                                    ::tyloi::TensorOptions().dtype(::tyloi::kFloat32))
+                                    tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kFloat32))
         .clone()
         .to(weight.values.device())
-        .to(::tyloi::kFloat16)
+        .to(tyloi::tensor::kFloat16)
         .contiguous();
 }
 
-::tyloi::DenseTensor mxfp8_groupwise_matmul(CudaProfiler& profiler, const tyloi::Mxfp8Tensor& weight,
-                                            ::tyloi::DenseTensor grouped, int64_t groups) {
-    grouped = grouped.contiguous().to(::tyloi::kFloat16);
+tyloi::tensor::DenseTensor mxfp8_groupwise_matmul(CudaProfiler& profiler, const tyloi::encoding::Mxfp8Tensor& weight,
+                                                  tyloi::tensor::DenseTensor grouped, int64_t groups) {
+    grouped = grouped.contiguous().to(tyloi::tensor::kFloat16);
     if (!(grouped.dim() == 3 && grouped.size(1) == groups && grouped.size(2) == weight.neuron_len &&
           weight.out % groups == 0))
         throw std::runtime_error("MXFP8 groupwise projection geometry mismatch");
@@ -153,14 +121,14 @@ using ::tyloi::indexing::Slice;
           0))
         throw std::runtime_error("MXFP8 groupwise output width must preserve scale blocks");
     if (!grouped.is_cuda()) {
-        std::vector<::tyloi::DenseTensor> outputs;
+        std::vector<tyloi::tensor::DenseTensor> outputs;
         outputs.reserve(static_cast<size_t>(groups));
         const auto block_rows = weight.scales.size(0) == weight.out ? 1 : weight.neuron_len / weight.scales.size(1);
         const auto scale_rows = outputs_per_group / block_rows;
         for (int64_t group = 0; group < groups; ++group) {
-            const tyloi::Mxfp8Tensor shard{weight.values.narrow(0, group * outputs_per_group, outputs_per_group),
-                                           weight.scales.narrow(0, group * scale_rows, scale_rows), outputs_per_group,
-                                           weight.neuron_len};
+            const tyloi::encoding::Mxfp8Tensor shard{
+                weight.values.narrow(0, group * outputs_per_group, outputs_per_group),
+                weight.scales.narrow(0, group * scale_rows, scale_rows), outputs_per_group, weight.neuron_len};
             outputs.push_back(mxfp8_matmul(profiler, shard, grouped.select(1, group).contiguous()));
         }
         return ::tyloi::cuda::cat(outputs, -1).contiguous();
@@ -175,9 +143,10 @@ using ::tyloi::indexing::Slice;
     });
 }
 
-::tyloi::DenseTensor mxfp8_groupwise_matmul_f32(CudaProfiler& profiler, const tyloi::Mxfp8Tensor& weight,
-                                                ::tyloi::DenseTensor grouped, int64_t groups) {
-    grouped = grouped.contiguous().to(::tyloi::kFloat16);
+tyloi::tensor::DenseTensor mxfp8_groupwise_matmul_f32(CudaProfiler& profiler,
+                                                      const tyloi::encoding::Mxfp8Tensor& weight,
+                                                      tyloi::tensor::DenseTensor grouped, int64_t groups) {
+    grouped = grouped.contiguous().to(tyloi::tensor::kFloat16);
     if (!(grouped.dim() == 3 && grouped.size(1) == groups && grouped.size(2) == weight.neuron_len &&
           weight.out % groups == 0))
         throw std::runtime_error("MXFP8 groupwise FP32-output projection geometry mismatch");
@@ -195,8 +164,8 @@ using ::tyloi::indexing::Slice;
     });
 }
 
-::tyloi::DenseTensor mxfp4_matmul(const tyloi::Mxfp4Tensor& weight, ::tyloi::DenseTensor x) {
-    x = x.contiguous().to(::tyloi::kFloat16);
+tyloi::tensor::DenseTensor mxfp4_matmul(const tyloi::encoding::Mxfp4Tensor& weight, tyloi::tensor::DenseTensor x) {
+    x = x.contiguous().to(tyloi::tensor::kFloat16);
     if (!(x.dim() == 2 && x.size(1) == weight.neuron_len))
         throw std::runtime_error("MXFP4 activation width mismatch");
     if (x.is_cuda()) {
@@ -214,8 +183,8 @@ using ::tyloi::indexing::Slice;
     const auto* input = x.data_ptr<mfq_half>();
     const auto* values = weight.values.data_ptr<uint8_t>();
     const auto* scales = weight.scales.data_ptr<uint8_t>();
-    auto result =
-        ::tyloi::cuda::empty({rows, outputs}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat16));
+    auto result = ::tyloi::cuda::empty(
+        {rows, outputs}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat16));
     auto* output = result.data_ptr<mfq_half>();
     static constexpr float magnitude[8] = {
         0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,

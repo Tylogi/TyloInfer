@@ -1,5 +1,5 @@
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/ops/attention/kv/launch.h"
+#include "engine/backends/cuda/ops/attention/kv/paged.h"
 #include "engine/backends/cuda/ops/embedding.h"
 
 #include <array>
@@ -16,7 +16,7 @@ static void check(bool ok, const char* message) {
         throw std::runtime_error(message);
 }
 
-static void exact(const DenseTensor& actual, const DenseTensor& expected) {
+static void exact(const tyloi::tensor::DenseTensor& actual, const tyloi::tensor::DenseTensor& expected) {
     auto a = actual.cpu().contiguous(), b = expected.cpu().contiguous();
     check(a.sizes() == b.sizes() && a.scalar_type() == b.scalar_type() &&
               std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0,
@@ -24,12 +24,13 @@ static void exact(const DenseTensor& actual, const DenseTensor& expected) {
 }
 
 struct OffsetTensor {
-    DenseTensor storage, view;
+    tyloi::tensor::DenseTensor storage, view;
     int offset;
 
-    OffsetTensor(const std::vector<int64_t>& shape, ScalarType dtype, int start) : offset(start) {
+    OffsetTensor(const std::vector<int64_t>& shape, tyloi::tensor::ScalarType dtype, int start) : offset(start) {
         const auto count = std::accumulate(shape.begin(), shape.end(), int64_t{1}, std::multiplies<int64_t>{});
-        storage = full({start + count + 8}, -100, TensorOptions().device(kCUDA).dtype(dtype));
+        storage =
+            full({start + count + 8}, -100, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(dtype));
         view = storage.narrow(0, start, count).view(shape);
         check(view.is_contiguous() &&
                   view.data_ptr() == static_cast<char*>(storage.data_ptr()) + start * view.element_size(),
@@ -37,7 +38,7 @@ struct OffsetTensor {
     }
 
     void guards() const {
-        auto host = storage.to(kFloat32).cpu();
+        auto host = storage.to(tyloi::tensor::kFloat32).cpu();
         const auto* values = host.data_ptr<float>();
         for (int64_t i = 0; i < host.numel(); ++i)
             if (i < offset || i >= offset + view.numel())
@@ -47,7 +48,7 @@ struct OffsetTensor {
 
 static void embedding_cases() {
     constexpr int vocabulary = 7;
-    for (auto dtype : {kFloat16, kFloat32})
+    for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
         for (int width : {32, 33, 2056})
             for (int tokens : {1, 63, 64, 65})
                 for (int offset : {1, 8}) {
@@ -55,24 +56,26 @@ static void embedding_cases() {
                     std::vector<float> values(vocabulary * width);
                     for (size_t i = 0; i < values.size(); ++i)
                         values[i] = int(i % 113) - 56;
-                    weight.view.copy_(tensor(values).to(kCUDA, dtype).reshape({vocabulary, width}));
+                    weight.view.copy_(
+                        tyloi::cuda::tensor(values).to(tyloi::tensor::kCUDA, dtype).reshape({vocabulary, width}));
                     std::vector<int64_t> ids(tokens);
                     for (int t = 0; t < tokens; ++t)
                         ids[t] = t % (vocabulary + 2) - 1;
-                    OffsetTensor indices({tokens}, kInt64, 1);
-                    indices.view.copy_(tensor(ids));
+                    OffsetTensor indices({tokens}, tyloi::tensor::kInt64, 1);
+                    indices.view.copy_(tyloi::cuda::tensor(ids));
                     std::vector<float> expected(tokens * width, 0);
                     for (int t = 0; t < tokens; ++t)
                         if (ids[t] >= 0 && ids[t] < vocabulary)
                             std::copy_n(values.data() + ids[t] * width, width, expected.data() + t * width);
                     exact(embedding_lookup_cuda(weight.view, indices.view),
-                          tensor(expected).reshape({tokens, width}).to(dtype));
+                          tyloi::cuda::tensor(expected).reshape({tokens, width}).to(dtype));
                     weight.guards();
                     indices.guards();
                 }
 }
 
-static void kv_case(ScalarType dtype, int tokens, int width, int unaligned, int mode, bool batched_positions) {
+static void kv_case(tyloi::tensor::ScalarType dtype, int tokens, int width, int unaligned, int mode,
+                    bool batched_positions) {
     constexpr int batch = 2, heads = 2;
     const int capacity = mode ? 5 : tokens + 3;
     std::array<int, 4> offsets{8, 8, 8, 8};
@@ -87,8 +90,8 @@ static void kv_case(ScalarType dtype, int tokens, int width, int unaligned, int 
         keys[i] = int(i % 127) - 63;
         values[i] = int(i % 97) - 48;
     }
-    k.view.copy_(tensor(keys).to(kCUDA, dtype).reshape(k.view.sizes().vec()));
-    v.view.copy_(tensor(values).to(kCUDA, dtype).reshape(v.view.sizes().vec()));
+    k.view.copy_(tyloi::cuda::tensor(keys).to(tyloi::tensor::kCUDA, dtype).reshape(k.view.sizes().vec()));
+    v.view.copy_(tyloi::cuda::tensor(values).to(tyloi::tensor::kCUDA, dtype).reshape(v.view.sizes().vec()));
     std::vector<int64_t> positions((batched_positions ? batch : 1) * tokens);
     for (size_t i = 0; i < positions.size(); ++i) {
         const int t = i % tokens;
@@ -99,8 +102,8 @@ static void kv_case(ScalarType dtype, int tokens, int width, int unaligned, int 
             positions[i] = capacity;
     }
     auto shape = batched_positions ? std::vector<int64_t>{batch, tokens} : std::vector<int64_t>{tokens};
-    OffsetTensor pos(shape, kInt64, 1);
-    pos.view.copy_(tensor(positions).reshape(shape));
+    OffsetTensor pos(shape, tyloi::tensor::kInt64, 1);
+    pos.view.copy_(tyloi::cuda::tensor(positions).reshape(shape));
     std::vector<float> expected_k(kc.view.numel(), -100), expected_v(vc.view.numel(), -100);
     for (int b = 0; b < batch; ++b)
         for (int h = 0; h < heads; ++h)
@@ -118,10 +121,10 @@ static void kv_case(ScalarType dtype, int tokens, int width, int unaligned, int 
                                     : kv_cache_write_cuda(kc.view, vc.view, k.view, v.view, pos.view);
     check(result[0].data_ptr() == kc.view.data_ptr() && result[1].data_ptr() == vc.view.data_ptr(),
           "KV writer replaced the offset cache");
-    exact(kc.view, tensor(expected_k).reshape(kc.view.sizes().vec()).to(dtype));
-    exact(vc.view, tensor(expected_v).reshape(vc.view.sizes().vec()).to(dtype));
-    exact(k.view, tensor(keys).to(kCUDA, dtype).reshape(k.view.sizes().vec()).to(dtype));
-    exact(v.view, tensor(values).to(kCUDA, dtype).reshape(v.view.sizes().vec()).to(dtype));
+    exact(kc.view, tyloi::cuda::tensor(expected_k).reshape(kc.view.sizes().vec()).to(dtype));
+    exact(vc.view, tyloi::cuda::tensor(expected_v).reshape(vc.view.sizes().vec()).to(dtype));
+    exact(k.view, tyloi::cuda::tensor(keys).to(tyloi::tensor::kCUDA, dtype).reshape(k.view.sizes().vec()).to(dtype));
+    exact(v.view, tyloi::cuda::tensor(values).to(tyloi::tensor::kCUDA, dtype).reshape(v.view.sizes().vec()).to(dtype));
     for (const auto* tensor : {&k, &v, &kc, &vc, &pos})
         tensor->guards();
 }
@@ -134,7 +137,7 @@ int main() {
         tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
         auto scope = executor.enter();
         embedding_cases();
-        for (auto dtype : {kFloat16, kBFloat16, kFloat32})
+        for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16, tyloi::tensor::kFloat32})
             for (int width : {8, 9})
                 for (int unaligned : {-1, 0, 1, 2, 3}) {
                     // B*H*T straddles the 4096-row vector dispatch threshold.

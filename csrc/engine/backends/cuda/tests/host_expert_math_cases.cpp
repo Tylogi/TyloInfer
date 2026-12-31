@@ -20,7 +20,6 @@
 #include "gguf_cpu_expert_contract_cases.h"
 #include "engine/backends/cuda/ops/ffn/experts/host.h"
 
-#include <iostream>
 
 namespace tyloi::cuda::test::host_expert_math {
 
@@ -30,7 +29,7 @@ HostExpertActivation activation(double limit = 0) {
     return {::tyloi::ops::MlpActivation::silu_gated, limit, SwiGluExpression::sigmoid_product};
 }
 
-void verify_gguf(Device device) {
+void verify_gguf(tensor::Device device) {
     namespace fixture_math = gguf_cpu_expert_contract_detail;
     if (!cpu::gguf::available()) {
         std::cout << "shared host GGUF arithmetic skipped: required CPU ISA unavailable\n";
@@ -39,7 +38,8 @@ void verify_gguf(Device device) {
     int cases = 0;
     for (const auto type : {GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_0}) {
         fixture_math::Fixture fixture(device, type);
-        const std::array weights{Tensor(fixture.banks[0]), Tensor(fixture.banks[1]), Tensor(fixture.banks[2])};
+        const std::array weights{tensor::Tensor(fixture.banks[0]), tensor::Tensor(fixture.banks[1]),
+                                 tensor::Tensor(fixture.banks[2])};
         const auto views = fixture.views();
         for (const int rows : {1, 2, 3, 6, 16})
             for (const int pattern : {0, 2}) {
@@ -47,12 +47,12 @@ void verify_gguf(Device device) {
                 const auto ids32 = fixture_math::pattern_ids(rows, pattern);
                 const std::vector<std::int64_t> ids(ids32.begin(), ids32.end());
                 const auto expected = fixture_math::cpu_pairs(fixture, input, ids32);
-                auto plan = HostExpertMath::plan(weights, kFloat16, activation());
+                auto plan = HostExpertMath::plan(weights, tensor::kFloat16, activation());
                 require(bool(plan) && plan->shared_input, "shared host math lost compatible GGUF input preparation");
-                require(!HostExpertMath::plan(weights, kFloat32, activation()),
+                require(!HostExpertMath::plan(weights, tensor::kFloat32, activation()),
                         "shared host math silently changed an F32 projection boundary");
                 RoutedHostBuffers buffers(rows, fixture_math::routes, fixture_math::width, fixture_math::width);
-                buffers.input.copy_(input.cpu().to(kFloat32));
+                buffers.input.copy_(input.cpu().to(tensor::kFloat32));
                 HostExpertMath math(buffers, views, std::move(*plan));
                 const auto transferred = fixture.cache->streamed_bytes();
                 for (const std::size_t quota : {std::size_t{0}, std::size_t{1}, std::size_t{3}}) {
@@ -77,9 +77,9 @@ void verify_gguf(Device device) {
                     }
                     if (selected)
                         math.prepare_workspace();
-                    HostAllocationProfile reused;
+                    memory::HostAllocationProfile reused;
                     {
-                        const HostAllocationProbe allocations(reused);
+                        const memory::HostAllocationProbe allocations(reused);
                         math.prepare_workspace();
                         math.run();
                     }

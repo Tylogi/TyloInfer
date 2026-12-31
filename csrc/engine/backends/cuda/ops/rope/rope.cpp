@@ -1,7 +1,6 @@
 #include "rope.h"
 #include "tail.h"
 #include "engine/ops/ops.h"
-#include "yarn.h"
 
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
@@ -18,8 +17,34 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 
+namespace tyloi::cuda {
+
+inline double yarn_attention_factor(const tyloi::ops::YarnScaling& yarn) {
+    return yarn.enabled() ? 1 + 0.1 * std::log(yarn.factor) : 1;
+}
+
+inline double yarn_frequency(const tyloi::ops::YarnScaling& yarn, int pair, int dimension, double theta) {
+    const auto frequency = std::pow(theta, -2.0 * pair / dimension);
+    if (!yarn.enabled())
+        return frequency;
+    if (yarn.original_context <= 0 || !std::isfinite(yarn.factor) || !std::isfinite(yarn.beta_fast) ||
+        !std::isfinite(yarn.beta_slow) || yarn.beta_slow <= 0 || yarn.beta_fast <= yarn.beta_slow || theta <= 1)
+        throw std::invalid_argument("invalid Qwen YaRN scaling");
+    const auto correction = [&](double rotations) {
+        return dimension * std::log(yarn.original_context / (rotations * 2 * std::acos(-1.0))) / (2 * std::log(theta));
+    };
+    const auto low = std::max(0.0, std::floor(correction(yarn.beta_fast)));
+    auto high = std::min(double(dimension - 1), std::ceil(correction(yarn.beta_slow)));
+    if (low == high)
+        high += 0.001;
+    const auto ramp = std::clamp((pair - low) / (high - low), 0.0, 1.0);
+    return frequency * (1 - ramp + ramp / yarn.factor);
+}
+
+} // namespace tyloi::cuda
+
 tyloi::ops::RopeTable RopeCache::view() const {
-    using T = ::tyloi::DenseTensor;
+    using T = tyloi::tensor::DenseTensor;
     return {std::make_shared<T>(cos),
             std::make_shared<T>(sin),
             std::make_shared<T>(sections),
@@ -29,24 +54,27 @@ tyloi::ops::RopeTable RopeCache::view() const {
             rotary_dim};
 }
 
-tyloi::ops::RopeTable tyloi::cuda::ops::rope_table(int64_t positions, int64_t dimension, double base, Device device,
-                                                   int64_t frequency_dim, int64_t active_pairs) {
+tyloi::ops::RopeTable tyloi::cuda::ops::rope_table(int64_t positions, int64_t dimension, double base,
+                                                   tyloi::tensor::Device device, int64_t frequency_dim,
+                                                   int64_t active_pairs) {
     std::optional<DeviceGuard> guard;
     if (device.is_cuda())
         guard.emplace(device.index);
     return RopeCache(positions, dimension, base, frequency_dim, active_pairs, device).view();
 }
 
-tyloi::DenseTensor tyloi::cuda::ops::rope(tyloi::DenseTensor input, tyloi::DenseTensor positions,
-                                          const tyloi::ops::RopeTable& table, bool bf16, bool grid_mrope_positions) {
+tyloi::tensor::DenseTensor tyloi::cuda::ops::rope(tyloi::tensor::DenseTensor input,
+                                                  tyloi::tensor::DenseTensor positions,
+                                                  const tyloi::ops::RopeTable& table, bool bf16,
+                                                  bool grid_mrope_positions) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     RopeCache cache;
-    auto copy = [](const ::tyloi::Tensor& value, tyloi::DenseTensor& target) {
+    auto copy = [](const tyloi::tensor::Tensor& value, tyloi::tensor::DenseTensor& target) {
         if (!value)
             return;
-        const auto* dense = value.representation<tyloi::DenseTensor>();
+        const auto* dense = value.representation<tyloi::tensor::DenseTensor>();
         if (!dense)
             throw std::invalid_argument("RoPE requires dense table tensors");
         target = *dense;
@@ -64,7 +92,7 @@ tyloi::DenseTensor tyloi::cuda::ops::rope(tyloi::DenseTensor input, tyloi::Dense
 }
 
 RopeCache::RopeCache(int64_t max_positions, int64_t dim, double base, int64_t frequency_dim, int64_t active_pairs,
-                     ::tyloi::Device device, bool official_reciprocal_frequencies, tyloi::ops::YarnScaling yarn)
+                     tyloi::tensor::Device device, bool official_reciprocal_frequencies, tyloi::ops::YarnScaling yarn)
     : rotary_dim(dim) {
     int64_t half = rotary_dim / 2;
     const int64_t denominator = frequency_dim > 0 ? frequency_dim : rotary_dim;
@@ -73,12 +101,12 @@ RopeCache::RopeCache(int64_t max_positions, int64_t dim, double base, int64_t fr
     if (active_pairs > half) {
         throw std::runtime_error("RoPE active pair count exceeds rotary dimension");
     }
-    auto opts = ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat32);
+    auto opts = tyloi::tensor::TensorOptions().device(device).dtype(tyloi::tensor::kFloat32);
     auto pos = ::tyloi::cuda::arange(max_positions, opts);
     auto ar = ::tyloi::cuda::arange(0, rotary_dim, 2, opts);
     auto freq = ::tyloi::cuda::pow(::tyloi::cuda::full({half}, base, opts), -ar / (double)denominator);
     if (official_reciprocal_frequencies) {
-        auto cpu_opts = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
+        auto cpu_opts = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
         std::vector<float> official_values(static_cast<size_t>(half));
         const float official_base = static_cast<float>(base);
         const float official_denominator = static_cast<float>(denominator);
@@ -106,12 +134,13 @@ RopeCache::RopeCache(int64_t max_positions, int64_t dim, double base, int64_t fr
         cos = cos * tyloi::cuda::yarn_attention_factor(yarn);
         sin = sin * tyloi::cuda::yarn_attention_factor(yarn);
     }
-    sections = ::tyloi::cuda::empty({0}, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCPU));
+    sections = ::tyloi::cuda::empty(
+        {0}, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCPU));
     empty_sections = sections;
 }
 
 void RopeCache::configure_mrope(const std::vector<int64_t>& configured_sections, bool interleaved,
-                                int64_t configured_rotary_dim, ::tyloi::Device device) {
+                                int64_t configured_rotary_dim, tyloi::tensor::Device device) {
     if (configured_sections.empty())
         return;
     auto execution_sections = configured_sections;
@@ -135,24 +164,26 @@ void RopeCache::configure_mrope(const std::vector<int64_t>& configured_sections,
             inverse[static_cast<size_t>(order[index])] = static_cast<int64_t>(index);
         }
         interleaved_order =
-            ::tyloi::cuda::tensor(order, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCPU))
+            ::tyloi::cuda::tensor(
+                order, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCPU))
                 .to(device);
         interleaved_inverse =
-            ::tyloi::cuda::tensor(inverse, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCPU))
+            ::tyloi::cuda::tensor(
+                inverse, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCPU))
                 .to(device);
     }
-    sections = ::tyloi::cuda::tensor(execution_sections,
-                                     ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCPU));
+    sections = ::tyloi::cuda::tensor(
+        execution_sections, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCPU));
 }
 
-::tyloi::DenseTensor RopeCache::apply(::tyloi::DenseTensor x, ::tyloi::DenseTensor pos,
-                                      bool grid_mrope_positions) const {
+tyloi::tensor::DenseTensor RopeCache::apply(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor pos,
+                                            bool grid_mrope_positions) const {
     if (!x.is_cuda()) {
         if (!(!cos.is_cuda() && !sin.is_cuda()))
             throw std::runtime_error("CPU RoPE requires a CPU-resident table");
-        auto positions = pos.contiguous().to(::tyloi::kCPU, ::tyloi::kInt64).clamp(0, cos.size(0) - 1);
-        ::tyloi::DenseTensor selected_cos;
-        ::tyloi::DenseTensor selected_sin;
+        auto positions = pos.contiguous().to(tyloi::tensor::kCPU, tyloi::tensor::kInt64).clamp(0, cos.size(0) - 1);
+        tyloi::tensor::DenseTensor selected_cos;
+        tyloi::tensor::DenseTensor selected_sin;
         if (positions.dim() == 1) {
             selected_cos = cos.index_select(0, positions);
             selected_sin = sin.index_select(0, positions);
@@ -165,8 +196,8 @@ void RopeCache::configure_mrope(const std::vector<int64_t>& configured_sections,
                 sin.index_select(0, positions.reshape({-1})).reshape({batches, tokens, rotary_dim / 2}).unsqueeze(1);
         } else if (grid_mrope_positions && sections.numel() == 3) {
             const int64_t* section = sections.data_ptr<int64_t>();
-            std::vector<::tyloi::DenseTensor> cos_parts;
-            std::vector<::tyloi::DenseTensor> sin_parts;
+            std::vector<tyloi::tensor::DenseTensor> cos_parts;
+            std::vector<tyloi::tensor::DenseTensor> sin_parts;
             int64_t offset = 0;
             for (int axis = 0; axis < 3; ++axis) {
                 const int64_t count = section[axis];
@@ -180,7 +211,7 @@ void RopeCache::configure_mrope(const std::vector<int64_t>& configured_sections,
         } else {
             throw std::runtime_error("multi-axis CPU RoPE requires three position sections");
         }
-        auto xf = x.contiguous().to(::tyloi::kFloat32);
+        auto xf = x.contiguous().to(tyloi::tensor::kFloat32);
         const int64_t half = rotary_dim / 2;
         auto first = xf.narrow(-1, 0, half);
         auto second = xf.narrow(-1, half, half);
@@ -189,14 +220,15 @@ void RopeCache::configure_mrope(const std::vector<int64_t>& configured_sections,
         output.narrow(-1, half, half).copy_(second * selected_cos + first * selected_sin);
         return output;
     }
-    auto source = x.contiguous().to(::tyloi::kFloat32);
+    auto source = x.contiguous().to(tyloi::tensor::kFloat32);
     auto active_cos = cos;
     auto active_sin = sin;
     const bool interleaved = grid_mrope_positions && interleaved_order.defined();
     if (interleaved) {
         const int64_t half = rotary_dim / 2;
-        std::vector<::tyloi::DenseTensor> parts{source.narrow(-1, 0, half).index_select(-1, interleaved_order),
-                                                source.narrow(-1, half, half).index_select(-1, interleaved_order)};
+        std::vector<tyloi::tensor::DenseTensor> parts{
+            source.narrow(-1, 0, half).index_select(-1, interleaved_order),
+            source.narrow(-1, half, half).index_select(-1, interleaved_order)};
         if (source.size(-1) > rotary_dim) {
             parts.push_back(source.narrow(-1, rotary_dim, source.size(-1) - rotary_dim));
         }
@@ -204,12 +236,13 @@ void RopeCache::configure_mrope(const std::vector<int64_t>& configured_sections,
         active_cos = cos.index_select(1, interleaved_order).contiguous();
         active_sin = sin.index_select(1, interleaved_order).contiguous();
     }
-    auto output = rope_table_cuda(source, pos.contiguous().to(::tyloi::kCUDA, ::tyloi::kInt64), active_cos, active_sin,
-                                  rotary_dim, grid_mrope_positions ? sections : empty_sections);
+    auto output = rope_table_cuda(source, pos.contiguous().to(tyloi::tensor::kCUDA, tyloi::tensor::kInt64), active_cos,
+                                  active_sin, rotary_dim, grid_mrope_positions ? sections : empty_sections);
     if (interleaved) {
         const int64_t half = rotary_dim / 2;
-        std::vector<::tyloi::DenseTensor> parts{output.narrow(-1, 0, half).index_select(-1, interleaved_inverse),
-                                                output.narrow(-1, half, half).index_select(-1, interleaved_inverse)};
+        std::vector<tyloi::tensor::DenseTensor> parts{
+            output.narrow(-1, 0, half).index_select(-1, interleaved_inverse),
+            output.narrow(-1, half, half).index_select(-1, interleaved_inverse)};
         if (output.size(-1) > rotary_dim) {
             parts.push_back(output.narrow(-1, rotary_dim, output.size(-1) - rotary_dim));
         }
@@ -218,34 +251,35 @@ void RopeCache::configure_mrope(const std::vector<int64_t>& configured_sections,
     return output;
 }
 
-::tyloi::DenseTensor RopeCache::apply_bf16(bool fused, ::tyloi::DenseTensor x, ::tyloi::DenseTensor pos) const {
+tyloi::tensor::DenseTensor RopeCache::apply_bf16(bool fused, tyloi::tensor::DenseTensor x,
+                                                 tyloi::tensor::DenseTensor pos) const {
     if (!(sections.numel() == 0))
         throw std::runtime_error("Qwen3 BF16 RoPE does not support multi-axis sections");
     if (x.is_cuda() && pos.dim() == 1 && fused) {
-        return rope_table_bf16_cuda(x.contiguous().to(::tyloi::kBFloat16),
-                                    pos.contiguous().to(cos.device(), ::tyloi::kInt64), cos, sin, rotary_dim);
+        return rope_table_bf16_cuda(x.contiguous().to(tyloi::tensor::kBFloat16),
+                                    pos.contiguous().to(cos.device(), tyloi::tensor::kInt64), cos, sin, rotary_dim);
     }
-    auto positions = pos.contiguous().to(cos.device(), ::tyloi::kInt64).clamp(0, cos.size(0) - 1);
-    ::tyloi::DenseTensor selected_cos;
-    ::tyloi::DenseTensor selected_sin;
+    auto positions = pos.contiguous().to(cos.device(), tyloi::tensor::kInt64).clamp(0, cos.size(0) - 1);
+    tyloi::tensor::DenseTensor selected_cos;
+    tyloi::tensor::DenseTensor selected_sin;
     if (positions.dim() == 1) {
-        selected_cos = cos.index_select(0, positions).to(::tyloi::kBFloat16).unsqueeze(0).unsqueeze(0);
-        selected_sin = sin.index_select(0, positions).to(::tyloi::kBFloat16).unsqueeze(0).unsqueeze(0);
+        selected_cos = cos.index_select(0, positions).to(tyloi::tensor::kBFloat16).unsqueeze(0).unsqueeze(0);
+        selected_sin = sin.index_select(0, positions).to(tyloi::tensor::kBFloat16).unsqueeze(0).unsqueeze(0);
     } else if (positions.dim() == 2) {
         const int64_t batches = positions.size(0);
         const int64_t tokens = positions.size(1);
         selected_cos = cos.index_select(0, positions.reshape({-1}))
                            .reshape({batches, tokens, rotary_dim / 2})
-                           .to(::tyloi::kBFloat16)
+                           .to(tyloi::tensor::kBFloat16)
                            .unsqueeze(1);
         selected_sin = sin.index_select(0, positions.reshape({-1}))
                            .reshape({batches, tokens, rotary_dim / 2})
-                           .to(::tyloi::kBFloat16)
+                           .to(tyloi::tensor::kBFloat16)
                            .unsqueeze(1);
     } else {
         throw std::runtime_error("Qwen3 BF16 RoPE positions must be rank one or two");
     }
-    auto xb = x.contiguous().to(::tyloi::kBFloat16);
+    auto xb = x.contiguous().to(tyloi::tensor::kBFloat16);
     const int64_t half = rotary_dim / 2;
     auto first = xb.narrow(-1, 0, half);
     auto second = xb.narrow(-1, half, half);
@@ -258,7 +292,7 @@ void RopeCache::configure_mrope(const std::vector<int64_t>& configured_sections,
 namespace tyloi::cuda {
 
 tyloi::ops::TailRopeTable ops::tail_rope_table(int64_t max_position_embeddings, double rope_base,
-                                               int64_t compress_ratio, Device device, double compress_rope_base,
+                                               int64_t compress_ratio, tensor::Device device, double compress_rope_base,
                                                int64_t original_positions, double rope_factor, double beta_fast,
                                                double beta_slow) {
     MfqCudaGuard guard(device.index);
@@ -266,7 +300,7 @@ tyloi::ops::TailRopeTable ops::tail_rope_table(int64_t max_position_embeddings, 
     const int64_t half = rotary_dim / 2;
     const int64_t positions = std::max<int64_t>(1, max_position_embeddings);
     const double base = compress_ratio > 0 && compress_rope_base > 0.0 ? compress_rope_base : rope_base;
-    auto opts = ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat32);
+    auto opts = tensor::TensorOptions().device(device).dtype(tensor::kFloat32);
     auto dims = ::tyloi::cuda::arange(0, rotary_dim, 2, opts);
     auto freqs = ::tyloi::cuda::pow(::tyloi::cuda::full({half}, base, opts), -dims / static_cast<double>(rotary_dim));
     if (compress_ratio > 0 && original_positions > 0) {
@@ -286,18 +320,20 @@ tyloi::ops::TailRopeTable ops::tail_rope_table(int64_t max_position_embeddings, 
     auto cos = ::tyloi::cuda::cos(angles).contiguous();
     auto sin = ::tyloi::cuda::sin(angles).contiguous();
     auto negative_sin = (-sin).contiguous();
-    return {std::make_shared<DenseTensor>(std::move(cos)), std::make_shared<DenseTensor>(std::move(sin)),
-            std::make_shared<DenseTensor>(std::move(negative_sin))};
+    return {std::make_shared<tensor::DenseTensor>(std::move(cos)),
+            std::make_shared<tensor::DenseTensor>(std::move(sin)),
+            std::make_shared<tensor::DenseTensor>(std::move(negative_sin))};
 }
 
-DenseTensor ops::tail_rope(DenseTensor x, DenseTensor positions, const tyloi::ops::TailRopeTable& table, bool inverse) {
+tensor::DenseTensor ops::tail_rope(tensor::DenseTensor x, tensor::DenseTensor positions,
+                                   const tyloi::ops::TailRopeTable& table, bool inverse) {
     if (x.dim() != 4 || x.size(-1) < 64) {
         throw std::runtime_error("DeepSeek V4 RoPE expects contiguous [B,H,T,D>=64]");
     }
     MfqCudaGuard guard(x.device().index);
     const auto& cos = table.cos.dense();
     const auto& sin = (inverse ? table.negative_sin : table.sin).dense();
-    return dsv4_tail_rope_cuda(x, positions.contiguous().to(x.device(), ::tyloi::kInt64), cos, sin, 64);
+    return dsv4_tail_rope_cuda(x, positions.contiguous().to(x.device(), tensor::kInt64), cos, sin, 64);
 }
 
 RotaryEmbedding::RotaryEmbedding(int64_t dimension, int64_t maximum, double base, std::vector<int64_t> sections,
@@ -319,17 +355,17 @@ bool RotaryEmbedding::fused() const {
     return fused_;
 }
 
-RotaryEmbedding::Prepared RotaryEmbedding::prepare_parameters(const DenseTensor& value) const {
+RotaryEmbedding::Prepared RotaryEmbedding::prepare_parameters(const tensor::DenseTensor& value) const {
     const auto pairs = dimension_ / 2;
     std::lock_guard lock(prepared_mutex_);
     auto& cached = prepared_[value.get_device()];
     if (!cached.frequencies.defined()) {
         ResidentAllocationScope resident;
         Prepared next;
-        auto pair = ::tyloi::cuda::arange(pairs, value.options().dtype(::tyloi::kInt64));
+        auto pair = ::tyloi::cuda::arange(pairs, value.options().dtype(tensor::kInt64));
         next.frequencies =
-            ::tyloi::cuda::pow(::tyloi::cuda::full({pairs}, base_, value.options().dtype(::tyloi::kFloat32)),
-                               -(pair.to(::tyloi::kFloat32) * 2) / double(dimension_));
+            ::tyloi::cuda::pow(::tyloi::cuda::full({pairs}, base_, value.options().dtype(tensor::kFloat32)),
+                               -(pair.to(tensor::kFloat32) * 2) / double(dimension_));
         if (yarn_.enabled()) {
             std::vector<float> frequencies(static_cast<std::size_t>(pairs));
             for (int j = 0; j < pairs; ++j)
@@ -355,83 +391,89 @@ RotaryEmbedding::Prepared RotaryEmbedding::prepare_parameters(const DenseTensor&
     return cached;
 }
 
-DenseTensor RotaryEmbedding::pool_normalized(const DenseTensor& index, const DenseTensor& weight,
-                                             const DenseTensor& positions, int64_t pool, double eps,
-                                             const DenseTensor& completion_position, const DenseTensor& first_position,
-                                             bool complete_only) const {
+tensor::DenseTensor RotaryEmbedding::pool_normalized(const tensor::DenseTensor& index,
+                                                     const tensor::DenseTensor& weight,
+                                                     const tensor::DenseTensor& positions, int64_t pool, double eps,
+                                                     const tensor::DenseTensor& completion_position,
+                                                     const tensor::DenseTensor& first_position,
+                                                     bool complete_only) const {
     if (!fused() || !index.is_cuda() || index.dim() != 3 || index.size(0) != 1 || index.size(1) <= 0 || pool <= 0 ||
         index.size(1) % pool != 0)
         return {};
     const auto type = index.scalar_type();
-    const auto width = index.size(2) - (type == ::tyloi::kInt16 ? 2 : 0);
+    const auto width = index.size(2) - (type == tensor::kInt16 ? 2 : 0);
     if (width < dimension_ || width > 256 ||
-        (type != ::tyloi::kFloat16 && type != ::tyloi::kFloat32 && type != ::tyloi::kInt16) ||
-        (positions.scalar_type() != ::tyloi::kInt32 && positions.scalar_type() != ::tyloi::kInt64))
+        (type != tensor::kFloat16 && type != tensor::kFloat32 && type != tensor::kInt16) ||
+        (positions.scalar_type() != tensor::kInt32 && positions.scalar_type() != tensor::kInt64))
         return {};
     const auto prepared = prepare_parameters(index);
     auto output = ::tyloi::cuda::empty({1, index.size(1) / pool, index.size(2)}, index.options());
-    qsa_pool_rotary_cuda(index, weight.to(::tyloi::kFloat32).contiguous(), positions.contiguous(), prepared.frequencies,
+    qsa_pool_rotary_cuda(index, weight.to(tensor::kFloat32).contiguous(), positions.contiguous(), prepared.frequencies,
                          prepared.axes, output, pool, maximum_, eps, yarn_attention_factor(yarn_), completion_position,
                          first_position, complete_only);
     return output;
 }
 
-bool RotaryEmbedding::pool_normalized_into(const DenseTensor& index, const DenseTensor& weight,
-                                           const DenseTensor& positions, const DenseTensor& cache_positions,
-                                           const DenseTensor& output, int64_t pool, int64_t maximum, double eps) const {
+bool RotaryEmbedding::pool_normalized_into(const tensor::DenseTensor& index, const tensor::DenseTensor& weight,
+                                           const tensor::DenseTensor& positions,
+                                           const tensor::DenseTensor& cache_positions,
+                                           const tensor::DenseTensor& output, int64_t pool, int64_t maximum,
+                                           double eps) const {
     if (!fused() || !index.is_cuda() || index.dim() != 3 || index.size(0) != 1)
         return false;
     const auto type = index.scalar_type();
-    const auto width = index.size(2) - (type == ::tyloi::kInt16 ? 2 : 0);
+    const auto width = index.size(2) - (type == tensor::kInt16 ? 2 : 0);
     if (width > 256 || width < dimension_ || cache_positions.numel() > 32 ||
-        (type != ::tyloi::kFloat16 && type != ::tyloi::kFloat32 && type != ::tyloi::kInt16) ||
-        (positions.scalar_type() != ::tyloi::kInt32 && positions.scalar_type() != ::tyloi::kInt64))
+        (type != tensor::kFloat16 && type != tensor::kFloat32 && type != tensor::kInt16) ||
+        (positions.scalar_type() != tensor::kInt32 && positions.scalar_type() != tensor::kInt64))
         return false;
     const auto prepared = prepare_parameters(index);
-    qsa_pool_rotary_cache_cuda(index, weight.to(::tyloi::kFloat32).contiguous(), positions.contiguous(),
-                               cache_positions, prepared.frequencies, prepared.axes, output, pool, maximum, maximum_,
-                               eps, yarn_attention_factor(yarn_));
+    qsa_pool_rotary_cache_cuda(index, weight.to(tensor::kFloat32).contiguous(), positions.contiguous(), cache_positions,
+                               prepared.frequencies, prepared.axes, output, pool, maximum, maximum_, eps,
+                               yarn_attention_factor(yarn_));
     return true;
 }
 
-DenseTensor RotaryEmbedding::forward_normalized(const DenseTensor& value, const DenseTensor& weight,
-                                                const DenseTensor& positions, double eps, const DenseTensor& key_cache,
-                                                const DenseTensor& cache_positions, const DenseTensor& projected_value,
-                                                const DenseTensor& value_cache) const {
+tensor::DenseTensor RotaryEmbedding::forward_normalized(
+    const tensor::DenseTensor& value, const tensor::DenseTensor& weight, const tensor::DenseTensor& positions,
+    double eps, const tensor::DenseTensor& key_cache, const tensor::DenseTensor& cache_positions,
+    const tensor::DenseTensor& projected_value, const tensor::DenseTensor& value_cache) const {
     if (!(fused() && value.is_cuda() && value.dim() == 4 && value.size(-1) >= dimension_))
         throw std::runtime_error("normalized rotary requires fused [B,T,H,D] input");
     const auto prepared = prepare_parameters(value);
-    auto active_positions = positions.scalar_type() == ::tyloi::kInt32 || positions.scalar_type() == ::tyloi::kInt64
+    auto active_positions = positions.scalar_type() == tensor::kInt32 || positions.scalar_type() == tensor::kInt64
                                 ? positions.contiguous()
-                                : positions.to(::tyloi::kInt32).contiguous();
-    return rotary_normalized_cached_cuda(value, weight.to(::tyloi::kFloat32).contiguous(), active_positions,
+                                : positions.to(tensor::kInt32).contiguous();
+    return rotary_normalized_cached_cuda(value, weight.to(tensor::kFloat32).contiguous(), active_positions,
                                          prepared.frequencies, prepared.axes, maximum_, eps, key_cache, cache_positions,
                                          projected_value, value_cache, yarn_attention_factor(yarn_));
 }
 
-std::vector<DenseTensor> RotaryEmbedding::forward_normalized_grouped(
-    const std::vector<DenseTensor>& values, const std::vector<DenseTensor>& weights, const DenseTensor& positions,
-    double eps, int cache_entry, const DenseTensor& key_cache, const DenseTensor& cache_positions,
-    const DenseTensor& projected_value, const DenseTensor& value_cache) const {
+std::vector<tensor::DenseTensor> RotaryEmbedding::forward_normalized_grouped(
+    const std::vector<tensor::DenseTensor>& values, const std::vector<tensor::DenseTensor>& weights,
+    const tensor::DenseTensor& positions, double eps, int cache_entry, const tensor::DenseTensor& key_cache,
+    const tensor::DenseTensor& cache_positions, const tensor::DenseTensor& projected_value,
+    const tensor::DenseTensor& value_cache) const {
     if (!(fused() && !values.empty() && values.size() <= 3 && weights.size() == values.size()))
         throw std::runtime_error("normalized rotary requires a fused input/weight group");
-    std::vector<DenseTensor> active_weights;
+    std::vector<tensor::DenseTensor> active_weights;
     active_weights.reserve(weights.size());
     for (size_t i = 0; i < values.size(); ++i) {
         if (!(values[i].is_cuda() && values[i].dim() == 4 && values[i].size(-1) >= dimension_))
             throw std::runtime_error("normalized rotary group requires [B,T,H,D] inputs");
-        active_weights.push_back(weights[i].to(::tyloi::kFloat32).contiguous());
+        active_weights.push_back(weights[i].to(tensor::kFloat32).contiguous());
     }
     const auto prepared = prepare_parameters(values[0]);
-    auto active_positions = positions.scalar_type() == ::tyloi::kInt32 || positions.scalar_type() == ::tyloi::kInt64
+    auto active_positions = positions.scalar_type() == tensor::kInt32 || positions.scalar_type() == tensor::kInt64
                                 ? positions.contiguous()
-                                : positions.to(::tyloi::kInt32).contiguous();
+                                : positions.to(tensor::kInt32).contiguous();
     return rotary_normalized_grouped_cuda(values, active_weights, active_positions, prepared.frequencies, prepared.axes,
                                           maximum_, eps, cache_entry, key_cache, cache_positions, projected_value,
                                           value_cache, {}, yarn_attention_factor(yarn_));
 }
 
-::tyloi::DenseTensor RotaryEmbedding::forward(const DenseTensor& value, const DenseTensor& positions) const {
+tensor::DenseTensor RotaryEmbedding::forward(const tensor::DenseTensor& value,
+                                             const tensor::DenseTensor& positions) const {
     if (!(value.is_cuda() && value.dim() == 4 && value.size(-1) >= dimension_ && positions.is_cuda() &&
           positions.device() == value.device() && positions.dim() >= 1 && positions.dim() <= 3 &&
           positions.size(-1) == value.size(2)))
@@ -441,17 +483,17 @@ std::vector<DenseTensor> RotaryEmbedding::forward_normalized_grouped(
     const auto batches = positions.dim() < 3 ? 1 : positions.size(1);
     if (!(axes > 0 && (batches == 1 || batches == b)))
         throw std::runtime_error("RoPE position batch mismatch");
-    auto input = value.scalar_type() == ::tyloi::kFloat32 ? value : value.to(::tyloi::kFloat16);
+    auto input = value.scalar_type() == tensor::kFloat32 ? value : value.to(tensor::kFloat16);
     if (fused()) {
         const auto prepared = prepare_parameters(value);
-        return rotary_embedding_cached_cuda(input.contiguous(), positions.to(::tyloi::kInt32).contiguous(),
+        return rotary_embedding_cached_cuda(input.contiguous(), positions.to(tensor::kInt32).contiguous(),
                                             prepared.frequencies, prepared.axes, maximum_,
                                             yarn_attention_factor(yarn_));
     }
-    auto f = input.to(::tyloi::kFloat32);
-    auto pair = ::tyloi::cuda::arange(pairs, value.options().dtype(::tyloi::kInt64));
+    auto f = input.to(tensor::kFloat32);
+    auto pair = ::tyloi::cuda::arange(pairs, value.options().dtype(tensor::kInt64));
     auto frequencies = ::tyloi::cuda::pow(::tyloi::cuda::full({pairs}, base_, f.options()),
-                                          -(pair.to(::tyloi::kFloat32) * 2) / double(dimension_));
+                                          -(pair.to(tensor::kFloat32) * 2) / double(dimension_));
     if (yarn_.enabled()) {
         frequencies = prepare_parameters(value).frequencies;
     }
@@ -471,13 +513,13 @@ std::vector<DenseTensor> RotaryEmbedding::forward_normalized_grouped(
         }
         axis_ids = ::tyloi::cuda::where(axis_ids < axes, axis_ids, ::tyloi::cuda::zeros_like(axis_ids));
     }
-    DenseTensor cosine, sine;
+    tensor::DenseTensor cosine, sine;
     for (int64_t axis = 0; axis < std::min<int64_t>(axes, 3); ++axis) {
         auto pos = (positions.dim() == 1 ? positions : positions.select(0, axis))
                        .reshape({batches, t})
-                       .to(::tyloi::kInt32)
+                       .to(tensor::kInt32)
                        .clamp(0, maximum_ - 1)
-                       .to(::tyloi::kFloat32);
+                       .to(tensor::kFloat32);
         auto angles = pos.unsqueeze(-1) * frequencies;
         auto ca = ::tyloi::cuda::cos(angles), sa = ::tyloi::cuda::sin(angles);
         if (axis == 0) {

@@ -5,9 +5,8 @@
 #include "engine/backends/cuda/kernels/projection/gguf/head_gate.h"
 #include "engine/backends/cuda/ops/rope/rope.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
-#include "engine/backends/cuda/ops/attention/kv/launch.h"
-#include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/attention/kv/paged.h"
+#include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include <cmath>
 #include <cstring>
@@ -24,7 +23,7 @@ namespace tyloi::cuda::test::decode_qk {
 template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, const Equal& equal) {
 
     int checked = 0;
-    for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32})
+    for (auto dtype : {tensor::kFloat16, tensor::kFloat32})
         for (int width : {31, 128, 256, 513})
             for (int batch : {1, 2, 3})
                 for (int tokens : {1, 3, 8})
@@ -47,14 +46,14 @@ template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, 
                                          .transpose(1, 2);
                             auto qw = data({width}, 4), kw = data({width}, 5);
                             RopeCache rope(17, rotary, 10000.);
-                            const auto integer = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64);
+                            const auto integer = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64);
                             const auto shape =
                                 per_batch ? std::vector<int64_t>{batch, tokens} : std::vector<int64_t>{tokens};
                             auto position = ::tyloi::cuda::zeros(shape, integer),
                                  slot = ::tyloi::cuda::zeros(shape, integer);
-                            auto pages = ::tyloi::cuda::zeros({batch, logical_pages}, integer.dtype(::tyloi::kInt32));
+                            auto pages = ::tyloi::cuda::zeros({batch, logical_pages}, integer.dtype(tensor::kInt32));
                             auto initial_pages = ::tyloi::cuda::empty(
-                                {batch, logical_pages}, integer.device(::tyloi::kCPU).dtype(::tyloi::kInt32));
+                                {batch, logical_pages}, integer.device(tensor::kCPU).dtype(tensor::kInt32));
                             for (int b = 0; b < batch; ++b)
                                 for (int l = 0; l < logical_pages; ++l)
                                     initial_pages.data_ptr<int32_t>()[b * logical_pages + l] =
@@ -64,10 +63,10 @@ template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, 
                                  actual_v_ptrs = ::tyloi::cuda::empty({chunks}, integer);
                             auto expected_k_ptrs = ::tyloi::cuda::empty({chunks}, integer),
                                  expected_v_ptrs = ::tyloi::cuda::empty({chunks}, integer);
-                            std::vector<::tyloi::DenseTensor> initial, actual_k, actual_v, expected_k, expected_v;
+                            std::vector<tensor::DenseTensor> initial, actual_k, actual_v, expected_k, expected_v;
                             for (int c = 0; c < chunks; ++c) {
                                 auto seed =
-                                    data({pages_per_chunk, key_heads, page_size, width}, 23 + c).to(::tyloi::kFloat16);
+                                    data({pages_per_chunk, key_heads, page_size, width}, 23 + c).to(tensor::kFloat16);
                                 initial.push_back(seed);
                                 actual_k.push_back(seed.clone());
                                 actual_v.push_back(seed.clone());
@@ -83,7 +82,7 @@ template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, 
                                 }
                             };
                             const auto pointer_tables = [&](int repeat) {
-                                auto ak = ::tyloi::cuda::empty({chunks}, integer.device(::tyloi::kCPU)),
+                                auto ak = ::tyloi::cuda::empty({chunks}, integer.device(tensor::kCPU)),
                                      av = ::tyloi::cuda::empty_like(ak);
                                 auto ek = ::tyloi::cuda::empty_like(ak), ev = ::tyloi::cuda::empty_like(ak);
                                 for (int c = 0; c < chunks; ++c) {
@@ -105,7 +104,7 @@ template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, 
                                 expected_v_ptrs.copy_(ev);
                             };
                             pointer_tables(0);
-                            ::tyloi::DenseTensor actual;
+                            tensor::DenseTensor actual;
                             const double offset = batch == 1 ? 0. : 1.;
                             tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
                             tyloi::cuda::test::capture_test_window(
@@ -117,7 +116,7 @@ template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, 
                                 },
                                 reset, [&] { actual = {}; });
                             for (int repeat = 0; repeat < 4; ++repeat) {
-                                auto ph = ::tyloi::cuda::empty(shape, integer.device(::tyloi::kCPU)),
+                                auto ph = ::tyloi::cuda::empty(shape, integer.device(tensor::kCPU)),
                                      sh = ::tyloi::cuda::empty_like(ph);
                                 for (int b = 0; b < (per_batch ? batch : 1); ++b)
                                     for (int t = 0; t < tokens; ++t) {
@@ -133,7 +132,7 @@ template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, 
                                         sh.data_ptr<int64_t>()[b * tokens + t] = at;
                                     }
                                 auto table = ::tyloi::cuda::empty({batch, logical_pages},
-                                                                  integer.device(::tyloi::kCPU).dtype(::tyloi::kInt32));
+                                                                  integer.device(tensor::kCPU).dtype(tensor::kInt32));
                                 for (int b = 0; b < batch; ++b)
                                     for (int l = 0; l < logical_pages; ++l)
                                         table.data_ptr<int32_t>()[b * logical_pages + l] =
@@ -149,18 +148,18 @@ template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, 
                                 q.copy_(data(q.sizes().vec(), 7 + repeat).to(dtype));
                                 k.copy_(data(k.sizes().vec(), 11 + repeat).to(dtype));
                                 v.copy_(data(v.sizes().vec(), 15 + repeat).to(dtype));
-                                auto normalized = dtype == ::tyloi::kFloat16
+                                auto normalized = dtype == tensor::kFloat16
                                                       ? rms_norm_pair_f16_f32_offset_cuda(
                                                             q.contiguous(), k.contiguous(), qw, kw, 1e-6, offset)
-                                                      : std::vector<::tyloi::DenseTensor>{
+                                                      : std::vector<tensor::DenseTensor>{
                                                             rms_norm_offset_cuda(q.contiguous(), qw, 1e-6, offset),
                                                             rms_norm_offset_cuda(k.contiguous(), kw, 1e-6, offset)};
                                 auto expected = rope.apply(normalized[0], position);
                                 auto expected_key =
-                                    rope.apply(normalized[1], position).to(::tyloi::kFloat16).contiguous();
+                                    rope.apply(normalized[1], position).to(tensor::kFloat16).contiguous();
                                 reset();
                                 paged_kv_cache_write_cuda(expected_k_ptrs, expected_v_ptrs, pages, expected_key,
-                                                          v.to(::tyloi::kFloat16).contiguous(), slot, page_size,
+                                                          v.to(tensor::kFloat16).contiguous(), slot, page_size,
                                                           pages_per_chunk);
                                 graph.run();
                                 equal(actual, expected, "Paged fused QK preparation changed FP32 query");
@@ -179,17 +178,16 @@ template <class Data, class Equal> void qk_prepare_paged_case(const Data& data, 
 void qk_prepare_case() {
 
     const auto data = [](std::vector<int64_t> shape, int salt) {
-        auto host =
-            ::tyloi::cuda::empty(shape, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+        auto host = ::tyloi::cuda::empty(shape, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32));
         for (int64_t i = 0; i < host.numel(); ++i)
             host.data_ptr<float>()[i] = std::sin(float(i) * .173f + salt) * .4f;
-        return host.to(::tyloi::kCUDA);
+        return host.to(tensor::kCUDA);
     };
-    const auto equal = [](const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b, const char* message) {
+    const auto equal = [](const tensor::DenseTensor& a, const tensor::DenseTensor& b, const char* message) {
         const auto x = a.cpu().contiguous(), y = b.cpu().contiguous();
         if (x.sizes() != y.sizes() || x.scalar_type() != y.scalar_type() ||
             std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes())) {
-            if (x.scalar_type() == ::tyloi::kFloat32) {
+            if (x.scalar_type() == tensor::kFloat32) {
                 int64_t differences = 0;
                 double error = 0.;
                 for (int64_t i = 0; i < x.numel(); ++i)
@@ -206,7 +204,7 @@ void qk_prepare_case() {
         }
     };
     int checked = 0;
-    for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32})
+    for (auto dtype : {tensor::kFloat16, tensor::kFloat32})
         for (int width : {31, 64, 128, 255, 256, 320, 513})
             for (int batch : {1, 2})
                 for (int query_heads : {5, 6})
@@ -228,15 +226,15 @@ void qk_prepare_case() {
                                          .transpose(1, 2);
                             auto qw = data({width}, 4), kw = data({width}, 5);
                             RopeCache rope(17, rotary, 10000.);
-                            const auto integer = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64);
+                            const auto integer = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64);
                             const auto shape =
                                 per_batch ? std::vector<int64_t>{batch, tokens} : std::vector<int64_t>{tokens};
                             auto position = ::tyloi::cuda::full(shape, 0, integer),
                                  slot = ::tyloi::cuda::full(shape, 0, integer);
-                            auto initial = data({batch, key_heads, capacity, width}, 6).to(::tyloi::kFloat16);
+                            auto initial = data({batch, key_heads, capacity, width}, 6).to(tensor::kFloat16);
                             auto kc = initial.clone(), vc = initial.clone(), reference_k = initial.clone(),
                                  reference_v = initial.clone();
-                            ::tyloi::DenseTensor actual;
+                            tensor::DenseTensor actual;
                             const auto reset = [&] {
                                 kc.copy_(initial);
                                 vc.copy_(initial);
@@ -252,7 +250,7 @@ void qk_prepare_case() {
                                 reset, [&] { actual = {}; });
                             for (int repeat = 0; repeat < 3; ++repeat) {
                                 const int target = repeat == 0 ? 2 : repeat == 1 ? capacity - tokens : 0;
-                                auto ph = ::tyloi::cuda::empty(shape, integer.device(::tyloi::kCPU)),
+                                auto ph = ::tyloi::cuda::empty(shape, integer.device(tensor::kCPU)),
                                      sh = ::tyloi::cuda::empty_like(ph);
                                 for (int b = 0; b < (per_batch ? batch : 1); ++b)
                                     for (int t = 0; t < tokens; ++t) {
@@ -271,20 +269,20 @@ void qk_prepare_case() {
                                 q.copy_(data(q.sizes().vec(), 7 + repeat).to(dtype));
                                 k.copy_(data(k.sizes().vec(), 11 + repeat).to(dtype));
                                 v.copy_(data(v.sizes().vec(), 15 + repeat).to(dtype));
-                                auto normalized = dtype == ::tyloi::kFloat16
+                                auto normalized = dtype == tensor::kFloat16
                                                       ? rms_norm_pair_f16_f32_offset_cuda(
                                                             q.contiguous(), k.contiguous(), qw, kw, 1e-6, offset)
-                                                      : std::vector<::tyloi::DenseTensor>{
+                                                      : std::vector<tensor::DenseTensor>{
                                                             rms_norm_offset_cuda(q.contiguous(), qw, 1e-6, offset),
                                                             rms_norm_offset_cuda(k.contiguous(), kw, 1e-6, offset)};
                                 auto expected = rope.apply(normalized[0], position);
                                 auto expected_key =
-                                    rope.apply(normalized[1], position).to(::tyloi::kFloat16).contiguous();
+                                    rope.apply(normalized[1], position).to(tensor::kFloat16).contiguous();
                                 reference_k.copy_(initial);
                                 reference_v.copy_(initial);
                                 reset();
                                 kv_cache_write_cuda(reference_k, reference_v, expected_key,
-                                                    v.to(::tyloi::kFloat16).contiguous(), slot);
+                                                    v.to(tensor::kFloat16).contiguous(), slot);
                                 graph.run();
                                 equal(actual, expected, "Fused QK preparation changed FP32 query");
                                 equal(kc, reference_k, "Fused QK preparation changed KV key bytes or untouched slots");
@@ -296,7 +294,7 @@ void qk_prepare_case() {
                         }
     std::cout << "QK fused normalization/rotary/cache changing-graph bitwise cases=" << checked << " PASS\n";
     int gate_checked = 0;
-    for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32})
+    for (auto dtype : {tensor::kFloat16, tensor::kFloat32})
         for (int batch : {1, 2})
             for (int tokens : {1, 3})
                 for (int heads : {2, 4})
@@ -306,17 +304,17 @@ void qk_prepare_case() {
                             auto gate = data({batch, tokens, heads, 2 * width + 5}, 23).to(dtype).narrow(3, 0, width);
                             auto flat = gate.contiguous().reshape_as(input);
                             const auto bytes = batch * tokens * int64_t(tyloi::cuda::gguf::q8_row_bytes(heads * width));
-                            auto expected = ::tyloi::cuda::empty({bytes}, input.options().dtype(::tyloi::kUInt8)),
+                            auto expected = ::tyloi::cuda::empty({bytes}, input.options().dtype(tensor::kUInt8)),
                                  actual = ::tyloi::cuda::empty_like(expected);
                             for (bool aligned : {false, true}) {
                                 if (aligned && batch * tokens != 1)
                                     continue;
                                 const auto quantize = aligned ? tyloi::cuda::gguf::quantize_gated_input_m1_aligned
                                                               : tyloi::cuda::gguf::quantize_gated_input;
-                                quantize(input.data_ptr(), flat.data_ptr(), dtype == ::tyloi::kFloat16, batch * tokens,
+                                quantize(input.data_ptr(), flat.data_ptr(), dtype == tensor::kFloat16, batch * tokens,
                                          heads * width, silu, expected.data_ptr(), mfq_current_cuda_stream());
                                 tyloi::cuda::gguf::quantize_gated_head_input(
-                                    input.data_ptr(), gate.data_ptr(), dtype == ::tyloi::kFloat16, batch, tokens, heads,
+                                    input.data_ptr(), gate.data_ptr(), dtype == tensor::kFloat16, batch, tokens, heads,
                                     width, gate.stride(0), gate.stride(1), gate.stride(2), silu, aligned,
                                     actual.data_ptr(), mfq_current_cuda_stream());
                                 equal(actual, expected, "Head-gated preparation changed Q8 codes/scales");

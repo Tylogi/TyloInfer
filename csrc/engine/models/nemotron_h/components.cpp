@@ -1,15 +1,23 @@
-#include "engine/models/nemotron_h/components.h"
-
+#include "engine/models/common/mtp.h"
+#include "engine/models/nemotron_h/vision.h"
 #include "engine/models/source/model_config.h"
 #include "engine/models/nemotron_h/forward.h"
 #include "engine/models/nemotron_h/mtp.h"
 #include "engine/models/nemotron_h/state.h"
 #include "engine/models/load.h"
 
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace tyloi::cuda::nemotron_h {
+
+struct Components {
+    std::optional<Vision> vision;
+    std::unique_ptr<tyloi::models::Mtp> mtp;
+};
 
 Model::Model() = default;
 Model::~Model() = default;
@@ -90,7 +98,7 @@ Components load_components(Model& model, const tyloi::weights::Loader& weights, 
 }
 
 void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
-          std::string_view definition, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          std::string_view definition, const tyloi::weights::Loader& weights, weights::LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options) {
     if (!options.cpu_offload_layers.empty())
         throw std::invalid_argument("Nemotron-H does not support --cpu-offload-layers");

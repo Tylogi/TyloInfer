@@ -8,7 +8,7 @@
 #include "capture_fixture.h"
 #include "engine/backends/cuda/kernels/recurrent/gdn/raw.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
-#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "tests/packed_tq_fixture.h"
 
 #include <cmath>
@@ -25,18 +25,20 @@ static void test_tq_gdn(const models::qwen4::Layer& layer) {
     require(function != nullptr, "TQ GDN numeric callback missing");
     const auto stream = mfq_current_cuda_stream();
     const auto address = reinterpret_cast<std::uintptr_t>(stream);
-    auto input = random_values({1, 1, 8192}, kFloat32, 11).dense(),
-         gate = random_values({1, 1, 4096}, kFloat32, 12).dense();
-    auto alpha = random_values({1, 1, 32}, kFloat32, 13).dense(),
-         beta = random_values({1, 1, 32}, kFloat32, 14).dense();
-    auto convolution = random_values({1, 3, 8192}, kFloat32, 15).dense(),
-         state = random_values({1, 32, 128, 128}, kFloat32, 16).dense();
-    auto weight = random_values({8192, 4}, kFloat32, 17).dense(), bias = random_values({32}, kFloat32, 18).dense();
-    auto alog = random_values({32}, kFloat32, 19).dense(), norm = random_values({128}, kFloat32, 20).dense();
+    auto input = random_values({1, 1, 8192}, tyloi::tensor::kFloat32, 11).dense(),
+         gate = random_values({1, 1, 4096}, tyloi::tensor::kFloat32, 12).dense();
+    auto alpha = random_values({1, 1, 32}, tyloi::tensor::kFloat32, 13).dense(),
+         beta = random_values({1, 1, 32}, tyloi::tensor::kFloat32, 14).dense();
+    auto convolution = random_values({1, 3, 8192}, tyloi::tensor::kFloat32, 15).dense(),
+         state = random_values({1, 32, 128, 128}, tyloi::tensor::kFloat32, 16).dense();
+    auto weight = random_values({8192, 4}, tyloi::tensor::kFloat32, 17).dense(),
+         bias = random_values({32}, tyloi::tensor::kFloat32, 18).dense();
+    auto alog = random_values({32}, tyloi::tensor::kFloat32, 19).dense(),
+         norm = random_values({128}, tyloi::tensor::kFloat32, 20).dense();
     for (bool tiled : {false, true})
         for (bool prepared : {false, true}) {
             auto ca = convolution.clone(), cb = convolution.clone(), sa = state.clone(), sb = state.clone();
-            auto oa = prepared ? cuda::empty({4608}, input.options().dtype(kUInt8))
+            auto oa = prepared ? cuda::empty({4608}, input.options().dtype(tyloi::tensor::kUInt8))
                                : cuda::empty({1, 1, 4096}, input.options());
             auto ob = cuda::empty_like(oa);
             auto wa = cuda::empty({1, 32, 129}, input.options()), wb = cuda::empty_like(wa);
@@ -103,7 +105,7 @@ static void test_tq_gdn(const models::qwen4::Layer& layer) {
                 else if (replay == 6)
                     input.fill_(NAN);
                 else
-                    input.copy_(random_values({1, 1, 8192}, kFloat32, 71 + replay).dense());
+                    input.copy_(random_values({1, 1, 8192}, tyloi::tensor::kFloat32, 71 + replay).dense());
                 cuda::gdn_raw::decode(a, stream);
                 graph.run();
                 same(oa, ob);
@@ -137,15 +139,15 @@ static void test_tq_gdn(const models::qwen4::Layer& layer) {
 static void test_tq_indexed_stage(const ops::ExpertSpec& spec) {
     if (!spec.stage_indexed_jobs)
         return;
-    ::tyloi::test::packed_tq::Fixture fg(512, 2048, true, 6, 191), fu(512, 2048, true, 6, 193),
+    ::tyloi::test::PackedTqFixture fg(512, 2048, true, 6, 191), fu(512, 2048, true, 6, 193),
         fd(2048, 512, true, 6, 197);
     auto gate = to_device_tq(fg.wire(), 2048, 0), up = to_device_tq(fu.wire(), 2048, 0),
          down = to_device_tq(fd.wire(), 512, 0);
     std::vector<encoding::TqTensor> gates(8, gate), ups(8, up), downs(8, down);
     TqGemmResources resources(0);
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat16);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat16);
     for (int round = 0; round < 2; ++round) {
-        std::vector<DenseTensor> inputs, hidden, actual, expected;
+        std::vector<tyloi::tensor::DenseTensor> inputs, hidden, actual, expected;
         std::vector<std::vector<std::vector<int64_t>>> routes;
         for (int batch = 0; batch < 6; ++batch) {
             const int step = round * 6 + batch;
@@ -155,7 +157,7 @@ static void test_tq_indexed_stage(const ops::ExpertSpec& spec) {
                 for (int t = 0; t < (e + step) % 13; ++t)
                     slots[e].push_back((cursor++ * 17 + step * 19) % 1024);
             routes.push_back(std::move(slots));
-            inputs.push_back(random_values({128, 2048}, kFloat16, 211 + step).dense());
+            inputs.push_back(random_values({128, 2048}, tyloi::tensor::kFloat16, 211 + step).dense());
             hidden.push_back(cuda::empty({128, 8, 512}, options));
             actual.push_back(cuda::full({128, 8, 2048}, .25, options));
             expected.push_back(cuda::full({128, 8, 2048}, .25, options));
@@ -177,7 +179,7 @@ static void test_tq_indexed_stage(const ops::ExpertSpec& spec) {
 static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
     require(function, "TQ indexed short callback missing");
     if (!optimizations::qwen4::tq_indexed_short_available()) {
-        DenseTensor input, output;
+        tyloi::tensor::DenseTensor input, output;
         require(!function(nullptr, nullptr, 0, input, output, 0, 0, 0, false, 0, 0),
                 "missing short ABI changed fallback");
         return;
@@ -189,10 +191,10 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
         for (bool with_bias : {false, true})
             for (int tile : {1, 2, 3, 4}) {
                 const int rows = pair ? 512 : 2048, width = pair ? 2048 : 512;
-                ::tyloi::test::packed_tq::Fixture fixture(rows, width, true, 6, 179), second(rows, width, true, 6, 181);
+                ::tyloi::test::PackedTqFixture fixture(rows, width, true, 6, 179), second(rows, width, true, 6, 181);
                 auto weight = to_device_tq(fixture.wire(), width, 0), up = to_device_tq(second.wire(), width, 0);
                 auto view = cuda::tq::view(weight), view2 = cuda::tq::view(up);
-                auto bias = random_values({rows}, kFloat32, 173).dense();
+                auto bias = random_values({rows}, tyloi::tensor::kFloat32, 173).dense();
                 if (with_bias)
                     view.bias = bias.data_ptr<float>();
                 std::vector<TrellisIndexedProjectionJob> jobs(16);
@@ -209,10 +211,10 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
                 };
                 populate(0);
                 auto metadata = cuda::from_blob(jobs.data(), {int64_t(jobs.size() * sizeof(jobs[0]))},
-                                                TensorOptions{}.dtype(kUInt8))
+                                                tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kUInt8))
                                     .clone()
-                                    .to(kCUDA);
-                auto input = random_values({64, width}, kFloat16, 51).dense();
+                                    .to(tyloi::tensor::kCUDA);
+                auto input = random_values({64, width}, tyloi::tensor::kFloat16, 51).dense();
                 auto actual = cuda::empty({16, 4, rows}, input.options()), expected = cuda::empty_like(actual);
                 const float limit = with_bias ? .05f : 0.f;
                 if (!available) {
@@ -233,7 +235,7 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
                 for (int replay = 0; replay < 7; ++replay) {
                     populate(replay);
                     metadata.copy_(cuda::from_blob(jobs.data(), {int64_t(jobs.size() * sizeof(jobs[0]))},
-                                                   TensorOptions{}.dtype(kUInt8)));
+                                                   tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kUInt8)));
                     if (replay == 4)
                         input.fill_(0);
                     else if (replay == 5)
@@ -241,7 +243,7 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
                     else if (replay == 6)
                         input.fill_(NAN);
                     else
-                        input.copy_(random_values({64, width}, kFloat16, 52 + replay).dense());
+                        input.copy_(random_values({64, width}, tyloi::tensor::kFloat16, 52 + replay).dense());
                     actual.fill_(.25);
                     expected.fill_(.25);
                     const int status =
@@ -287,7 +289,7 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
                 require(!function(jobs.data(), metadata.data_ptr(), sizeof(jobs[0]), odd, actual, jobs.size(), rows,
                                   tile, pair, limit, address),
                         "unaligned short input admitted");
-                auto bf16 = input.to(kBFloat16);
+                auto bf16 = input.to(tyloi::tensor::kBFloat16);
                 require(!function(jobs.data(), metadata.data_ptr(), sizeof(jobs[0]), bf16, actual, jobs.size(), rows,
                                   tile, pair, limit, address),
                         "BF16 short input admitted");
@@ -309,7 +311,7 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
 static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
     require(function, "TQ indexed Down callback missing");
     if (!optimizations::qwen4::tq_indexed_down_available()) {
-        DenseTensor input, output;
+        tyloi::tensor::DenseTensor input, output;
         require(!function(nullptr, nullptr, 0, input, output, 0, 0, 0), "missing indexed ABI changed fallback");
         return;
     }
@@ -319,10 +321,10 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
     const auto stream = mfq_current_cuda_stream();
     const auto address = reinterpret_cast<std::uintptr_t>(stream);
     for (bool with_bias : {false, true}) {
-        ::tyloi::test::packed_tq::Fixture fixture(2048, 512, true, 6, 173);
+        ::tyloi::test::PackedTqFixture fixture(2048, 512, true, 6, 173);
         auto weight = to_device_tq(fixture.wire(), 512, 0);
         auto view = cuda::tq::view(weight);
-        auto bias = random_values({2048}, kFloat32, 173).dense();
+        auto bias = random_values({2048}, tyloi::tensor::kFloat32, 173).dense();
         if (with_bias)
             view.bias = bias.data_ptr<float>();
         std::vector<TrellisIndexedWideProjectionJob> jobs(16);
@@ -337,11 +339,11 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
             }
         };
         populate(0);
-        auto metadata =
-            cuda::from_blob(jobs.data(), {int64_t(jobs.size() * sizeof(jobs[0]))}, TensorOptions{}.dtype(kUInt8))
-                .clone()
-                .to(kCUDA);
-        auto input = random_values({128, 512}, kFloat16, 51).dense();
+        auto metadata = cuda::from_blob(jobs.data(), {int64_t(jobs.size() * sizeof(jobs[0]))},
+                                        tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kUInt8))
+                            .clone()
+                            .to(tyloi::tensor::kCUDA);
+        auto input = random_values({128, 512}, tyloi::tensor::kFloat16, 51).dense();
         auto actual = cuda::empty({16, 8, 2048}, input.options()), expected = cuda::empty_like(actual);
         if (!available) {
             require(
@@ -361,8 +363,8 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
         require(graph.valid(), "indexed Down graph did not capture");
         for (int replay = 0; replay < 7; ++replay) {
             populate(replay);
-            metadata.copy_(
-                cuda::from_blob(jobs.data(), {int64_t(jobs.size() * sizeof(jobs[0]))}, TensorOptions{}.dtype(kUInt8)));
+            metadata.copy_(cuda::from_blob(jobs.data(), {int64_t(jobs.size() * sizeof(jobs[0]))},
+                                           tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kUInt8)));
             if (replay == 4)
                 input.fill_(0);
             else if (replay == 5)
@@ -370,7 +372,7 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
             else if (replay == 6)
                 input.fill_(NAN);
             else
-                input.copy_(random_values({128, 512}, kFloat16, 52 + replay).dense());
+                input.copy_(random_values({128, 512}, tyloi::tensor::kFloat16, 52 + replay).dense());
             actual.fill_(.25);
             expected.fill_(.25);
             require(mfq_tq_indexed_wide(metadata.data_ptr<TrellisIndexedWideProjectionJob>(), input.data_ptr(),
@@ -420,7 +422,7 @@ void test_tq_residual(models::qwen4::Model& model) {
     source->records.push_back({"projection.weight", "TQ", "TQ"});
     model.source = source;
     auto layer = model.layer_factory()();
-    layer->device = Device(kCUDA, 0);
+    layer->device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
     ops::ExpertSpec experts;
     layer->configure_experts(experts);
     require(!experts.gate_up && !experts.down, "GGUF expert callbacks leaked into TQ");
@@ -432,10 +434,11 @@ void test_tq_residual(models::qwen4::Model& model) {
     test_tq_gdn(*layer);
     for (int hidden : {512, 2048}) {
         const int width = 4 * hidden;
-        ops::ResidualWeights weights{random_values({width}, kFloat32, 8), random_values({256, width}, kBFloat16, 11),
-                                     random_values({width, 256}, kBFloat16, 19),
-                                     random_values({4, width}, kBFloat16, 23)};
-        ops::ResidualConfig config{hidden, 4, 1e-6, false, Device(kCUDA, 0)};
+        ops::ResidualWeights weights{random_values({width}, tyloi::tensor::kFloat32, 8),
+                                     random_values({256, width}, tyloi::tensor::kBFloat16, 11),
+                                     random_values({width, 256}, tyloi::tensor::kBFloat16, 19),
+                                     random_values({4, width}, tyloi::tensor::kBFloat16, 23)};
+        ops::ResidualConfig config{hidden, 4, 1e-6, false, tyloi::tensor::Device(tyloi::tensor::kCUDA, 0)};
         ops::Residual baseline(weights, config);
         layer->configure_residual(config);
         require(config.prepare != nullptr, "TQ GR callback missing");
@@ -447,17 +450,17 @@ void test_tq_residual(models::qwen4::Model& model) {
             same(a.gate, b.gate);
         };
         for (int tokens : {1, 2, 7})
-            for (auto dtype : {kFloat16, kFloat32}) {
+            for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
                 auto input = random_values({1, tokens, width}, dtype, 67);
                 compare(optimized.pre(input), baseline.pre(input));
-                if (hidden != 2048 || tokens != 1 || dtype != kFloat32)
+                if (hidden != 2048 || tokens != 1 || dtype != tyloi::tensor::kFloat32)
                     require(!config.prepare(weights, 4, 1e-6, input, {}, {}).mixed,
                             "TQ GR unsupported shape/dtype did not decline");
-                for (auto branch_type : {kFloat16, kFloat32}) {
+                for (auto branch_type : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
                     auto branch = random_values({1, tokens, hidden}, branch_type, 31);
-                    auto prior = random_values({1, tokens, 4}, kFloat32, 53);
+                    auto prior = random_values({1, tokens, 4}, tyloi::tensor::kFloat32, 53);
                     compare(optimized.pre_after(branch, input, prior), baseline.pre_after(branch, input, prior));
-                    if (tokens == 1 && hidden == 2048 && dtype == kFloat32) {
+                    if (tokens == 1 && hidden == 2048 && dtype == tyloi::tensor::kFloat32) {
                         cuda::DecodeWindow graph(mfq_current_cuda_stream());
                         ops::ResidualResult actual;
                         cuda::test::capture_test_window(

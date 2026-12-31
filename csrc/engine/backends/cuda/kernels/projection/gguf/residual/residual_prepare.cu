@@ -1,4 +1,4 @@
-#include "residual_prepare.h"
+#include "residual.h"
 #include "residual_prepare.cuh"
 
 namespace tyloi::cuda::gguf {

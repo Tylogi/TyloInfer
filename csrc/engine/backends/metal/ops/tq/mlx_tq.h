@@ -4,15 +4,16 @@
 #include <vector>
 
 namespace tyloi {
+namespace tensor {
 struct TensorStorage;
 }
+} // namespace tyloi
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
-#include <vector>
 #include <mlx/mlx.h>
 #include "engine/tensor/tensor.h"
 
@@ -33,7 +34,7 @@ std::optional<mlx::core::array> make_tq_reuse_plan(const mlx::core::array& ids, 
 
 class MlxTqWeight {
   public:
-    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const;
     static MlxTqWeight from_blob(std::span<const std::uint8_t> blob, int input_columns = 0, int experts = 1);
     static MlxTqWeight from_pool(std::span<const std::uint8_t> blob, const mlx::core::array& words,
                                  std::span<const std::uint64_t> expert_offsets, int input_columns = 0);
@@ -97,7 +98,7 @@ class MlxTqWeight {
     mlx::core::array project(const mlx::core::array& input, const mlx::core::array& ids, const MlxTqWeight* up,
                              float limit, bool gelu, int split = 0, const mlx::core::array* reuse = nullptr) const;
     static MlxTqWeight concatenate(const std::vector<MlxTqWeight>& weights, bool projections);
-    tyloi::Tensor words_, descriptors_, scales_;
+    tensor::Tensor words_, descriptors_, scales_;
     int rows_, width_, input_columns_, experts_, group_size_, columns_;
     bool pooled_;
     std::size_t nbytes_;

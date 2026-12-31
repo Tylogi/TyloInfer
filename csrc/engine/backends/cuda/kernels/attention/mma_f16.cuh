@@ -1,3 +1,5 @@
+#pragma once
+
 #include <math_constants.h>
 #include "common.cuh"
 #include "cp-async.cuh"

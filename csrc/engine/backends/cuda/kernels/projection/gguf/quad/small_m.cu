@@ -1,4 +1,4 @@
-#include "small_m.h"
+#include "matvec.h"
 #include "storage.h"
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "../decode.cuh"

@@ -20,10 +20,7 @@
 #include "engine/models/common/load.h"
 #include "engine/tensor/encoding/dense/blob.h"
 
-#include <algorithm>
 #include <cstdint>
-#include <stdexcept>
-#include <utility>
 
 namespace tyloi::cuda::test {
 
@@ -39,7 +36,7 @@ void verify_target_mlp_loan() {
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device.index));
     constexpr std::int64_t width = 1024;
     RoutedLoaderSource source;
-    const auto header = dense::prefix({width, width});
+    const auto header = encoding::dense::prefix({width, width});
     for (const auto* name : {"mlp.gate.weight", "mlp.up.weight", "mlp.down.weight"}) {
         RoutedLoaderSource::Bytes bytes;
         for (auto byte : header)
@@ -54,7 +51,7 @@ void verify_target_mlp_loan() {
     const auto loader = tyloi::weights::Loader(source, cache, {}, {.target = device});
     models::ModelConfig config;
     config.hidden_size = config.intermediate_size = width;
-    const auto load = [&](DenseFfnRole role, Device placement) {
+    const auto load = [&](DenseFfnRole role, tensor::Device placement) {
         const auto placed = loader.for_layer(placement);
         TransformerWeightLoader projections{placed};
         return models::load_dense_ffn(projections, config, "mlp.", role);
@@ -62,12 +59,12 @@ void verify_target_mlp_loan() {
     const auto shared = load(DenseFfnRole::shared_expert, device);
     const auto predictor = load(DenseFfnRole::predictor, device);
     const auto auxiliary = load(DenseFfnRole::auxiliary, device);
-    const auto cpu_target = load(DenseFfnRole::target_layer, Device(kCPU));
+    const auto cpu_target = load(DenseFfnRole::target_layer, tensor::Device(tensor::kCPU));
     require(shared.down().is_cuda() && predictor.down().is_cuda() && auxiliary.down().is_cuda() &&
                 cpu_target.down().is_cpu() && !cache.has_dense_projections(),
             "target MLP registration consumed a draft, shared, auxiliary, or CPU projection");
 
-    const auto gpu = TensorOptions{}.device(device).dtype(kFloat16);
+    const auto gpu = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     auto target = load(DenseFfnRole::target_layer, device);
     require(cache.has_dense_projections(), "CUDA target MLP was not registered by the common loader");
     if (!can_map)
@@ -77,11 +74,11 @@ void verify_target_mlp_loan() {
     retained.push_back(target.down());
     auto wider = cuda::full({width + 1, width}, .0625f, gpu);
     models::Mlp sliced;
-    sliced.down() = Tensor(wider.narrow(0, 1, width));
+    sliced.down() = tensor::Tensor(wider.narrow(0, 1, width));
     sliced = models::assemble_mlp(loader, std::move(sliced), DenseFfnRole::target_layer);
     wider = {};
     const auto input = cuda::full({1, width}, .25f, gpu);
-    const auto output = [&] { return models::mlp(target, input).dense().to(kCPU, kFloat32); };
+    const auto output = [&] { return models::mlp(target, input).dense().to(tensor::kCPU, tensor::kFloat32); };
     const auto reference = output();
     const auto assert_output = [&] {
         const auto result = output();
