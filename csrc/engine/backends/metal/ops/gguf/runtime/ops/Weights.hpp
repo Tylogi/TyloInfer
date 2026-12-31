@@ -58,14 +58,14 @@ enum class FloatOutput : uint8_t { BFloat16, Float32 };
 // is not part of it.
 struct QuantizedSegment final {
     // The formatIds of a float segment of F32 and of BF16 values.
-    static constexpr uint32_t kFloat32 = 0xffffffff, kBFloat16 = 0xfffffffe;
+    static constexpr uint32_t tyloi::tensor::kFloat32 = 0xffffffff, tyloi::tensor::kBFloat16 = 0xfffffffe;
 
     [[nodiscard]] static QuantizedSegment planes(uint32_t formatId, uint32_t outputSize, uint32_t inputSize,
                                                  metal::MetalBuffer plane0, metal::MetalBuffer plane1,
                                                  metal::MetalBuffer meta);
     // `type` kFloat32 or kBFloat16.
     [[nodiscard]] static QuantizedSegment floats(uint32_t outputSize, uint32_t inputSize, metal::MetalBuffer values,
-                                                 uint32_t type = kFloat32) {
+                                                 uint32_t type = tyloi::tensor::kFloat32) {
         return {std::move(values), {}, {}, outputSize, inputSize, 0, type};
     }
 
@@ -75,11 +75,13 @@ struct QuantizedSegment final {
     uint32_t outputSize = 0;
     uint32_t inputSize = 0;
     uint32_t columnOffset = 0;
-    uint32_t formatId = kFloat32;
+    uint32_t formatId = tyloi::tensor::kFloat32;
 
-    [[nodiscard]] bool isFloat() const noexcept { return formatId == kFloat32 || formatId == kBFloat16; }
+    [[nodiscard]] bool isFloat() const noexcept {
+        return formatId == tyloi::tensor::kFloat32 || formatId == tyloi::tensor::kBFloat16;
+    }
     // The bytes of a float segment's value.
-    [[nodiscard]] uint32_t floatBytes() const noexcept { return formatId == kBFloat16 ? 2 : 4; }
+    [[nodiscard]] uint32_t floatBytes() const noexcept { return formatId == tyloi::tensor::kBFloat16 ? 2 : 4; }
     // The plane geometry of a quantized segment.
     [[nodiscard]] const QuantFormat& format() const noexcept;
     // The kernel name suffix of its format ("f32" or "bf16" for a float

@@ -16,7 +16,7 @@ namespace dflash2_test {
 void check_greedy_selector_walk() {
     const auto* api = tyloi::optimizations::dflash2::resolve();
     namespace df = tyloi::cuda::dflash2;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
     constexpr int vocabulary = 1024;
     int cases = 0;
     for (int rank : {1, 33, 256})
@@ -25,13 +25,14 @@ void check_greedy_selector_walk() {
                 auto table = ::tyloi::cuda::empty({2, vocabulary, rank}, options);
                 for (int64_t i = 0; i < table.numel(); ++i)
                     table.data_ptr<float>()[i] = .05f * std::sin(float(i) * .17f);
-                const auto books = table.to(::tyloi::kBFloat16).to(::tyloi::kCUDA);
+                const auto books = table.to(tyloi::tensor::kBFloat16).to(tyloi::tensor::kCUDA);
                 const auto pred = books.select(0, 0), succ = books.select(0, 1);
-                auto compact_host = ::tyloi::cuda::empty({rows, count}, options.dtype(::tyloi::kInt64));
-                auto compact = compact_host.to(::tyloi::kCUDA);
-                auto hidden_host = ::tyloi::cuda::empty({rows, rank}, options), hidden = hidden_host.to(::tyloi::kCUDA);
-                auto anchor_host = ::tyloi::cuda::empty({1}, options.dtype(::tyloi::kInt64)),
-                     anchor = anchor_host.to(::tyloi::kCUDA);
+                auto compact_host = ::tyloi::cuda::empty({rows, count}, options.dtype(tyloi::tensor::kInt64));
+                auto compact = compact_host.to(tyloi::tensor::kCUDA);
+                auto hidden_host = ::tyloi::cuda::empty({rows, rank}, options),
+                     hidden = hidden_host.to(tyloi::tensor::kCUDA);
+                auto anchor_host = ::tyloi::cuda::empty({1}, options.dtype(tyloi::tensor::kInt64)),
+                     anchor = anchor_host.to(tyloi::tensor::kCUDA);
                 auto staged = ::tyloi::cuda::empty({rows, count, rank}, books.options()),
                      selected = ::tyloi::cuda::empty({rows}, anchor.options());
                 auto edges = ::tyloi::cuda::empty({1 + (rows - 1) * count, count}, anchor.options());
@@ -100,8 +101,8 @@ void check_greedy_selector_walk() {
                             anchor.copy_(anchor_host);
                             if (packed)
                                 staged.copy_(succ.index_select(0, ::tyloi::cuda::tensor(
-                                                                      ids, anchor.options().device(::tyloi::kCPU))
-                                                                      .to(::tyloi::kCUDA))
+                                                                      ids, anchor.options().device(tyloi::tensor::kCPU))
+                                                                      .to(tyloi::tensor::kCUDA))
                                                  .reshape({rows, count, rank}));
                             TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable, stream));
                             const auto actual = selected.cpu();
@@ -118,7 +119,7 @@ void check_greedy_selector_walk() {
                                             "DFlash2 plugin changed greedy confidence");
                                 }
                             }
-                            const auto ids_with_anchor = api ? window.cpu() : ::tyloi::DenseTensor{};
+                            const auto ids_with_anchor = api ? window.cpu() : tyloi::tensor::DenseTensor{};
                             if (api)
                                 require(ids_with_anchor.data_ptr<int64_t>()[0] == anchor_host.data_ptr<int64_t>()[0],
                                         "DFlash2 fused window lost its anchor");
@@ -190,8 +191,9 @@ void check_greedy_selector_walk() {
     std::cout << "DFlash2 GPU greedy walk exact sequential reference/ties/invalid IDs/changing graphs cases=" << cases
               << " PASS\n";
 }
-::tyloi::DenseTensor pattern(std::vector<int64_t> shape, float phase) {
-    auto x = ::tyloi::cuda::empty(shape, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+tyloi::tensor::DenseTensor pattern(std::vector<int64_t> shape, float phase) {
+    auto x = ::tyloi::cuda::empty(
+        shape, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (int64_t i = 0; i < x.numel(); ++i)
         x.data_ptr<float>()[i] = std::sin(float(i) * .13f + phase) * .35f;
     return x;
@@ -213,8 +215,8 @@ void check_mapped_selector(bool staged) {
     for (int rank : {1, 33, 256})
         for (int count : {1, 16, 64}) {
             constexpr int vocab = 1024;
-            auto source = pattern({2, vocab, rank}).to(::tyloi::kBFloat16);
-            tyloi::DenseTensor pinned;
+            auto source = pattern({2, vocab, rank}).to(tyloi::tensor::kBFloat16);
+            tyloi::tensor::DenseTensor pinned;
             void* alias = nullptr;
             if (!staged) {
                 pinned = ::tyloi::cuda::empty(source.sizes(), source.options().pinned_memory(true));
@@ -222,20 +224,21 @@ void check_mapped_selector(bool staged) {
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&alias, pinned.data_ptr(), 0));
             }
             const auto* mapped = static_cast<const std::uint16_t*>(alias);
-            auto resident = source.to(::tyloi::kCUDA), hidden = pattern({rank}, .7f).to(::tyloi::kCUDA);
+            auto resident = source.to(tyloi::tensor::kCUDA), hidden = pattern({rank}, .7f).to(tyloi::tensor::kCUDA);
             auto staged_host = ::tyloi::cuda::empty({count, rank}, source.options()),
-                 staged_device = staged_host.to(::tyloi::kCUDA);
-            auto compact_host = ::tyloi::cuda::empty({count}, source.options().dtype(::tyloi::kInt64));
+                 staged_device = staged_host.to(tyloi::tensor::kCUDA);
+            auto compact_host = ::tyloi::cuda::empty({count}, source.options().dtype(tyloi::tensor::kInt64));
             for (int i = 0; i < count; ++i) {
                 const auto score = std::bit_cast<std::uint32_t>(float(i) * .01f);
                 compact_host.data_ptr<std::int64_t>()[i] =
                     std::int64_t((std::uint64_t(score) << 32) | std::uint32_t((i * 13 + 7) % vocab));
             }
-            auto compact = compact_host.to(::tyloi::kCUDA), previous = ::tyloi::cuda::zeros({1}, compact.options());
+            auto compact = compact_host.to(tyloi::tensor::kCUDA),
+                 previous = ::tyloi::cuda::zeros({1}, compact.options());
             auto actual = ::tyloi::cuda::full({vocab}, -INFINITY, hidden.options()),
                  expected = ::tyloi::cuda::empty_like(actual);
-            const auto launch = [&](const std::uint16_t* pre, const std::uint16_t* post, tyloi::DenseTensor& out,
-                                    bool compact_successor = false) {
+            const auto launch = [&](const std::uint16_t* pre, const std::uint16_t* post,
+                                    tyloi::tensor::DenseTensor& out, bool compact_successor = false) {
                 selector_logits(compact.data_ptr<std::int64_t>(), count, previous.data_ptr<std::int64_t>(), pre, post,
                                 hidden.data_ptr<float>(), out.data_ptr<float>(), rank, vocab, stream,
                                 compact_successor);

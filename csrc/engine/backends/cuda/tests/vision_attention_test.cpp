@@ -9,9 +9,9 @@
 #include <iostream>
 #include <limits>
 
-using test_check::require;
+using tyloi::test::require;
 
-static void check_pre_norm_block(tyloi::Device device) {
+static void check_pre_norm_block(tyloi::tensor::Device device) {
     using namespace tyloi;
     const auto tensor = [&](std::vector<float> data) { return ops::tensor(data, device); };
     const auto identity = ops::reshape(tensor({1, 0, 0, 1}), {2, 2});
@@ -35,7 +35,7 @@ static void check_pre_norm_block(tyloi::Device device) {
     require(std::abs(siglip[0] - (-2.f - .15880801f)) < 3e-5f);
 }
 
-static void check_attention_widths(tyloi::Device device) {
+static void check_attention_widths(tyloi::tensor::Device device) {
     using namespace tyloi;
     const std::vector<std::int32_t> lengths{1, 17, 65, 129};
     constexpr int tokens = 212, heads = 2;
@@ -44,7 +44,7 @@ static void check_attention_widths(tyloi::Device device) {
             std::vector<float> data(tokens * heads * width);
             for (std::size_t i = 0; i < data.size(); ++i)
                 data[i] = .5f * std::sin(.017f * i + phase);
-            return ops::reshape(ops::cast(ops::tensor(data, device), kFloat16), {tokens, heads, width});
+            return ops::reshape(ops::cast(ops::tensor(data, device), tyloi::tensor::kFloat16), {tokens, heads, width});
         };
         const auto q = input(.1f), k = input(.8f), v = input(1.7f);
         const auto reference =
@@ -70,15 +70,16 @@ int main() try {
         std::vector<float> data(tokens * heads * width);
         for (std::size_t i = 0; i < data.size(); ++i)
             data[i] = std::sin(.017f * i + phase);
-        return ops::reshape(ops::cast(ops::tensor(data, execution.device), kFloat16), {tokens, heads, width});
+        return ops::reshape(ops::cast(ops::tensor(data, execution.device), tyloi::tensor::kFloat16),
+                            {tokens, heads, width});
     };
     const auto q = input(.1f), k = input(.7f), v = input(1.f);
     const auto run = [&](const std::vector<std::int32_t>& lengths) {
         return ops::read_floats(ops::segmented_attention(q, k, v, lengths));
     };
     const auto whole = run({tokens});
-    const auto reference_input = [](const Tensor& tensor) {
-        return ops::unsqueeze(ops::contiguous(ops::transpose(ops::cast(tensor, kFloat32), 0, 1)), 0);
+    const auto reference_input = [](const tyloi::tensor::Tensor& tensor) {
+        return ops::unsqueeze(ops::contiguous(ops::transpose(ops::cast(tensor, tyloi::tensor::kFloat32), 0, 1)), 0);
     };
     const auto reference =
         ops::attention(reference_input(q), reference_input(k), reference_input(v), {}, 1.0 / std::sqrt(double(width)));
@@ -87,7 +88,7 @@ int main() try {
     for (std::size_t i = 0; i < whole.size(); ++i)
         require(std::abs(whole[i] - expected_whole[i]) < .001f);
     const auto split = run({17, tokens - 17});
-    const auto prefix = [](const Tensor& t) { return ops::slice(t, 0, 0, 17); };
+    const auto prefix = [](const tyloi::tensor::Tensor& t) { return ops::slice(t, 0, 0, 17); };
     const auto first = ops::read_floats(ops::segmented_attention(prefix(q), prefix(k), prefix(v), {17}));
     require(std::equal(first.begin(), first.end(), split.begin()));
     require(split != whole);

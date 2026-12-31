@@ -15,7 +15,7 @@ using namespace ::tyloi::cuda;
 
 void check() {
 
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     int cases = 0;
     for (int pools : {1, 3, 64})
         for (int pool : {4, 8})
@@ -34,7 +34,7 @@ void check() {
                             coefficients[i] = .13f * std::sin(float(i) * .119f);
                         auto raw = ::tyloi::cuda::tensor(input, options)
                                        .reshape({1, pool * pools, width + 8})
-                                       .to(half ? ::tyloi::kFloat16 : ::tyloi::kFloat32)
+                                       .to(half ? tyloi::tensor::kFloat16 : tyloi::tensor::kFloat32)
                                        .narrow(-1, 0, width);
                         auto weight = ::tyloi::cuda::tensor(coefficients, options);
                         std::vector<int64_t> positions(axes * pools);
@@ -47,12 +47,12 @@ void check() {
                             for (auto& position : positions)
                                 if (position > INT32_MAX)
                                     position = INT32_MAX;
-                        auto starts = ::tyloi::cuda::tensor(positions, options.dtype(::tyloi::kInt64))
+                        auto starts = ::tyloi::cuda::tensor(positions, options.dtype(tyloi::tensor::kInt64))
                                           .reshape({axes, 1, pools})
-                                          .to(axes == 3 ? ::tyloi::kInt32 : ::tyloi::kInt64);
+                                          .to(axes == 3 ? tyloi::tensor::kInt32 : tyloi::tensor::kInt64);
                         const auto reference = [&] {
                             auto mean = raw.reshape({1, pools, pool, width})
-                                            .to(::tyloi::kFloat32)
+                                            .to(tyloi::tensor::kFloat32)
                                             .mean(2)
                                             .to(raw.scalar_type());
                             mean = tyloi::cuda::attention_ops::rms_norm(mean, weight + 1, 1e-6);
@@ -61,12 +61,12 @@ void check() {
                         for (bool zero : {false, true}) {
                             if (zero)
                                 raw.zero_();
-                            auto expected = reference().to(::tyloi::kFloat32).contiguous().cpu();
+                            auto expected = reference().to(tyloi::tensor::kFloat32).contiguous().cpu();
                             auto result = rotary.pool_normalized(raw, weight, starts, pool, 1e-6);
                             if (!result.defined() || result.sizes() != expected.sizes() ||
                                 result.scalar_type() != raw.scalar_type())
                                 throw std::runtime_error("compact QSA pooling did not dispatch");
-                            auto actual = result.to(::tyloi::kFloat32).contiguous().cpu();
+                            auto actual = result.to(tyloi::tensor::kFloat32).contiguous().cpu();
                             for (int64_t i = 0; i < actual.numel(); ++i) {
                                 const float r = expected.data_ptr<float>()[i], a = actual.data_ptr<float>()[i];
                                 if (!std::isfinite(a) || std::abs(a - r) > (half ? 2e-3f : 2e-6f) + 2e-6f * std::abs(r))

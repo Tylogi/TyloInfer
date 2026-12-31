@@ -19,13 +19,14 @@
 namespace tyloi::weights {
 namespace {
 
-DenseTensor alias(const DenseTensor& bytes, std::size_t offset, std::span<const std::int64_t> shape,
-                  ScalarType type = kUInt8) {
-    return bytes.alias(make_contiguous_view(nullptr, shape, type, bytes.device()), bytes.byte_offset() + offset);
+tensor::DenseTensor alias(const tensor::DenseTensor& bytes, std::size_t offset, std::span<const std::int64_t> shape,
+                          tensor::ScalarType type = tensor::kUInt8) {
+    return bytes.alias(tensor::make_contiguous_view(nullptr, shape, type, bytes.device()),
+                       bytes.byte_offset() + offset);
 }
 
-MatrixExpertBank::Image matrix_image(const mfe::Entry& entry, std::int64_t out, std::int64_t input,
-                                     const source::Source::TensorReader& read, Device target) {
+MatrixExpertBank::Image matrix_image(const encoding::mfe::Entry& entry, std::int64_t out, std::int64_t input,
+                                     const weights::Source::TensorReader& read, tensor::Device target) {
     const auto header = [&](std::size_t size) {
         if (size > entry.payload.bytes)
             throw std::invalid_argument("truncated routed matrix descriptor");
@@ -42,47 +43,48 @@ MatrixExpertBank::Image matrix_image(const mfe::Entry& entry, std::int64_t out, 
     if (entry.dtype == "MXFP4" || entry.dtype == "MXFP8") {
         const auto prefix = header(56);
         const auto* raw = reinterpret_cast<const std::uint8_t*>(prefix.data());
-        const std::vector<std::int64_t> storage{static_cast<std::int64_t>(fp8sq::read_u64(raw, 24)),
-                                                static_cast<std::int64_t>(fp8sq::read_u64(raw, 32))};
-        const std::vector<std::int64_t> scales{static_cast<std::int64_t>(fp8sq::read_u64(raw, 40)),
-                                               static_cast<std::int64_t>(fp8sq::read_u64(raw, 48))};
-        if (prefix != mx::prefix(entry.dtype, {out, input}, storage, scales, "routed matrix"))
+        const std::vector<std::int64_t> storage{static_cast<std::int64_t>(encoding::fp8sq::read_u64(raw, 24)),
+                                                static_cast<std::int64_t>(encoding::fp8sq::read_u64(raw, 32))};
+        const std::vector<std::int64_t> scales{static_cast<std::int64_t>(encoding::fp8sq::read_u64(raw, 40)),
+                                               static_cast<std::int64_t>(encoding::fp8sq::read_u64(raw, 48))};
+        if (prefix != encoding::mx::prefix(entry.dtype, {out, input}, storage, scales, "routed matrix"))
             throw std::invalid_argument("routed MX matrix descriptor differs from its geometry");
         const auto scale_offset = prefix.size() + static_cast<std::size_t>(storage[0] * storage[1]);
         require_bytes(scale_offset + static_cast<std::size_t>(scales[0] * scales[1]));
         result.view = [mx4 = entry.dtype == "MXFP4", out, input, storage, scales, values_offset = prefix.size(),
-                       scale_offset](const DenseTensor& bytes) -> Tensor {
+                       scale_offset](const tensor::DenseTensor& bytes) -> tensor::Tensor {
             auto values = alias(bytes, values_offset, storage);
             auto scale = alias(bytes, scale_offset, scales);
             if (mx4)
-                return std::make_shared<Mxfp4Tensor>(values, scale, out, input);
-            return std::make_shared<Mxfp8Tensor>(values, scale, out, input);
+                return std::make_shared<encoding::Mxfp4Tensor>(values, scale, out, input);
+            return std::make_shared<encoding::Mxfp8Tensor>(values, scale, out, input);
         };
         return result;
     }
-    if (entry.dtype == fp8sq::kNativeBlock128Dtype) {
-        const auto prefix = header(fp8sq::kHeaderBytes);
+    if (entry.dtype == encoding::fp8sq::kNativeBlock128Dtype) {
+        const auto prefix = header(encoding::fp8sq::kHeaderBytes);
         const auto* raw = reinterpret_cast<const std::uint8_t*>(prefix.data());
-        const auto kind = static_cast<fp8sq::ScaleKind>(raw[5]);
-        const char* scale_type = kind == fp8sq::ScaleKind::Bf16  ? "BF16"
-                                 : kind == fp8sq::ScaleKind::F16 ? "F16"
-                                 : kind == fp8sq::ScaleKind::F32 ? "F32"
-                                                                 : "";
-        const std::vector<std::int64_t> scales{static_cast<std::int64_t>(fp8sq::read_u64(raw, 28)),
-                                               static_cast<std::int64_t>(fp8sq::read_u64(raw, 36))};
-        const auto expected = fp8sq::block128_prefix({out, input}, scale_type, scales, "routed matrix");
+        const auto kind = static_cast<encoding::fp8sq::ScaleKind>(raw[5]);
+        const char* scale_type = kind == encoding::fp8sq::ScaleKind::Bf16  ? "BF16"
+                                 : kind == encoding::fp8sq::ScaleKind::F16 ? "F16"
+                                 : kind == encoding::fp8sq::ScaleKind::F32 ? "F32"
+                                                                           : "";
+        const std::vector<std::int64_t> scales{static_cast<std::int64_t>(encoding::fp8sq::read_u64(raw, 28)),
+                                               static_cast<std::int64_t>(encoding::fp8sq::read_u64(raw, 36))};
+        const auto expected = encoding::fp8sq::block128_prefix({out, input}, scale_type, scales, "routed matrix");
         if (header(expected.size()) != expected)
             throw std::invalid_argument("routed block FP8 descriptor differs from its geometry");
         const auto scale_offset = expected.size() + static_cast<std::size_t>(out * input);
-        require_bytes(scale_offset + static_cast<std::size_t>(scales[0] * scales[1]) * fp8sq::scale_itemsize(kind));
-        auto selectors = cuda::empty({out}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+        require_bytes(scale_offset +
+                      static_cast<std::size_t>(scales[0] * scales[1]) * encoding::fp8sq::scale_itemsize(kind));
+        auto selectors = cuda::empty({out}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
         std::memset(selectors.data_ptr(), 8, static_cast<std::size_t>(out));
-        auto offsets = cuda::empty({out}, TensorOptions{}.device(kCPU).dtype(kInt32));
+        auto offsets = cuda::empty({out}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
         if (out * input > INT32_MAX)
             throw std::invalid_argument("routed block FP8 matrix exceeds operator offsets");
         for (std::int64_t row = 0; row < out; ++row)
             offsets.data_ptr<std::int32_t>()[row] = static_cast<std::int32_t>(row * input);
-        Fp8SqTensor prototype;
+        encoding::Fp8SqTensor prototype;
         prototype.dtype = "FP8-128SQ";
         prototype.out = out;
         prototype.neuron_len = input;
@@ -91,26 +93,28 @@ MatrixExpertBank::Image matrix_image(const mfe::Entry& entry, std::int64_t out, 
         prototype.scale_columns = scales[1];
         prototype.scale_kind = static_cast<std::int64_t>(kind);
         prototype.symbols_offset = static_cast<std::int64_t>(expected.size());
-        prototype.palettes_offset = prototype.symbols_offset - fp8sq::kPaletteBytes;
+        prototype.palettes_offset = prototype.symbols_offset - encoding::fp8sq::kPaletteBytes;
         prototype.scales_offset = static_cast<std::int64_t>(scale_offset);
         prototype.format_version = 1;
         prototype.row_q = selectors.to(target);
         prototype.row_symbol_byte_offsets = offsets.to(target);
         result.descriptors = {prototype.row_q, prototype.row_symbol_byte_offsets};
-        result.view = [prototype](const DenseTensor& bytes) -> Tensor {
-            auto view = std::make_shared<Fp8SqTensor>(prototype);
+        result.view = [prototype](const tensor::DenseTensor& bytes) -> tensor::Tensor {
+            auto view = std::make_shared<encoding::Fp8SqTensor>(prototype);
             view->blob = bytes;
             return view;
         };
         return result;
     }
     if (entry.dtype == "F16" || entry.dtype == "BF16" || entry.dtype == "F32") {
-        const auto type = entry.dtype == "F16" ? kFloat16 : entry.dtype == "BF16" ? kBFloat16 : kFloat32;
-        const auto prefix = dense::prefix({out, input});
+        const auto type = entry.dtype == "F16"    ? tensor::kFloat16
+                          : entry.dtype == "BF16" ? tensor::kBFloat16
+                                                  : tensor::kFloat32;
+        const auto prefix = encoding::dense::prefix({out, input});
         if (header(prefix.size()) != prefix)
             throw std::invalid_argument("routed dense matrix shape differs");
-        require_bytes(prefix.size() + static_cast<std::size_t>(out * input) * scalar_size(type));
-        result.view = [offset = prefix.size(), out, input, type](const DenseTensor& bytes) -> Tensor {
+        require_bytes(prefix.size() + static_cast<std::size_t>(out * input) * tensor::scalar_size(type));
+        result.view = [offset = prefix.size(), out, input, type](const tensor::DenseTensor& bytes) -> tensor::Tensor {
             return alias(bytes, offset, std::array{out, input}, type);
         };
         return result;
@@ -123,8 +127,8 @@ struct ImageOffsets {
     std::vector<std::uint64_t> logical, source;
 };
 
-std::vector<ReadSpan> source_spans(const ImageOffsets& images, const std::vector<ReadSpan>& reads) {
-    std::vector<ReadSpan> result;
+std::vector<encoding::ReadSpan> source_spans(const ImageOffsets& images, const std::vector<encoding::ReadSpan>& reads) {
+    std::vector<encoding::ReadSpan> result;
     for (const auto& request : reads) {
         auto position = request.offset;
         auto remaining = request.size;
@@ -150,16 +154,17 @@ std::vector<ReadSpan> source_spans(const ImageOffsets& images, const std::vector
 } // namespace tyloi::weights
 namespace tyloi {
 using namespace weights;
-Tensor Residency::routed_matrix(const source::Source& source, const TensorMetadata& record, Device target,
-                                bool host_only, std::span<const std::int64_t> expected) {
+tensor::Tensor Residency::routed_matrix(const weights::Source& source, const TensorMetadata& record,
+                                        tensor::Device target, bool host_only, std::span<const std::int64_t> expected) {
     if (record.dtype != "NATIVE-EXPERTS" || !target.is_cuda())
         throw std::invalid_argument("invalid native expert bank: " + record.name);
     auto read = source.tensor_reader(record.name);
     if (!read)
         throw std::invalid_argument("native expert source has no image reader: " + record.name);
-    const auto index = mfe::parse(record.nbytes, [&](std::size_t offset, std::uint8_t* output, std::size_t bytes) {
-        read(offset, reinterpret_cast<std::byte*>(output), bytes);
-    });
+    const auto index =
+        encoding::mfe::parse(record.nbytes, [&](std::size_t offset, std::uint8_t* output, std::size_t bytes) {
+            read(offset, reinterpret_cast<std::byte*>(output), bytes);
+        });
     const std::array<std::int64_t, 3> shape{index.experts, index.output, index.width};
     if (index.version != 2 || index.pools.size() != static_cast<std::size_t>(index.experts) ||
         (!expected.empty() && !std::ranges::equal(shape, expected)) ||
@@ -198,9 +203,9 @@ Tensor Residency::routed_matrix(const source::Source& source, const TensorMetada
             for (const auto& span : source_spans(*view, {{offset, output, size}}))
                 read(span.offset, span.destination, span.size);
         },
-        batch ? source::Source::TensorBatchReader(
-                    [batch, view](const std::vector<ReadSpan>& reads) { batch(source_spans(*view, reads)); })
-              : source::Source::TensorBatchReader{});
+        batch ? weights::Source::TensorBatchReader(
+                    [batch, view](const std::vector<encoding::ReadSpan>& reads) { batch(source_spans(*view, reads)); })
+              : weights::Source::TensorBatchReader{});
     return bank;
 }
 

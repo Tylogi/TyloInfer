@@ -10,21 +10,23 @@
 
 namespace tyloi::ops {
 
-Tensor storage_view(const Tensor& arena, std::size_t offset, std::span<const std::int64_t> shape, ScalarType dtype) {
-    const auto* dense = arena.representation<DenseTensor>();
-    const auto width = scalar_size(dtype);
+tensor::Tensor storage_view(const tensor::Tensor& arena, std::size_t offset, std::span<const std::int64_t> shape,
+                            tensor::ScalarType dtype) {
+    const auto* dense = arena.representation<tensor::DenseTensor>();
+    const auto width = tensor::scalar_size(dtype);
     if (!dense || !dense->defined() || dense->is_encoded() || !dense->is_contiguous() ||
-        dense->scalar_type() != kUInt8 || dense->dim() != 1 || !width ||
-        (!dense->device().is_cuda() && dense->device() != Device{DeviceType::cpu, 0}) || offset % width)
+        dense->scalar_type() != tensor::kUInt8 || dense->dim() != 1 || !width ||
+        (!dense->device().is_cuda() && dense->device() != tensor::Device{tensor::DeviceType::cpu, 0}) || offset % width)
         throw std::invalid_argument("storage view requires a contiguous CPU or CUDA byte arena");
-    auto view = make_contiguous_view(nullptr, shape, dtype, dense->device());
+    auto view = tensor::make_contiguous_view(nullptr, shape, dtype, dense->device());
     if (offset > dense->nbytes() || view.nbytes() > dense->nbytes() - offset ||
         offset > std::numeric_limits<std::size_t>::max() - dense->byte_offset())
         throw std::out_of_range("storage view exceeds its arena");
-    return Tensor{dense->alias(view, dense->byte_offset() + offset)};
+    return tensor::Tensor{dense->alias(view, dense->byte_offset() + offset)};
 }
 
-void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index, const Tensor& key_chunk, const Tensor& value_chunk) {
+void bind_kv_chunk(tensor::Tensor keys, tensor::Tensor values, std::size_t index, const tensor::Tensor& key_chunk,
+                   const tensor::Tensor& value_chunk) {
 #if TYLOINFER_HAS_CUDA
     cuda::ops::bind_kv_chunk(std::move(keys), std::move(values), index, key_chunk, value_chunk);
 #else

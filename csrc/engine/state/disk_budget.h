@@ -38,7 +38,8 @@ std::uint64_t disk_reserved_locked(const std::filesystem::path& root, std::uint6
 
 class DiskWriteGuard {
   public:
-    DiskWriteGuard(const std::filesystem::path& directory, std::uint64_t bytes, std::uint64_t margin = 0);
+    DiskWriteGuard(const std::filesystem::path& directory, std::uint64_t bytes, std::uint64_t margin = 0,
+                   const std::filesystem::path& budget_directory = disk_budget_directory());
     bool allowed() const { return allowed_; }
 
   private:

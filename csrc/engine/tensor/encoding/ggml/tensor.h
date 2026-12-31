@@ -8,18 +8,18 @@
 #include <optional>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::encoding {
 
 struct GgmlInputRotation {
     int block = 1;
     std::vector<std::int8_t> signs_cpu;
-    DenseTensor signs_device;
+    tensor::DenseTensor signs_device;
 };
 
 struct GgmlRowCorrection {
-    DenseTensor packed;
-    DenseTensor offsets;
-    DenseTensor types;
+    tensor::DenseTensor packed;
+    tensor::DenseTensor offsets;
+    tensor::DenseTensor types;
     std::int64_t source_columns = 0;
     std::int64_t first = 0;
     std::int64_t rows = 0;
@@ -31,7 +31,7 @@ class GgmlQuantizedTensor final : public EncodedTensor {
     std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<GgmlQuantizedTensor>(*this); }
 
   public:
-    DenseTensor packed;
+    tensor::DenseTensor packed;
     ggml_type type = GGML_TYPE_COUNT;
     std::int64_t out = 0;
     std::int64_t neuron_len = 0;
@@ -41,10 +41,10 @@ class GgmlQuantizedTensor final : public EncodedTensor {
     std::optional<GgmlInputRotation> rotation;
     std::optional<GgmlRowCorrection> correction;
 
-    std::shared_ptr<TensorImpl> relocated(Device target) const override;
+    std::shared_ptr<tensor::TensorImpl> relocated(tensor::Device target) const override;
 
-    std::vector<const DenseTensor*> buffers() const override {
-        std::vector<const DenseTensor*> result{&packed};
+    std::vector<const tensor::DenseTensor*> buffers() const override {
+        std::vector<const tensor::DenseTensor*> result{&packed};
         if (rotation && rotation->signs_device.defined())
             result.push_back(&rotation->signs_device);
         if (correction) {
@@ -59,9 +59,9 @@ class GgmlQuantizedTensor final : public EncodedTensor {
     }
 
   protected:
-    const DenseTensor& primary() const override { return packed; }
+    const tensor::DenseTensor& primary() const override { return packed; }
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }
 };
 
-} // namespace tyloi
+} // namespace tyloi::encoding

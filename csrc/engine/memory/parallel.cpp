@@ -44,7 +44,7 @@
 #include <intrin.h>
 #endif
 
-namespace tyloi {
+namespace tyloi::memory {
 namespace {
 
 thread_local bool inside_host_work = false;
@@ -65,9 +65,8 @@ class WorkerScope {
 
 } // namespace
 
-namespace cpu {
 #if defined(_WIN32)
-namespace detail {
+namespace {
 bool thread_cpu_sets(std::vector<unsigned long>& ids) {
     ULONG count = 0;
     if (!GetThreadSelectedCpuSets(GetCurrentThread(), nullptr, 0, &count) &&
@@ -103,7 +102,7 @@ bool cpu_set_for_core(int core, ULONG& id) {
     }
     return false;
 }
-} // namespace detail
+} // namespace
 #endif
 
 bool has_avx2() {
@@ -164,10 +163,8 @@ bool has_avx2_f16c_fma() {
     return supported;
 }
 
-namespace detail {
 void host_memory_copy_avx2(void*, const void*, std::size_t) noexcept;
 void host_memory_copy_finish_avx2() noexcept;
-} // namespace detail
 namespace {
 void copy_cached(void* destination, const void* source, std::size_t bytes) noexcept {
     if (bytes)
@@ -178,14 +175,13 @@ void copy_cached(void* destination, const void* source, std::size_t bytes) noexc
 HostMemoryCopyBatch::HostMemoryCopyBatch(bool streaming) noexcept : copy_(copy_cached) {
 #if defined(TYLOINFER_CPU_PACKED_AVX2)
     if (streaming && has_avx2()) {
-        copy_ = detail::host_memory_copy_avx2;
-        finish_ = detail::host_memory_copy_finish_avx2;
+        copy_ = host_memory_copy_avx2;
+        finish_ = host_memory_copy_finish_avx2;
     }
 #else
     (void)streaming;
 #endif
 }
-} // namespace cpu
 
 struct HostParallelPool::Impl {
   public:
@@ -292,7 +288,7 @@ struct HostParallelPool::Impl {
             const auto spin_begin = ProfileClock::now();
             while (pending_workers_.load(std::memory_order_acquire) &&
                    std::uint64_t(elapsed_ns(spin_begin)) < completion_spin_ns_)
-                cpu::spin_pause();
+                spin_pause();
             lock.lock();
         }
         done_.wait(lock, [&] { return remaining_ == 0; });
@@ -388,7 +384,7 @@ struct HostParallelPool::Impl {
                 const auto begin = ProfileClock::now();
                 while (published_epoch_.load(std::memory_order_acquire) == observed &&
                        std::uint64_t(elapsed_ns(begin)) < idle_spin_ns_)
-                    cpu::spin_pause();
+                    spin_pause();
                 lock.lock();
             }
             ready_.wait(lock, [&] { return stopping_ || observed != epoch_; });
@@ -527,9 +523,6 @@ void host_parallel_for(std::int64_t begin, std::int64_t end, std::int64_t grain,
     pool.run(begin, end, grain, threads, function);
 }
 
-} // namespace tyloi
-
-namespace tyloi::cpu {
 namespace {
 struct Core {
     int first = -1, threads = 0, performance = 0;
@@ -644,24 +637,9 @@ CpuTopology detect_cpu_topology(bool reserve_caller, PoolAffinity affinity, Host
     return result;
 }
 
-HostCore host_core_setting() {
-    const auto* value = std::getenv("TYLOINFER_CPU_HOST_CORE");
-    if (!value || std::string(value) == "first")
-        return HostCore::First;
-    if (std::string(value) == "last")
-        return HostCore::Last;
-    throw std::invalid_argument("TYLOINFER_CPU_HOST_CORE must be first or last");
-}
-
 int planned_host_core() {
-    const auto requested = host_core_setting();
-    thread_local HostCore cached_setting = HostCore::First;
-    thread_local int cached_core = -1;
-    if (cached_core < 0 || requested != cached_setting) {
-        cached_core = detect_cpu_topology(true, PoolAffinity::All, requested).host_core;
-        cached_setting = requested;
-    }
-    return cached_core;
+    thread_local const int core = detect_cpu_topology(true).host_core;
+    return core;
 }
 
 std::vector<int> physical_cores(bool reserve_caller, PoolAffinity affinity) {
@@ -678,11 +656,11 @@ ThreadAffinity pin_current_thread(int core) {
         ULONG id = 0;
     };
     thread_local Selection selected;
-    if (!detail::thread_cpu_sets(previous.cpu_sets))
+    if (!thread_cpu_sets(previous.cpu_sets))
         return {};
     if (selected.core != core) {
         ULONG id = 0;
-        if (!detail::cpu_set_for_core(core, id))
+        if (!cpu_set_for_core(core, id))
             return {};
         selected = {core, id};
     }
@@ -718,9 +696,6 @@ void restore_thread_affinity(const ThreadAffinity& previous) {
                       reinterpret_cast<const cpu_set_t*>(previous.native.data()));
 #endif
 }
-} // namespace tyloi::cpu
-
-namespace tyloi {
 namespace {
 void copy_upload(void* target, const void* origin, std::size_t bytes) {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -728,8 +703,8 @@ void copy_upload(void* target, const void* origin, std::size_t bytes) {
     // in the CPU cache only adds write-allocate traffic. Larger copies already
     // use the platform memcpy's bulk path; preserve its wider-vector loop.
     if (bytes >= (256u << 10) && bytes < (2u << 20)) {
-        if (cpu::has_avx2()) {
-            const cpu::HostMemoryCopyBatch copy(true);
+        if (has_avx2()) {
+            const HostMemoryCopyBatch copy(true);
             copy.copy(target, origin, bytes);
             return;
         }
@@ -1176,4 +1151,4 @@ void HostCopyProfile::merge(const HostCopyProfile& other) noexcept {
     parallel.participants = std::max(parallel.participants, other.parallel.participants);
     parallel.failed = parallel.failed || other.parallel.failed;
 }
-} // namespace tyloi
+} // namespace tyloi::memory

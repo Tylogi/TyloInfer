@@ -3,8 +3,10 @@
 #include <array>
 #include <cstdint>
 
+namespace tyloi::test {
+
 inline int residency_rank_checks() {
-    using Ranker = tyloi::MoeResidencyRanker;
+    using Ranker = tyloi::weights::MoeResidencyRanker;
     using Expert = Ranker::Expert;
     const auto identity = [](const Expert& expert) {
         return std::tuple{expert.bundle, expert.expert, expert.projection};
@@ -56,7 +58,7 @@ inline int residency_rank_checks() {
                             const auto state = get_state(expert);
                             if (state == 1)
                                 residents.push_back(expert);
-                            if (state == 0 && get_heat(expert) >= tyloi::engine::expert_min_admission_heat)
+                            if (state == 0 && get_heat(expert) >= tyloi::weights::expert_min_admission_heat)
                                 candidates.push_back(expert);
                         }
                         auto incoming = candidates.rbegin();
@@ -64,7 +66,7 @@ inline int residency_rank_checks() {
                             if (incoming == candidates.rend())
                                 break;
                             const auto gain = get_heat(*incoming) - get_heat(outgoing);
-                            if (gain < tyloi::engine::expert_replacement_margin)
+                            if (gain < tyloi::weights::expert_replacement_margin)
                                 break;
                             expected.push_back({*incoming++, outgoing, gain});
                         }
@@ -81,12 +83,12 @@ inline int residency_rank_checks() {
                     ++cases;
                 }
             }
-    tyloi::MoeResidencyRanker empty({});
+    tyloi::weights::MoeResidencyRanker empty({});
     if (!empty.rank([](auto) { return 0.0f; }, [](auto) { return 0; }).empty())
         throw std::runtime_error("empty expert topology produced candidates");
     bool rejected = false;
     try {
-        tyloi::MoeResidencyRanker invalid({{{0, 0, 3}}});
+        tyloi::weights::MoeResidencyRanker invalid({{{0, 0, 3}}});
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
@@ -94,3 +96,5 @@ inline int residency_rank_checks() {
         throw std::runtime_error("invalid expert topology accepted");
     return cases + 2;
 }
+
+} // namespace tyloi::test

@@ -3,6 +3,8 @@
 #include <exception>
 #include <source_location>
 
+namespace tyloi::test {
+
 void require(bool ok, std::source_location location = std::source_location::current());
 
 template <class F> void rejects(F&& fn) {
@@ -18,3 +20,5 @@ template <class F> void rejects(F&& fn) {
 void check_deferred_predictor_weights();
 void check_probability_depth_policy();
 void check_resident_depth_policy();
+
+} // namespace tyloi::test

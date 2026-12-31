@@ -5,8 +5,7 @@
 #include "../dot/dot.cuh"
 #include "../quantize.cuh"
 #include "../dense/rows.cuh"
-#include "../residual/m1_residual.h"
-#include "../../../kernel_dispatch_trace.h"
+#include "../residual/residual.h"
 #include <algorithm>
 #include <climits>
 #include <stdexcept>
@@ -562,9 +561,7 @@ void matvec_quad_m1(const QuadProjection& p, int64_t columns, const void* input,
                     constexpr int block_warps = F == GGML_TYPE_Q2_K && W == 3 ? 3 : 4;
                     fn<<<unsigned((d.rows + outputs - 1) / outputs), dim3(32, block_warps), 4 * GridWords<F>, stream>>>(
                         p, int(columns), input, static_cast<const half*>(residual));
-                    if (dispatch_trace::enabled())
-                        dispatch_trace::record(stream, "gguf_quad_m1", reinterpret_cast<const void*>(fn),
-                                               "format=" + std::to_string(F) + " k_warps=" + std::to_string(W));
+
                 };
                 const auto width = [&]<class Index>() {
                     if (residual)
@@ -652,9 +649,7 @@ void matvec_quad_group_m1(const QuadProjection* projections, size_t count, int64
                 std::max(projections[0].quad ? GridWords<A> : 0u, projections[1].quad ? GridWords<B> : 0u);
             fn<<<split + end, dim3(32, 4), words * 4, stream>>>(projections[0], projections[1], split, int(columns),
                                                                 input);
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_quad_m1_pair", reinterpret_cast<const void*>(fn),
-                                       "formats=" + std::to_string(A) + "/" + std::to_string(B));
+
         };
         const auto layouts = [&]<int A, int B>() {
             const auto out = [&]<bool Aligned, bool Half>() {

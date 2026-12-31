@@ -6,7 +6,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace tyloinfer::qsa {
+namespace tyloi::encoding::qsa {
 namespace {
 const std::array<float, 65536>& book() {
     static const auto values = [] {
@@ -205,4 +205,4 @@ std::vector<std::uint8_t> encode_cpu_qsa_affine8(const std::uint8_t* fp16_modes,
     }
     return output;
 }
-} // namespace tyloinfer::qsa
+} // namespace tyloi::encoding::qsa

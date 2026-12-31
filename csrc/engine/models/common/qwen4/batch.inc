@@ -32,18 +32,18 @@ public:
     engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override {
         return state.prefill_workspace_bytes(tokens);
     }
-    std::vector<Tensor> storage() const override { return state.storage(); }
+    std::vector<tyloi::tensor::Tensor> storage() const override { return state.storage(); }
     State state;
 private:
     const Model& model_;
 };
 
 struct Rows {
-    std::vector<Tensor> current, full;
+    std::vector<tyloi::tensor::Tensor> current, full;
     std::vector<std::int64_t> offsets{0};
 };
 
-Rows prepare(const Model& model, const std::vector<State*>& states, const std::vector<Tensor>& ids,
+Rows prepare(const Model& model, const std::vector<State*>& states, const std::vector<tyloi::tensor::Tensor>& ids,
         std::span<const VerificationRow> trees = {}) {
     if (!(!states.empty() && states.size() == ids.size()))
         throw std::runtime_error("invalid Qwen4 batch rows");
@@ -69,7 +69,7 @@ Rows prepare(const Model& model, const std::vector<State*>& states, const std::v
         if (state.decode_position_delta) current = ops::add(current, state.decode_position_delta);
         result.current.push_back(current);
         result.full.push_back(state.positions
-            ? ops::cat(std::array<Tensor, 2>{state.positions, current}, -1) : current);
+            ? ops::cat(std::array<tyloi::tensor::Tensor, 2>{state.positions, current}, -1) : current);
         result.offsets.push_back(result.offsets.back() + chunk.size(1));
     }
     return result;
@@ -77,13 +77,13 @@ Rows prepare(const Model& model, const std::vector<State*>& states, const std::v
 
 // Process each request's mutable attention and PLE state independently while
 // projecting and applying the FFN across the combined rows.
-Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::size_t index,
-        const std::vector<Tensor>& ids, const std::vector<Tensor>& host, const Rows& rows,
-        Tensor hidden, bool decode, bool batch_projection,
+tyloi::tensor::Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::size_t index,
+        const std::vector<tyloi::tensor::Tensor>& ids, const std::vector<tyloi::tensor::Tensor>& host, const Rows& rows,
+        tyloi::tensor::Tensor hidden, bool decode, bool batch_projection,
         const std::vector<std::int64_t>* confirmed_rows = nullptr,
         const ops::Residual::Result* previous = nullptr, ops::Residual::Result* deferred = nullptr,
         std::span<const VerificationRow> trees = {}, Ple::TreeBatch* ple_prefetched = nullptr,
-        Tensor* attention_input = nullptr) {
+        tyloi::tensor::Tensor* attention_input = nullptr) {
     const auto axis = decode ? 0 : 1;
     for (std::size_t row = 0; row < requests.size(); ++row) {
         const auto confirmed = confirmed_rows ? (*confirmed_rows)[row] : std::int64_t{0};
@@ -103,7 +103,7 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
             if (!trees.empty()) ple_trees.push_back({&requests[row]->layers[index]->ple, input,
                 trees[row].tokens, trees[row].parents});
         }
-        Tensor packed_ple;
+        tyloi::tensor::Tensor packed_ple;
         auto values = trees.empty() ? weights.ple->forward_batch(ple_rows)
             : weights.ple->forward_tree_batch(ple_trees, hidden, &packed_ple, ple_prefetched);
         if (packed_ple) hidden = ops::add(hidden, packed_ple);
@@ -119,8 +119,8 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
         confirmed_rows->begin(), confirmed_rows->end(), [](std::int64_t value) { return value > 0; });
     const bool project = requests.size() > 1 && batch_projection;
     const auto projections = project ? (weights.gdn ? weights.gdn->project_inputs(mix.mixed)
-        : weights.qsa->project_inputs(mix.mixed)) : std::vector<Tensor>{};
-    std::vector<Tensor> attended;
+        : weights.qsa->project_inputs(mix.mixed)) : std::vector<tyloi::tensor::Tensor>{};
+    std::vector<tyloi::tensor::Tensor> attended;
     std::vector<ops::Gdn::RequestRow> recurrent;
     std::vector<ops::Gdn::TreeRow> gdn_trees;
     std::vector<ops::Qsa::TreeRow> qsa_trees;
@@ -128,7 +128,7 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
         const auto first = decode ? std::int64_t(row) : rows.offsets[row];
         const auto last = decode ? first + 1 : rows.offsets[row + 1];
         auto input = ops::slice(mix.mixed, axis, first, last);
-        std::vector<Tensor> row_projections;
+        std::vector<tyloi::tensor::Tensor> row_projections;
         if (trees.empty()) for (const auto& value : projections)
             row_projections.push_back(ops::slice(value, axis, first, last));
         auto& state = *requests[row]->layers[index];
@@ -143,7 +143,7 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
         else attended.push_back(weights.qsa->forward(*state.qsa, input, rows.current[row], rows.full[row], true,
             nullptr, std::move(row_projections), !project));
     }
-    Tensor packed_attention;
+    tyloi::tensor::Tensor packed_attention;
     if (!trees.empty()) attended = weights.gdn ? weights.gdn->forward_tree_batch(gdn_trees, !project, projections, &packed_attention)
         : weights.qsa->forward_tree_batch(qsa_trees, !project, trees.front().tuned_width, projections, &packed_attention);
     else if (weights.gdn) attended = weights.gdn->forward_batch(recurrent, !project);
@@ -155,7 +155,7 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
     auto output = family::feed_forward(weights, ffn.mixed, 0, 0, 0,
         {any_speculative || !trees.empty(), !trees.empty() && trees.front().tuned_width >= 3});
     if (deferred) { *deferred = std::move(ffn); return output; }
-    const auto destination = !decode && !confirmed_rows && trees.empty() ? ffn.residual : Tensor{};
+    const auto destination = !decode && !confirmed_rows && trees.empty() ? ffn.residual : tyloi::tensor::Tensor{};
     return weights.ffn_gr.post(output, ffn.residual, ffn.gate, destination);
 }
 } // namespace
@@ -203,19 +203,19 @@ std::vector<State*> Batch::active(std::span<const BatchRow> rows) const {
 }
 
 StepSequence<std::vector<Decoded>> Batch::prefill(std::vector<BatchState*> batch,
-        std::vector<Tensor> ids) {
+        std::vector<tyloi::tensor::Tensor> ids) {
     return forward(std::move(batch), std::move(ids), false);
 }
 
 StepSequence<std::vector<Decoded>> Batch::verify(std::vector<BatchState*> batch,
-        std::vector<Tensor> ids, std::span<const VerificationRow> rows) {
+        std::vector<tyloi::tensor::Tensor> ids, std::span<const VerificationRow> rows) {
     const bool tree = std::ranges::any_of(rows, [](const auto& row) { return !row.parents.empty(); });
     return forward(std::move(batch), std::move(ids), true,
         tree ? std::vector<VerificationRow>(rows.begin(), rows.end()) : std::vector<VerificationRow>{});
 }
 
 StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch,
-        std::vector<Tensor> ids, bool verify, std::vector<VerificationRow> trees) {
+        std::vector<tyloi::tensor::Tensor> ids, bool verify, std::vector<VerificationRow> trees) {
     std::vector<State*> requests;
     requests.reserve(batch.size());
     for (auto* value : batch) {
@@ -246,8 +246,8 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
     }
     auto packed = ids.size() == 1 ? ops::contiguous(ids.front()) : ops::cat(ids, 1);
     auto all_ids = verify ? ops::copy(packed, model_.device) : packed;
-    auto all_host = verify ? std::move(packed) : ops::copy(all_ids, Device(kCPU));
-    std::vector<Tensor> host;
+    auto all_host = verify ? std::move(packed) : ops::copy(all_ids, tyloi::tensor::Device(tyloi::tensor::kCPU));
+    std::vector<tyloi::tensor::Tensor> host;
     host.reserve(requests.size());
     std::int64_t offset = 0;
     for (auto& row : ids) {
@@ -313,7 +313,7 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         co_yield LayerEvent{LayerEvent::Phase::begin, requests.size() > 1 ? LayerEvent::Mode::packed : LayerEvent::Mode::single};
         if (ple_prefetch && !verify) prefetch_ple(i + 1);
-        Tensor attention_input;
+        tyloi::tensor::Tensor attention_input;
         std::optional<ops::Residual::Result> next;
         if (!profiling::active() &&
             (model_.device.is_cuda() || (model_.device.is_metal() && rows.offsets.back() <= 64)) &&
@@ -329,10 +329,10 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
         ops::schedule_layer(hidden, i);
         co_yield LayerEvent{LayerEvent::Phase::end};
     }
-    auto raw = taps.finish((verify || want_raw) ? hidden : Tensor{});
+    auto raw = taps.finish((verify || want_raw) ? hidden : tyloi::tensor::Tensor{});
     hidden = model_.final_mixer->pre(hidden, ops::ResidualRole::final).mixed;
     auto logits = verify ? ops::softcap(model_.logits(hidden, false),
-        model_.metadata.final_logit_softcapping) : Tensor{};
+        model_.metadata.final_logit_softcapping) : tyloi::tensor::Tensor{};
     std::vector<Decoded> result;
     for (std::size_t row = 0; row < requests.size(); ++row) {
         Decoded decoded;
@@ -353,13 +353,13 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
     co_yield std::move(result);
 }
 
-Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& host_ids) {
+tyloi::tensor::Tensor Batch::decode(std::span<const BatchRow> rows, tyloi::tensor::Tensor ids, const tyloi::tensor::Tensor& host_ids) {
     auto requests = active(rows);
     if (!(!requests.empty() && ids.dim() == 2 && ids.size(0) == std::int64_t(requests.size()) &&
         ids.size(1) == 1))
         throw std::runtime_error("invalid Qwen4 batch input");
-    auto host_all = host_ids ? host_ids : ops::copy(ids, Device(kCPU));
-    std::vector<Tensor> chunks, host;
+    auto host_all = host_ids ? host_ids : ops::copy(ids, tyloi::tensor::Device(tyloi::tensor::kCPU));
+    std::vector<tyloi::tensor::Tensor> chunks, host;
     for (std::size_t row = 0; row < requests.size(); ++row) {
         chunks.push_back(ops::slice(ids, 0, row, row + 1));
         host.push_back(ops::slice(host_all, 0, row, row + 1));
@@ -378,7 +378,7 @@ Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& h
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         const auto& weights = *model_.layers[i];
         const bool project = batch_attention_projections_ && (weights.gdn || !model_.device.is_cuda());
-        Tensor attention_input;
+        tyloi::tensor::Tensor attention_input;
         std::optional<ops::Residual::Result> next;
         if (model_.device.is_metal() && !profiling::active() && i + 1 < model_.layers.size() &&
             !target_tap_plan.needs_output(taps, i) && !model_.layers[i + 1]->ple &&

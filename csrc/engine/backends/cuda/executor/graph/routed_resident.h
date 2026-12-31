@@ -18,7 +18,7 @@ class RoutedGraphResident {
         ready_offset_ = (bytes + experts + 7) & ~std::int64_t{7};
         const auto views_end = ready_offset_ + experts * static_cast<std::int64_t>(signal_stride);
         host_ = cuda::empty({views_end + (cache_views ? 8 : 0)},
-                            TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
+                            tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true));
         void* mapped = nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, host_.data_ptr(), 0));
         mapped_ = static_cast<const std::uint8_t*>(mapped);
@@ -59,7 +59,7 @@ class RoutedGraphResident {
     weights::RoutedResidentSnapshot snapshot;
 
   private:
-    DenseTensor host_;
+    tensor::DenseTensor host_;
     const std::uint8_t* mapped_ = nullptr;
     std::int64_t experts_;
     std::size_t view_bytes_;

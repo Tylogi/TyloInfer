@@ -6,7 +6,7 @@
 #include "engine/memory/host.h"
 #include "engine/memory/policy.h"
 #include "engine/state/session/sessions.h"
-#include "engine/requests/processor.h"
+#include "engine/generation/output.h"
 #include "engine/engine.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/layout/prefetch.h"
@@ -21,7 +21,7 @@
 #include <vector>
 
 namespace tyloi::engine {
-static void require_device(Device device) {
+static void require_device(tensor::Device device) {
     if (device.is_cuda()) {
         if (device.index < 0)
             throw std::invalid_argument("budget requires a CUDA device");
@@ -37,7 +37,7 @@ static std::size_t accelerator_growth_with_headroom(std::size_t bytes) {
 }
 
 Budget::Budget(::tyloi::Executor& executor, ::tyloi::weights::Memory& weight_memory, state::Sessions& cache,
-               Device primary)
+               tensor::Device primary)
     : executor_(executor), weight_memory_(weight_memory), cache_(cache), primary_(primary),
       initial_expert_budget_(executor.residency().budget()) {
     require_device(primary);
@@ -49,12 +49,14 @@ Budget::Budget(::tyloi::Executor& executor, ::tyloi::weights::Memory& weight_mem
 Budget::~Budget() { unbind(); }
 
 void Budget::bind_dense_graph_retirement(std::function<bool()> retire) { retire_dense_graphs_ = std::move(retire); }
-void Budget::bind_indexer_spill(std::function<std::size_t(Device, std::size_t)> spill) {
+void Budget::bind_indexer_spill(std::function<std::size_t(tensor::Device, std::size_t)> spill) {
     spill_indexer_ = std::move(spill);
 }
-void Budget::bind_idle_graph_release(std::function<bool(Device)> release) { release_idle_graph_ = std::move(release); }
+void Budget::bind_idle_graph_release(std::function<bool(tensor::Device)> release) {
+    release_idle_graph_ = std::move(release);
+}
 
-bool Budget::release_idle_graph(Device device, std::size_t bytes) {
+bool Budget::release_idle_graph(tensor::Device device, std::size_t bytes) {
     while (memory(device).allocatable < bytes && release_idle_graph_ && release_idle_graph_(device))
         executor_.reclaim(device);
     return memory(device).allocatable >= bytes;
@@ -75,7 +77,7 @@ bool Budget::retire_borrowed_dense_graphs() {
     return true;
 }
 
-void Budget::restore_dense(Device device, std::size_t reserve, std::uint64_t borrowed_after) {
+void Budget::restore_dense(tensor::Device device, std::size_t reserve, std::uint64_t borrowed_after) {
     const auto borrowed = executor_.residency().borrowed_dense_bytes(device, borrowed_after);
     if (borrowed_after && !borrowed)
         return;
@@ -90,7 +92,7 @@ void Budget::restore_dense(Device device, std::size_t reserve, std::uint64_t bor
     executor_.residency().restore_dense(device, reserve, borrowed_after);
 }
 
-void Budget::restore_dense(Device device, std::span<const std::pair<Device, std::size_t>> growth) {
+void Budget::restore_dense(tensor::Device device, std::span<const std::pair<tensor::Device, std::size_t>> growth) {
     std::size_t pending = 0;
     for (const auto& [target, bytes] : growth)
         if (target == device)
@@ -108,7 +110,7 @@ void Budget::unbind() noexcept {
     }
 }
 
-::tyloi::Executor::Memory Budget::memory(Device device) const { return executor_.memory({&device, 1}).front(); }
+::tyloi::Executor::Memory Budget::memory(tensor::Device device) const { return executor_.memory({&device, 1}).front(); }
 
 void Budget::reclaim(std::size_t bytes) {
     const auto available = memory(primary_).allocatable;
@@ -130,7 +132,7 @@ void Budget::reclaim(std::size_t bytes) {
                   << '\n';
 }
 
-void Budget::reclaim_kv(Device device, std::size_t bytes) {
+void Budget::reclaim_kv(tensor::Device device, std::size_t bytes) {
     require_device(device);
     if (memory(device).allocatable >= bytes)
         return;
@@ -152,7 +154,7 @@ void Budget::reclaim_kv(Device device, std::size_t bytes) {
     }
 }
 
-void Budget::reserve_kv(Device device, std::size_t bytes, bool prefill) {
+void Budget::reserve_kv(tensor::Device device, std::size_t bytes, bool prefill) {
     require_device(device);
     // No residency changes are needed when the current allocation fits.
     // Reclaim and borrowing paths still recheck after changing ownership.
@@ -193,7 +195,7 @@ std::size_t host_target(std::size_t free, std::size_t shortage) {
 
 void Budget::reclaim_ram_to(std::size_t target) {
     cache_.reserve_ram(target);
-    const auto free = sample_host_memory().headroom();
+    const auto free = memory::sample_host_memory().headroom();
     if (target > free)
         executor_.residency().reclaim_host_duplicates(target - free);
 }
@@ -232,11 +234,12 @@ void Budget::share_ram(const void* worker, std::size_t bytes) {
         ram_shares_.erase(worker);
 }
 
-void Budget::reserve(std::span<const std::pair<Device, std::size_t>> growth, bool prefill) {
+void Budget::reserve(std::span<const std::pair<tensor::Device, std::size_t>> growth, bool prefill) {
     reserve_growth(growth, prefill, false);
 }
 
-void Budget::reserve_growth(std::span<const std::pair<Device, std::size_t>> growth, bool prefill, bool measured) {
+void Budget::reserve_growth(std::span<const std::pair<tensor::Device, std::size_t>> growth, bool prefill,
+                            bool measured) {
     auto scope = primary_.is_metal() ? executor_.enter() : nullptr;
     const auto accelerator_bytes = [measured](std::size_t bytes) {
         return measured ? bytes : accelerator_growth_with_headroom(bytes);
@@ -265,11 +268,11 @@ void Budget::reserve_growth(std::span<const std::pair<Device, std::size_t>> grow
         reserve_kv(primary_, total);
         return;
     }
-    std::vector<std::pair<Device, std::size_t>> totals;
+    std::vector<std::pair<tensor::Device, std::size_t>> totals;
     for (const auto& [device, bytes] : growth) {
         if (!bytes)
             continue;
-        const auto entry = std::ranges::find(totals, device, &std::pair<Device, std::size_t>::first);
+        const auto entry = std::ranges::find(totals, device, &std::pair<tensor::Device, std::size_t>::first);
         if (entry == totals.end())
             totals.emplace_back(device, bytes);
         else
@@ -287,7 +290,7 @@ std::size_t Budget::reclaim_host_pinning(std::size_t bytes) {
     return executor_.residency().reclaim_host_pinning(bytes);
 }
 
-void Budget::reserve_host_pinning(Device device, std::size_t bytes) {
+void Budget::reserve_host_pinning(tensor::Device device, std::size_t bytes) {
     if (!bytes)
         return;
     require_device(device);
@@ -296,17 +299,17 @@ void Budget::reserve_host_pinning(Device device, std::size_t bytes) {
     executor_.residency().reserve_host_pinning(device, bytes);
 }
 
-void Budget::reserve_graph(std::span<const std::pair<Device, std::size_t>> growth, bool measured,
-                           std::span<const std::pair<Device, std::size_t>> pinned_growth) try {
+void Budget::reserve_graph(std::span<const std::pair<tensor::Device, std::size_t>> growth, bool measured,
+                           std::span<const std::pair<tensor::Device, std::size_t>> pinned_growth) try {
     reserve_growth(growth, false, measured);
-    std::vector<std::pair<Device, std::size_t>> totals;
+    std::vector<std::pair<tensor::Device, std::size_t>> totals;
     for (const auto& [device, bytes] : pinned_growth) {
         if (!bytes)
             continue;
         require_device(device);
         if (!device.is_cuda())
             throw std::invalid_argument("pinned Graph growth requires a CUDA device");
-        const auto entry = std::ranges::find(totals, device, &std::pair<Device, std::size_t>::first);
+        const auto entry = std::ranges::find(totals, device, &std::pair<tensor::Device, std::size_t>::first);
         if (entry == totals.end())
             totals.emplace_back(device, bytes);
         else
@@ -320,7 +323,7 @@ void Budget::reserve_graph(std::span<const std::pair<Device, std::size_t>> growt
     throw GraphMemoryBudgetExceeded(error.what());
 }
 
-bool Budget::place_graph_snapshots(std::span<const std::pair<Device, std::size_t>> growth) {
+bool Budget::place_graph_snapshots(std::span<const std::pair<tensor::Device, std::size_t>> growth) {
     auto scope = primary_.is_metal() ? executor_.enter() : nullptr;
     std::size_t bytes = 0;
     bool fits = true;
@@ -331,16 +334,13 @@ bool Budget::place_graph_snapshots(std::span<const std::pair<Device, std::size_t
     }
     // Warmup snapshots are temporary. Keep expert and graph storage intact
     // when the backup fits in idle host memory without reclaiming anything.
-    const bool use_device = shared_memory_ || fits || sample_host_memory().headroom() < bytes;
+    const bool use_device = shared_memory_ || fits || memory::sample_host_memory().headroom() < bytes;
     if (use_device)
         reserve_graph(growth);
-    if (environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-        std::cerr << "runtime_graph_snapshot placement=" << (use_device ? "device" : "ram") << " bytes=" << bytes
-                  << '\n';
     return use_device;
 }
 
-std::size_t Budget::trim_prefix(std::size_t bytes, Device device) {
+std::size_t Budget::trim_prefix(std::size_t bytes, tensor::Device device) {
     std::size_t hot = 0;
     for (const auto& [name, value] : cache_.metrics())
         if (name == "prefix_cache_hot_bytes")
@@ -352,13 +352,13 @@ std::size_t Budget::trim_prefix(std::size_t bytes, Device device) {
     return cache_.trim_hot(hot > shortage ? hot - shortage : 0);
 }
 
-void Budget::workspace(Device device, std::size_t bytes) {
-    const memory_timing::Scope timing(memory_timing::Operation::workspace);
+void Budget::workspace(tensor::Device device, std::size_t bytes) {
+    const memory::TimingScope timing(memory::TimingOperation::workspace);
     require_device(device);
     if (memory(device).allocatable >= bytes)
         return;
     {
-        const memory_timing::Scope reclaim(memory_timing::Operation::workspace_reclaim);
+        const memory::TimingScope reclaim(memory::TimingOperation::workspace_reclaim);
         executor_.reclaim(device);
     }
     if (memory(device).allocatable >= bytes)
@@ -366,11 +366,11 @@ void Budget::workspace(Device device, std::size_t bytes) {
     const auto released = trim_prefix(bytes, device);
     if (memory(device).allocatable < bytes) {
         {
-            const memory_timing::Scope weights(memory_timing::Operation::workspace_weights);
+            const memory::TimingScope weights(memory::TimingOperation::workspace_weights);
             executor_.residency().workspace(bytes);
         }
         {
-            const memory_timing::Scope reclaim(memory_timing::Operation::workspace_reclaim);
+            const memory::TimingScope reclaim(memory::TimingOperation::workspace_reclaim);
             executor_.reclaim(device);
         }
     }
@@ -382,12 +382,12 @@ void Budget::workspace(Device device, std::size_t bytes) {
               << " available_bytes=" << memory(device).allocatable << " prefix_released_bytes=" << released << '\n';
 }
 
-void Budget::prefill_workspace(Device device, std::size_t bytes) {
+void Budget::prefill_workspace(tensor::Device device, std::size_t bytes) {
     workspace(device, bytes);
     borrow_dense_workspace(device, bytes);
 }
 
-void Budget::borrow_dense_workspace(Device device, std::size_t bytes,
+void Budget::borrow_dense_workspace(tensor::Device device, std::size_t bytes,
                                     const std::filesystem::path& paused_spill_directory) {
     if (!device.is_cuda() || !retire_dense_graphs_ || !executor_.residency().has_dense_projections() ||
         memory(device).allocatable >= bytes)
@@ -402,7 +402,7 @@ void Budget::borrow_dense_workspace(Device device, std::size_t bytes,
         device, bytes, reserved_ram, [this](std::size_t host) { reserve_ram(host); }, paused_spill_directory);
 }
 
-std::int64_t Budget::tiled_workspace(Device device, weights::Loan& loan, const Workspace& request,
+std::int64_t Budget::tiled_workspace(tensor::Device device, weights::Loan& loan, const Workspace& request,
                                      bool allow_dense_loan) {
     require_device(device);
     if (!request.bytes || !request.tile || !request.tile->compute || *request.tile->compute <= 0 ||
@@ -458,7 +458,7 @@ std::size_t Budget::batch_prefill_floor(std::size_t state_growth, bool allow_bor
                               prefill_budget_add(batch_prefill_margin, state_growth));
 }
 
-PrefillChunk Budget::batch(Device device, std::size_t row_bytes, PrefillChunk chunk,
+PrefillChunk Budget::batch(tensor::Device device, std::size_t row_bytes, PrefillChunk chunk,
                            const std::function<PrefillWorkspaceBytes(std::int64_t)>& demand, bool allow_borrow,
                            BatchWorkspace* admitted_workspace) {
     require_device(device);
@@ -517,7 +517,7 @@ PrefillChunk Budget::batch(Device device, std::size_t row_bytes, PrefillChunk ch
     return chunk;
 }
 
-void Budget::open_batch_workspace(Device device, const BatchWorkspace& plan, weights::Loan& loan) {
+void Budget::open_batch_workspace(tensor::Device device, const BatchWorkspace& plan, weights::Loan& loan) {
     if (!plan.borrow)
         return;
     loan.begin(plan.bytes);
@@ -552,7 +552,7 @@ void Budget::open_batch_workspace(Device device, const BatchWorkspace& plan, wei
                               "insufficient device workspace for batched prefill; reduce concurrent requests");
 }
 
-void Budget::request(Device device, bool retire_decode) {
+void Budget::request(tensor::Device device, bool retire_decode) {
     require_device(device);
     executor_.residency().request(retire_decode);
     executor_.reclaim(device);
@@ -577,8 +577,8 @@ std::int64_t Budget::prefill(std::size_t tokens, std::int64_t limit, std::size_t
     return chunk(primary_, tokens, limit, row_bytes, resumed, automatic, allow_borrow);
 }
 
-std::int64_t Budget::chunk(Device device, std::size_t tokens, std::int64_t limit, std::size_t row_bytes, bool resumed,
-                           bool automatic, bool allow_borrow) {
+std::int64_t Budget::chunk(tensor::Device device, std::size_t tokens, std::int64_t limit, std::size_t row_bytes,
+                           bool resumed, bool automatic, bool allow_borrow) {
     require_device(device);
     if (retained_prefill(tokens, resumed))
         return std::min<int64_t>(4, limit);
@@ -613,7 +613,7 @@ std::int64_t Budget::chunk(Device device, std::size_t tokens, std::int64_t limit
     return chunk_size;
 }
 
-bool Budget::snapshot(Device device, std::size_t bytes, std::size_t peak) {
+bool Budget::snapshot(tensor::Device device, std::size_t bytes, std::size_t peak) {
     require_device(device);
     std::size_t hot = 0, limit = 0;
     for (const auto& metric : cache_.metrics()) {

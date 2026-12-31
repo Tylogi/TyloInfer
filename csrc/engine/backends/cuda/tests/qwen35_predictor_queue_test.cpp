@@ -1,5 +1,4 @@
 #include "engine/weights/loader.h"
-#include "engine/backends/cuda/native/env.h"
 #include "execution_fixture.h"
 
 #include "engine/generation/decode.h"
@@ -31,7 +30,7 @@ void require(bool ok, const char* message) {
         throw std::runtime_error(message);
 }
 
-void exact(const Tensor& a, const Tensor& b, const char* message) {
+void exact(const tyloi::tensor::Tensor& a, const tyloi::tensor::Tensor& b, const char* message) {
     const auto x = a.dense().cpu().contiguous();
     const auto y = b.dense().cpu().contiguous();
     require(x.sizes() == y.sizes() && x.scalar_type() == y.scalar_type(), message);
@@ -62,10 +61,13 @@ template <class T> std::optional<T> execute(TestExecution& execution, StepSequen
     return result;
 }
 
-Tensor final_row(const Tensor& hidden) { return ops::slice(hidden, 1, hidden.size(1) - 1, hidden.size(1)); }
+tyloi::tensor::Tensor final_row(const tyloi::tensor::Tensor& hidden) {
+    return ops::slice(hidden, 1, hidden.size(1) - 1, hidden.size(1));
+}
 
-std::vector<std::int64_t> scalar_draft(const CausalModel& model, Mtp& predictor, MtpState& state, const Tensor& hidden,
-                                       const Tensor& ids, int depth, const ForwardOptions& options) {
+std::vector<std::int64_t> scalar_draft(const CausalModel& model, Mtp& predictor, MtpState& state,
+                                       const tyloi::tensor::Tensor& hidden, const tyloi::tensor::Tensor& ids, int depth,
+                                       const ForwardOptions& options) {
     const auto rows = ids.size(1);
     if (rows > 1)
         predictor.prefill(state, ops::slice(hidden, 1, 0, rows - 1), ops::slice(ids, 1, 0, rows - 1), {}, options);
@@ -84,7 +86,8 @@ std::vector<std::int64_t> scalar_draft(const CausalModel& model, Mtp& predictor,
     return expected;
 }
 
-void check_cache(Mtp& predictor, const MtpState& reference, const MtpState& queued, const Tensor& hidden) {
+void check_cache(Mtp& predictor, const MtpState& reference, const MtpState& queued,
+                 const tyloi::tensor::Tensor& hidden) {
     require(reference.position() == queued.position(), "Graph draft advanced predictor by a different amount");
     const auto position = reference.position() + 1;
     const auto a = predictor.capture_session_state(reference, position, hidden);
@@ -98,8 +101,9 @@ void check_cache(Mtp& predictor, const MtpState& reference, const MtpState& queu
     }
 }
 
-void verify_on_target(TestExecution& execution, const CausalModel& model, MtpState& predictor, const Tensor& prefix,
-                      const Tensor& draft, const std::vector<std::int64_t>& expected, const ForwardOptions& options) {
+void verify_on_target(TestExecution& execution, const CausalModel& model, MtpState& predictor,
+                      const tyloi::tensor::Tensor& prefix, const tyloi::tensor::Tensor& draft,
+                      const std::vector<std::int64_t>& expected, const ForwardOptions& options) {
     const auto prime = [&](State& target) {
         target.reset(1);
         Input input{.ids = prefix, .advance = true};
@@ -172,14 +176,7 @@ void verify_on_target(TestExecution& execution, const CausalModel& model, MtpSta
 int main(int argc, char** argv) try {
     std::vector<std::filesystem::path> paths;
     for (int i = 1; i < argc; ++i)
-        paths.emplace_back(tyloi::path_from_utf8(argv[i]));
-    if (paths.empty()) {
-        if (const auto path = tyloi::cuda::env_value("TYLOINFER_TEST_QWEN35_MTP_MODEL")) {
-            paths.push_back(tyloi::path_from_utf8(*path));
-            if (const auto head = tyloi::cuda::env_value("TYLOINFER_TEST_QWEN35_MTP_HEAD"))
-                paths.push_back(tyloi::path_from_utf8(*head));
-        }
-    }
+        paths.emplace_back(tyloi::io::path_from_utf8(argv[i]));
     if (paths.empty() || paths.size() > 2) {
         std::cout << "Supply a Qwen GGUF with native MTP or a separate MTP GGUF companion\n";
         return 77;
@@ -195,7 +192,7 @@ int main(int argc, char** argv) try {
         companions.push_back(paths[1]);
     const auto source = open_model_source(paths[0], std::move(companions));
     const auto weights = tyloi::weights::Loader(*source, execution.weights, {}, {.target = execution.device});
-    LayerPlacementConfig placement{{execution.device.index}};
+    weights::LayerPlacementConfig placement{{execution.device.index}};
     auto model = tyloi::models::load(source, config_json(*source), weights, placement,
                                      {.context = capacity, .preallocate = true});
     auto* predictor = model->predictor();
@@ -227,7 +224,7 @@ int main(int argc, char** argv) try {
     prime(*queued);
     const auto base = reference->position();
     int cases = 0;
-    for (const auto dtype : {kFloat16, kFloat32}) {
+    for (const auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
         for (const auto rows : {1, 2, 4}) {
             const auto h = ops::cast(ops::slice(hidden, 1, 0, rows), dtype);
             const auto input = ops::slice(ids, 1, 0, rows);
@@ -255,8 +252,9 @@ int main(int argc, char** argv) try {
                 try {
                     check_cache(*predictor, *reference, *queued, final_row(hidden));
                 } catch (...) {
-                    std::cerr << "Predictor case " << cases << ", " << (dtype == kFloat16 ? "F16" : "F32")
-                              << ", rows=" << rows << ", depth=" << depth << '\n';
+                    std::cerr << "Predictor case " << cases << ", "
+                              << (dtype == tyloi::tensor::kFloat16 ? "F16" : "F32") << ", rows=" << rows
+                              << ", depth=" << depth << '\n';
                     throw;
                 }
                 const auto follow = [&](MtpState& state) {

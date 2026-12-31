@@ -107,9 +107,10 @@ array adjacent_rope(const array& value, int rotary_dimension, const array& cosin
 }
 
 ::tyloi::ops::TailRopeTable tail_rope_table(std::int64_t max_positions, double base, std::int64_t compress_ratio,
-                                            Device device, double compress_base, std::int64_t original_positions,
-                                            double factor, double beta_fast, double beta_slow) {
-    const Device gpu{DeviceType::metal, 0};
+                                            tensor::Device device, double compress_base,
+                                            std::int64_t original_positions, double factor, double beta_fast,
+                                            double beta_slow) {
+    const tensor::Device gpu{tensor::DeviceType::metal, 0};
     const auto positions = std::max<std::int64_t>(1, max_positions);
     const double theta = compress_ratio > 0 && compress_base > 0 ? compress_base : base;
     if (device != gpu || positions > INT32_MAX / 32 || !std::isfinite(theta) || theta <= 0 ||
@@ -145,16 +146,17 @@ array adjacent_rope(const array& value, int rotary_dimension, const array& cosin
             metal::tensor(mlx::core::negative(sine, stream))};
 }
 
-Tensor tail_rope(const Tensor& input, const Tensor& positions, const ::tyloi::ops::TailRopeTable& table, bool inverse) {
-    const Device gpu{DeviceType::metal, 0};
+tensor::Tensor tail_rope(const tensor::Tensor& input, const tensor::Tensor& positions,
+                         const ::tyloi::ops::TailRopeTable& table, bool inverse) {
+    const tensor::Device gpu{tensor::DeviceType::metal, 0};
     const auto& sine = inverse ? table.negative_sin : table.sin;
     if (!input.defined() || input.is_encoded() || input.device() != gpu || input.dim() != 4 || input.numel() <= 0 ||
         input.numel() > INT32_MAX || input.size(-1) < 64 || input.size(-1) % 2 ||
-        (input.scalar_type() != ScalarType::float16 && input.scalar_type() != ScalarType::float32) ||
+        (input.scalar_type() != tensor::ScalarType::float16 && input.scalar_type() != tensor::ScalarType::float32) ||
         !positions.defined() || positions.is_encoded() || (!positions.is_cpu() && positions.device() != gpu) ||
         positions.numel() != input.size(2) || !table.cos.defined() || !sine.defined() || table.cos.device() != gpu ||
-        sine.device() != gpu || table.cos.scalar_type() != ScalarType::float32 ||
-        sine.scalar_type() != ScalarType::float32 || table.cos.dim() != 2 || sine.dim() != 2 ||
+        sine.device() != gpu || table.cos.scalar_type() != tensor::ScalarType::float32 ||
+        sine.scalar_type() != tensor::ScalarType::float32 || table.cos.dim() != 2 || sine.dim() != 2 ||
         table.cos.size(0) <= 0 || table.cos.size(1) < 32 || table.cos.size(0) != sine.size(0) ||
         table.cos.size(1) != sine.size(1))
         throw std::invalid_argument("invalid Metal tail RoPE input");

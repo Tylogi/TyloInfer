@@ -7,7 +7,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace tyloi {
+namespace tyloi::encoding {
 namespace {
 
 template <class T> T read(const std::vector<uint8_t>& blob, size_t& offset) {
@@ -329,4 +329,4 @@ Data unpack(const std::vector<uint8_t>& blob) {
 }
 
 } // namespace nint8
-} // namespace tyloi
+} // namespace tyloi::encoding

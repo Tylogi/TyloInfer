@@ -12,8 +12,8 @@ The four [ONNX graphs](../../app/shared/inference/voice/) were exported locally.
 
 The native CUDA model implements SigLIP, the Resampler, Whisper, the audio
 projector, Qwen3, and the TTS code decoder. The same graph is
-available on Apple platforms through `MlxMiniCPMO45Runtime`; the Metal HTTP
-server loads the full visual graph for MiniCPM-o models.
+available on Apple platforms through `MlxMiniCPMO45Runtime`; the Metal worker
+loads the full visual graph for MiniCPM-o models.
 
 TyloInfer Server applies the MiniCPM-o image pipeline to HTTP input:
 
@@ -31,8 +31,9 @@ outputs into Qwen3 prefill.
 
 The native model source provides the BF16 Resampler position table.
 
-The former CUDA tensor-file diagnostic CLI and its Program owner have been
-removed. Native requests use the Engine and transport interfaces below.
+Native requests enter the Host/Engine gRPC path. Model loading and inference
+configuration are sent as typed load requests; modality tensors and prepared
+media handles travel through the inference service.
 
 ## Native full-duplex session
 

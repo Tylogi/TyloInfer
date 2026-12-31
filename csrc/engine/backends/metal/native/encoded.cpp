@@ -19,8 +19,8 @@ MetalTensor::MetalTensor(std::shared_ptr<const metal::MlxLinear> linear,
                          std::shared_ptr<const metal::MlxEmbedding> embedding, std::vector<std::int64_t> shape)
     : linear_(std::move(linear)), embedding_(std::move(embedding)), shape_(std::move(shape)) {}
 
-std::vector<std::shared_ptr<TensorStorage>> MetalTensor::backings() const { return linear_->backings(); }
-std::size_t MetalTensor::backing_nbytes() const { return backing_bytes(backings()); }
+std::vector<std::shared_ptr<tensor::TensorStorage>> MetalTensor::backings() const { return linear_->backings(); }
+std::size_t MetalTensor::backing_nbytes() const { return tensor::backing_bytes(backings()); }
 
 std::int64_t MetalTensor::numel() const {
     std::int64_t result = 1;
@@ -38,7 +38,7 @@ std::int64_t MetalTensor::size(std::int64_t dimension) const {
 }
 
 namespace {
-template <class Weight> Tensor make_weight(Weight weight, std::vector<std::int64_t> shape = {}) {
+template <class Weight> tensor::Tensor make_weight(Weight weight, std::vector<std::int64_t> shape = {}) {
     if (shape.empty())
         shape = {weight.output_size(), weight.input_size()};
     if ((shape.size() != 2 && shape.size() != 3) || shape[shape.size() - 2] != weight.output_size() ||
@@ -83,26 +83,26 @@ metal::MlxAffineWeight affine(const std::vector<std::uint8_t>& blob) {
 }
 } // namespace
 
-Tensor load_metal_encoded(const source::Source& source, const std::string& name, bool native_projection) {
+tensor::Tensor load_metal_encoded(const weights::Source& source, const std::string& name, bool native_projection) {
     const auto* record = source.find_tensor(name);
-    const bool tq = (!record && is_tq_table(source, name)) || (record && record->dtype == "TQ");
+    const bool tq = (!record && weights::is_tq_table(source, name)) || (record && record->dtype == "TQ");
     if (tq) {
-        const auto shape = tq_shape(source, name);
+        const auto shape = weights::tq_shape(source, name);
         if (shape.back() > INT_MAX || shape.front() > INT_MAX)
             throw std::invalid_argument("TQ weight dimension out of range");
         std::vector<std::uint8_t> blob;
         if (record)
-            blob = read_tensor(source, name);
+            blob = weights::read_tensor(source, name);
         else {
-            auto table = tq_table(source, name);
+            auto table = weights::tq_table(source, name);
             blob = table->slice_rows(0, table->rows());
         }
         return make_weight(metal::MlxTqWeight::from_blob(blob, static_cast<int>(shape.back()),
                                                          shape.size() == 3 ? static_cast<int>(shape.front()) : 1),
                            shape);
     }
-    const auto& entry = require_tensor(source, name);
-    const auto blob = read_tensor(source, name);
+    const auto& entry = weights::require_tensor(source, name);
+    const auto blob = weights::read_tensor(source, name);
     const auto& dtype = entry.dtype;
     if (dtype == channel_fp8::dtype) {
         auto weight = metal::MlxChannelFp8Weight::from_blob(blob);

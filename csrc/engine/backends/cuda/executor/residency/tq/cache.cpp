@@ -1,5 +1,5 @@
 #include "engine/backends/cuda/executor/residency/tq/cache.h"
-#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "engine/tensor/encoding/readers/tq_table.h"
 #include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/backends/cuda/executor/residency/routed_groups.h"
@@ -19,17 +19,17 @@ using namespace tyloi;
 using namespace tyloi::weights;
 
 struct TqReadSource {
-    std::shared_ptr<const TqTable> table;
+    std::shared_ptr<const tyloi::encoding::TqTable> table;
     std::int64_t rows;
     std::string name;
-    std::vector<TqLayout> layouts;
+    std::vector<tyloi::encoding::TqLayout> layouts;
     std::vector<std::uint64_t> offsets;
 };
 
 struct TqCache::Source : TqReadSource {
     std::vector<encoding::Tq> image_layouts;
     std::unordered_map<int, std::shared_ptr<RoutedExpertBank>> banks;
-    std::unordered_map<int, DenseTensor> resident_views;
+    std::unordered_map<int, tyloi::tensor::DenseTensor> resident_views;
     bool permanent = false;
     bool host_only = false;
 };
@@ -37,7 +37,7 @@ struct TqCache::Source : TqReadSource {
 struct TqCache::ViewTable {
     int device;
     cudaStream_t stream;
-    DenseTensor views;
+    tyloi::tensor::DenseTensor views;
     std::vector<std::uintptr_t> images;
     std::vector<std::uint8_t> bytes;
 };
@@ -58,7 +58,8 @@ std::shared_ptr<TqCache::Source> TqCache::source(std::uint64_t id) const {
     return sources_[id - 1];
 }
 
-encoding::TqTensor TqCache::view_image(std::uint64_t id, std::int64_t expert, const DenseTensor& image) const {
+encoding::TqTensor TqCache::view_image(std::uint64_t id, std::int64_t expert,
+                                       const tyloi::tensor::DenseTensor& image) const {
     const auto src = source(id);
     return encoding::tq_tensor(image, src->rows, src->table->width(), src->image_layouts.at(expert));
 }
@@ -70,38 +71,39 @@ std::shared_ptr<RoutedExpertBank> TqCache::bank(std::uint64_t id, int device) {
         return it->second;
     auto value = std::make_shared<RoutedExpertBank>();
     value->cache = storage_;
-    value->target = Device(kCUDA, device);
+    value->target = tyloi::tensor::Device(tyloi::tensor::kCUDA, device);
     value->name = src->name;
     value->placement = src->host_only ? RoutedSourcePlacement::host_only : RoutedSourcePlacement::automatic;
     value->experts = src->layouts.size();
     value->image_offsets = src->offsets;
-    const auto read_batch = [src = std::make_shared<const TqReadSource>(*src)](const std::vector<ReadSpan>& ranges) {
-        std::vector<std::int64_t> experts;
-        experts.reserve(ranges.size());
-        for (const auto& range : ranges) {
-            const auto it = std::lower_bound(src->offsets.begin(), src->offsets.end(), range.offset);
-            if (it == src->offsets.end() || *it != range.offset || std::next(it) == src->offsets.end() ||
-                range.size != *std::next(it) - *it)
-                throw std::invalid_argument("invalid TQ image read extent");
-            experts.push_back(it - src->offsets.begin());
-        }
-        auto wires = src->table->slice_experts(experts, src->rows);
-        for (std::size_t i = 0; i < ranges.size(); ++i) {
-            const TqLayout layout(wires[i].data(), wires[i].size());
-            const auto expected = tq_image_bytes(src->layouts[experts[i]]);
-            if (tq_image_bytes(layout) != expected)
-                throw std::invalid_argument("TQ image layout changed after registration");
-            auto target = std::span{reinterpret_cast<std::uint8_t*>(ranges[i].destination), ranges[i].size};
-            write_tq_image(target, wires[i], layout);
-            std::fill(target.begin() + expected, target.end(), std::uint8_t{0});
-        }
-    };
+    const auto read_batch =
+        [src = std::make_shared<const TqReadSource>(*src)](const std::vector<tyloi::encoding::ReadSpan>& ranges) {
+            std::vector<std::int64_t> experts;
+            experts.reserve(ranges.size());
+            for (const auto& range : ranges) {
+                const auto it = std::lower_bound(src->offsets.begin(), src->offsets.end(), range.offset);
+                if (it == src->offsets.end() || *it != range.offset || std::next(it) == src->offsets.end() ||
+                    range.size != *std::next(it) - *it)
+                    throw std::invalid_argument("invalid TQ image read extent");
+                experts.push_back(it - src->offsets.begin());
+            }
+            auto wires = src->table->slice_experts(experts, src->rows);
+            for (std::size_t i = 0; i < ranges.size(); ++i) {
+                const tyloi::encoding::TqLayout layout(wires[i].data(), wires[i].size());
+                const auto expected = tq_image_bytes(src->layouts[experts[i]]);
+                if (tq_image_bytes(layout) != expected)
+                    throw std::invalid_argument("TQ image layout changed after registration");
+                auto target = std::span{reinterpret_cast<std::uint8_t*>(ranges[i].destination), ranges[i].size};
+                write_tq_image(target, wires[i], layout);
+                std::fill(target.begin() + expected, target.end(), std::uint8_t{0});
+            }
+        };
     const auto read = [read_batch](std::uint64_t offset, std::byte* destination, std::size_t bytes) {
-        read_batch({ReadSpan{offset, destination, bytes}});
+        read_batch({tyloi::encoding::ReadSpan{offset, destination, bytes}});
     };
     const auto bank_slot = src->banks.try_emplace(device).first;
     auto view_slot = src->resident_views.end();
-    DenseTensor resident_views;
+    tyloi::tensor::DenseTensor resident_views;
     try {
         if (src->permanent)
             view_slot = src->resident_views.try_emplace(device).first;
@@ -117,9 +119,9 @@ std::shared_ptr<RoutedExpertBank> TqCache::bank(std::uint64_t id, int device) {
                 auto selected = value->resident.narrow(0, value->offset(expert), value->bytes(expert));
                 descriptors.push_back(cuda::tq::view(tq_view(selected, src->layouts[expert], src->table->width())));
             }
-            auto host = cuda::from_blob(descriptors.data(),
-                                        {static_cast<std::int64_t>(descriptors.size() * sizeof(TrellisProjectionView))},
-                                        TensorOptions{}.device(kCPU).dtype(kUInt8));
+            auto host = cuda::from_blob(
+                descriptors.data(), {static_cast<std::int64_t>(descriptors.size() * sizeof(TrellisProjectionView))},
+                tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
             resident_views = host.to(value->target);
         });
     } catch (...) {
@@ -128,7 +130,7 @@ std::shared_ptr<RoutedExpertBank> TqCache::bank(std::uint64_t id, int device) {
         src->banks.erase(bank_slot);
         throw;
     }
-    static_assert(std::is_nothrow_move_assignable_v<DenseTensor>);
+    static_assert(std::is_nothrow_move_assignable_v<tyloi::tensor::DenseTensor>);
     if (view_slot != src->resident_views.end())
         view_slot->second = std::move(resident_views);
     bank_slot->second = std::move(value);
@@ -141,8 +143,8 @@ std::array<const RoutedExpertBank*, 3> TqCache::banks(const std::array<std::uint
     return {bank(ids[0], device).get(), bank(ids[1], device).get(), bank(ids[2], device).get()};
 }
 
-std::uint64_t TqCache::add(std::shared_ptr<const TqTable> table, std::int64_t rows, bool resident, std::string name,
-                           bool host_only) {
+std::uint64_t TqCache::add(std::shared_ptr<const tyloi::encoding::TqTable> table, std::int64_t rows, bool resident,
+                           std::string name, bool host_only) {
     if (!table || rows <= 0 || table->rows() % rows || !table->rows() || table->rows() / rows > UINT32_MAX)
         throw std::invalid_argument("invalid TQ expert source geometry");
     auto value = std::make_shared<Source>();
@@ -199,7 +201,8 @@ void TqCache::rollback_source_registrations(std::size_t first) noexcept {
     }
 }
 
-DenseTensor TqCache::resident_views(std::uint64_t id, int device, std::span<const DenseTensor> images) {
+tyloi::tensor::DenseTensor TqCache::resident_views(std::uint64_t id, int device,
+                                                   std::span<const tyloi::tensor::DenseTensor> images) {
     bank(id, device);
     std::shared_ptr<const TqReadSource> src;
     {
@@ -218,22 +221,23 @@ DenseTensor TqCache::resident_views(std::uint64_t id, int device, std::span<cons
     descriptors.reserve(images.size());
     for (std::size_t i = 0; i < images.size(); ++i)
         descriptors.push_back(cuda::tq::view(tq_view(images[i], src->layouts[i], src->table->width())));
-    const auto host = cuda::from_blob(descriptors.data(),
-                                      {static_cast<std::int64_t>(descriptors.size() * sizeof(TrellisProjectionView))},
-                                      TensorOptions{}.device(kCPU).dtype(kUInt8));
+    const auto host = cuda::from_blob(
+        descriptors.data(), {static_cast<std::int64_t>(descriptors.size() * sizeof(TrellisProjectionView))},
+        tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
     const cuda::ResidentAllocationScope resident;
-    return host.to(Device(kCUDA, device));
+    return host.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, device));
 }
 
-void TqCache::upload(const DenseTensor& destination, std::span<const std::uint8_t> bytes) {
-    auto host = cuda::from_blob(const_cast<std::uint8_t*>(bytes.data()), {static_cast<std::int64_t>(bytes.size())},
-                                TensorOptions{}.device(kCPU).dtype(kUInt8));
+void TqCache::upload(const tyloi::tensor::DenseTensor& destination, std::span<const std::uint8_t> bytes) {
+    auto host =
+        cuda::from_blob(const_cast<std::uint8_t*>(bytes.data()), {static_cast<std::int64_t>(bytes.size())},
+                        tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
     auto target = destination;
     cuda::copy_into(target, host, false);
 }
 
-::tyloi::DenseTensor TqCache::views(std::uint64_t source, const std::int64_t* ids,
-                                    const std::vector<::tyloi::encoding::TqTensor>& weights, int device) {
+tyloi::tensor::DenseTensor TqCache::views(std::uint64_t source, const std::int64_t* ids,
+                                          const std::vector<::tyloi::encoding::TqTensor>& weights, int device) {
     const MfqCudaGuard device_guard(device);
     std::lock_guard<std::mutex> guard(mutex_);
     if (!source || source > sources_.size() || !sources_[source - 1])
@@ -251,9 +255,10 @@ void TqCache::upload(const DenseTensor& destination, std::span<const std::uint8_
                               [&](const ViewTable& table) { return table.device == device && table.stream == stream; });
     if (found == tables.end()) {
         const tyloi::cuda::ResidentAllocationScope resident;
-        auto views = ::tyloi::cuda::empty(
-            {experts * static_cast<std::int64_t>(sizeof(TrellisProjectionView))},
-            ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, device)).dtype(::tyloi::kUInt8));
+        auto views = ::tyloi::cuda::empty({experts * static_cast<std::int64_t>(sizeof(TrellisProjectionView))},
+                                          tyloi::tensor::TensorOptions()
+                                              .device(tyloi::tensor::Device(tyloi::tensor::kCUDA, device))
+                                              .dtype(tyloi::tensor::kUInt8));
         tables.push_back({device, stream, std::move(views), std::vector<std::uintptr_t>(experts),
                           std::vector<std::uint8_t>(experts * sizeof(TrellisProjectionView))});
         found = std::prev(tables.end());
@@ -327,7 +332,7 @@ void TqCache::prepare_graph_layer(const std::array<std::uint64_t, 3>& ids, std::
         return;
     }
     std::array<std::vector<std::uint64_t>, 3> addresses;
-    std::array<std::vector<HostCopy>, 3> packing;
+    std::array<std::vector<memory::HostCopy>, 3> packing;
     std::array<std::optional<RoutedUpload>, 3> uploads;
     std::array<const RoutedUpload*, 3> upload_refs{};
     auto prepared = std::make_shared<std::array<RoutedImages, 3>>();
@@ -375,7 +380,7 @@ void TqCache::prepare_graph_layer(const std::array<std::uint64_t, 3>& ids, std::
             auto& ready = (*prepared)[role];
             const auto& upload = *uploads[role];
             if (!packing[role].empty())
-                copy_host_ranges(packing[role]);
+                memory::copy_host_ranges(packing[role]);
             arena->pending |= ready.uploads_pending();
             ready.wait();
             if (!ready.graph_copies.empty()) {
@@ -426,7 +431,7 @@ void TqCache::refresh_resident(const std::array<std::uint64_t, 3>& ids, int devi
     const auto experts = std::size_t(raw[0]->experts);
     if (views.size() != 3 * experts)
         throw std::invalid_argument("invalid TQ resident view table");
-    storage_->visit_resident(raw, snapshot, [&](auto role, auto expert, const DenseTensor* image) {
+    storage_->visit_resident(raw, snapshot, [&](auto role, auto expert, const tyloi::tensor::DenseTensor* image) {
         const auto src = source(ids[role]);
         views[role * experts + expert] =
             image ? cuda::tq::view(tq_view(*image, src->layouts[expert], src->table->width()))
@@ -461,19 +466,22 @@ void TqCache::observe_routes(const std::array<std::uint64_t, 3>& ids, std::span<
             throw std::out_of_range("routed expert ID is out of bounds");
         narrow.push_back(static_cast<std::int32_t>(expert));
     }
-    auto tensor = cuda::from_blob(narrow.data(), {rows, static_cast<std::int64_t>(experts.size() / rows)},
-                                  TensorOptions{}.device(kCPU).dtype(kInt32));
+    auto tensor =
+        cuda::from_blob(narrow.data(), {rows, static_cast<std::int64_t>(experts.size() / rows)},
+                        tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt32));
     storage_->observe_routes(banks(ids, device), tensor, offset, total, prefill, 0, 1);
 }
 
 std::size_t TqCache::budget() const { return storage_->budget(); }
 std::size_t TqCache::resident_bytes() const { return storage_->resident_bytes(); }
 std::size_t TqCache::cache_demand() const { return storage_->cache_demand(); }
-std::size_t TqCache::uncovered_bytes(Device device) const { return storage_->uncovered_bytes(device); }
-void TqCache::require_resident(Device device) { storage_->require_resident(device); }
-std::size_t TqCache::lendable_bytes(int device) const { return storage_->lendable_bytes(Device(kCUDA, device)); }
-std::vector<std::shared_ptr<TensorStorage>> TqCache::take_workspace(int device, std::size_t bytes) {
-    return storage_->take_workspace(Device(kCUDA, device), bytes);
+std::size_t TqCache::uncovered_bytes(tyloi::tensor::Device device) const { return storage_->uncovered_bytes(device); }
+void TqCache::require_resident(tyloi::tensor::Device device) { storage_->require_resident(device); }
+std::size_t TqCache::lendable_bytes(int device) const {
+    return storage_->lendable_bytes(tyloi::tensor::Device(tyloi::tensor::kCUDA, device));
+}
+std::vector<std::shared_ptr<tyloi::tensor::TensorStorage>> TqCache::take_workspace(int device, std::size_t bytes) {
+    return storage_->take_workspace(tyloi::tensor::Device(tyloi::tensor::kCUDA, device), bytes);
 }
 void TqCache::return_workspace(std::optional<WorkspaceRegions> writes, const PrefillRouteJournal* hint) {
     storage_->return_workspace(writes, hint);
@@ -482,14 +490,14 @@ void TqCache::resize(std::size_t bytes, bool displaced) {
     automatic_budget_ = false;
     storage_->resize(bytes, displaced);
 }
-void TqCache::prime_sources(Device device, std::size_t workspace, const ExpertStartupProfile& profile) {
+void TqCache::prime_sources(tyloi::tensor::Device device, std::size_t workspace, const ExpertStartupProfile& profile) {
     for (std::uint64_t id = 1; id <= sources_.size(); ++id)
         if (sources_[id - 1])
             bank(id, device.index);
     storage_->prime_sources(device, workspace, profile);
 }
 void TqCache::reclaim(int device, std::size_t bytes, bool displaced) {
-    storage_->reclaim_device(Device(kCUDA, device), bytes, displaced);
+    storage_->reclaim_device(tyloi::tensor::Device(tyloi::tensor::kCUDA, device), bytes, displaced);
 }
 std::size_t TqCache::reclaim(std::size_t bytes) { return storage_->reclaim(bytes); }
 std::size_t TqCache::reclaim_duplicates(std::size_t bytes) { return storage_->reclaim_duplicates(bytes); }
@@ -497,11 +505,13 @@ std::size_t TqCache::share_host(std::size_t bytes) {
     storage_->share_host(bytes);
     return 0;
 }
-void TqCache::restore_decode(Device device, std::size_t workspace, bool displaced) {
+void TqCache::restore_decode(tyloi::tensor::Device device, std::size_t workspace, bool displaced) {
     storage_->restore_decode(device, workspace, displaced);
 }
 bool TqCache::admission_due() { return storage_->admission_due(); }
-void TqCache::admit_routes(Device device, std::size_t workspace) { storage_->admit_routes(device, workspace); }
+void TqCache::admit_routes(tyloi::tensor::Device device, std::size_t workspace) {
+    storage_->admit_routes(device, workspace);
+}
 void TqCache::attach_prefill(PrefillRouteJournal& journal) { storage_->attach_prefill(journal); }
 void TqCache::detach_prefill(const PrefillRouteJournal& journal) noexcept { storage_->detach_prefill(journal); }
 void TqCache::finish_prefill(PrefillRouteJournal& journal, std::span<const std::uint8_t> keep) {

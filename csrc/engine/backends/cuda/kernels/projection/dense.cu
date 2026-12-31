@@ -18,7 +18,6 @@
 #include <array>
 #include <cstdio>
 #include <cuda_bf16.h>
-#include "../kernel_dispatch_trace.h"
 #include "../ffn/residual/bf16_prefill_mix.cuh"
 
 namespace {
@@ -210,7 +209,7 @@ template <class Input> __device__ __forceinline__ float2 dense_bf16_input_pair(c
     }
 }
 // Weight-pair traversal and token reuse follow Strata native_bf16.cu (MIT,
-// LICENSES/Strata-MIT.txt). Each token has the singleton's sum tree.
+// NOTICE). Each token has the singleton's sum tree.
 template <int Rows, class Input, class Output, bool Packed>
 __device__ __forceinline__ void dense_bf16_projection_row(const Input* input, const uint16_t* weight, Output* output,
                                                           int width, int outputs, int rows, int row) {
@@ -293,7 +292,7 @@ __global__ void __launch_bounds__(128)
         input, projection.weight, static_cast<Output*>(projection.output), width, projection.outputs, rows, row);
 }
 
-template <class Launch> void dispatch_dense_bf16(int rows, ::tyloi::ScalarType type, Launch launch) {
+template <class Launch> void dispatch_dense_bf16(int rows, tyloi::tensor::ScalarType type, Launch launch) {
     const auto dispatch = [&](auto input, auto output) {
         switch (rows) {
         case 1:
@@ -313,32 +312,33 @@ template <class Launch> void dispatch_dense_bf16(int rows, ::tyloi::ScalarType t
             break;
         }
     };
-    if (type == ::tyloi::kFloat32)
+    if (type == tyloi::tensor::kFloat32)
         dispatch(float{}, float{});
-    else if (type == ::tyloi::kFloat16)
+    else if (type == tyloi::tensor::kFloat16)
         dispatch(__half{}, __half{});
     else
         dispatch(uint16_t{}, __half{});
 }
 
-bool dense_bf16_input_supported(const ::tyloi::DenseTensor& input) {
+bool dense_bf16_input_supported(const tyloi::tensor::DenseTensor& input) {
     return input.defined() && input.is_cuda() && input.is_contiguous() && input.dim() >= 1 && input.size(-1) > 0 &&
            input.size(-1) < INT_MAX &&
-           (input.scalar_type() == ::tyloi::kFloat16 || input.scalar_type() == ::tyloi::kFloat32 ||
-            input.scalar_type() == ::tyloi::kBFloat16);
+           (input.scalar_type() == tyloi::tensor::kFloat16 || input.scalar_type() == tyloi::tensor::kFloat32 ||
+            input.scalar_type() == tyloi::tensor::kBFloat16);
 }
 
-bool dense_bf16_weight_supported(const ::tyloi::DenseTensor& weight, const ::tyloi::DenseTensor& input) {
+bool dense_bf16_weight_supported(const tyloi::tensor::DenseTensor& weight, const tyloi::tensor::DenseTensor& input) {
     return weight.defined() && weight.device() == input.device() && weight.is_contiguous() &&
-           weight.scalar_type() == ::tyloi::kBFloat16 && weight.dim() == 2 && weight.size(0) > 0 &&
+           weight.scalar_type() == tyloi::tensor::kBFloat16 && weight.dim() == 2 && weight.size(0) > 0 &&
            weight.size(0) <= INT_MAX && weight.size(1) == input.size(-1);
 }
 
-::tyloi::DenseTensor dense_bf16_output(const ::tyloi::DenseTensor& input, std::int64_t width) {
+tyloi::tensor::DenseTensor dense_bf16_output(const tyloi::tensor::DenseTensor& input, std::int64_t width) {
     auto shape = input.sizes().vec();
     shape.back() = width;
-    return ::tyloi::cuda::empty(
-        shape, input.options().dtype(input.scalar_type() == ::tyloi::kFloat32 ? ::tyloi::kFloat32 : ::tyloi::kFloat16));
+    return ::tyloi::cuda::empty(shape, input.options().dtype(input.scalar_type() == tyloi::tensor::kFloat32
+                                                                 ? tyloi::tensor::kFloat32
+                                                                 : tyloi::tensor::kFloat16));
 }
 
 template <int Rows, class Input>
@@ -422,19 +422,16 @@ __global__ void __launch_bounds__(256)
 
 } // namespace
 
-::tyloi::DenseTensor try_gr_bf16_prefill_projection_cuda(const ::tyloi::DenseTensor& input,
-                                                         const ::tyloi::DenseTensor& weight) {
+tyloi::tensor::DenseTensor try_gr_bf16_prefill_projection_cuda(const tyloi::tensor::DenseTensor& input,
+                                                               const tyloi::tensor::DenseTensor& weight) {
 
-    const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_GR_PREFILL_BF16");
-    if (setting && setting[0] == '0')
-        return {};
     // BF16 MMA has a 16-column output tile; smaller projections stay on
     // the existing path rather than paying a tensor-core staging round trip.
     if (!input.defined() || !weight.defined() || !input.is_cuda() || !weight.is_cuda() ||
-        input.device() != weight.device() || weight.scalar_type() != ::tyloi::kBFloat16 || weight.dim() != 2 ||
+        input.device() != weight.device() || weight.scalar_type() != tyloi::tensor::kBFloat16 || weight.dim() != 2 ||
         input.dim() < 1 || input.size(-1) <= 0 || weight.size(1) != input.size(-1) || weight.size(0) < 16 ||
         weight.size(0) > INT_MAX || weight.size(1) > INT_MAX ||
-        (input.scalar_type() != ::tyloi::kFloat32 && input.scalar_type() != ::tyloi::kBFloat16))
+        (input.scalar_type() != tyloi::tensor::kFloat32 && input.scalar_type() != tyloi::tensor::kBFloat16))
         return {};
     const auto rows = input.numel() / input.size(-1);
     if (rows <= 32 || rows > INT_MAX)
@@ -445,7 +442,7 @@ __global__ void __launch_bounds__(256)
     // Native BF16 tensor-core GEMM starts at compute capability 8.0.
     if (major < 8)
         return {};
-    auto x = input.to(::tyloi::kBFloat16).contiguous(), w = weight.contiguous();
+    auto x = input.to(tyloi::tensor::kBFloat16).contiguous(), w = weight.contiguous();
     // GEMM may select vectorized global loads; retain arbitrary input views.
     if (reinterpret_cast<std::uintptr_t>(x.data_ptr()) % 16)
         x = x.clone();
@@ -453,7 +450,7 @@ __global__ void __launch_bounds__(256)
         w = w.clone();
     auto shape = input.sizes().vec();
     shape.back() = weight.size(0);
-    auto output = ::tyloi::cuda::empty(shape, input.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::empty(shape, input.options().dtype(tyloi::tensor::kFloat32));
     const auto stream = mfq_get_current_cuda_stream(input.get_device());
     for (const auto& tensor : {x, w, output})
         mfq_cuda_record_stream(tensor, stream);
@@ -468,24 +465,15 @@ __global__ void __launch_bounds__(256)
         return {};
     if (status != CUBLAS_STATUS_SUCCESS)
         throw std::runtime_error("BF16 residual prefill GEMM failed");
-    static std::once_flag traced;
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1')
-        std::call_once(traced, [&] {
-            std::fprintf(
-                stderr,
-                "native_gr_prefill_bf16 actual_match=1 tokens=%lld rows=%lld columns=%lld fp32_accumulation=1\n",
-                static_cast<long long>(rows), static_cast<long long>(weight.size(0)),
-                static_cast<long long>(weight.size(1)));
-        });
     return output;
 }
 
-::tyloi::DenseTensor try_dense_f32_projection_cuda(const ::tyloi::DenseTensor& input,
-                                                   const ::tyloi::DenseTensor& weight) {
+tyloi::tensor::DenseTensor try_dense_f32_projection_cuda(const tyloi::tensor::DenseTensor& input,
+                                                         const tyloi::tensor::DenseTensor& weight) {
 
     if (!input.defined() || !weight.defined() || !input.is_cuda() || input.device() != weight.device() ||
-        !input.is_contiguous() || !weight.is_contiguous() || input.scalar_type() != ::tyloi::kFloat32 ||
-        weight.scalar_type() != ::tyloi::kFloat32 || input.dim() < 1 || weight.dim() != 2 || input.size(-1) < 1 ||
+        !input.is_contiguous() || !weight.is_contiguous() || input.scalar_type() != tyloi::tensor::kFloat32 ||
+        weight.scalar_type() != tyloi::tensor::kFloat32 || input.dim() < 1 || weight.dim() != 2 || input.size(-1) < 1 ||
         input.size(-1) != weight.size(1) || weight.size(0) < 1 || weight.size(0) > INT_MAX || weight.size(1) > INT_MAX)
         return {};
     const auto rows = input.numel() / input.size(-1);
@@ -523,11 +511,6 @@ __global__ void __launch_bounds__(256)
         kernel<<<dim3(unsigned((weight.size(0) + 1) / 2), tiles), 256, 0, stream.stream()>>>(
             input.data_ptr<float>(), weight.data_ptr<float>(), output.data_ptr<float>(), int(weight.size(1)),
             int(weight.size(0)), int(rows));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream.stream(), "dense_f32_projection", reinterpret_cast<const void*>(kernel),
-                "M=" + std::to_string(rows) + " N=" + std::to_string(weight.size(0)) +
-                    " K=" + std::to_string(weight.size(1)) + " output_tile=2 query_tiles=" + std::to_string(tiles));
     };
     switch (columns) {
     case 1:
@@ -559,8 +542,8 @@ __global__ void __launch_bounds__(256)
     return output;
 }
 
-::tyloi::DenseTensor try_dense_bf16_projection_cuda(const ::tyloi::DenseTensor& input,
-                                                    const ::tyloi::DenseTensor& weight) {
+tyloi::tensor::DenseTensor try_dense_bf16_projection_cuda(const tyloi::tensor::DenseTensor& input,
+                                                          const tyloi::tensor::DenseTensor& weight) {
 
     if (!dense_bf16_input_supported(input) || !dense_bf16_weight_supported(weight, input))
         return {};
@@ -587,43 +570,42 @@ __global__ void __launch_bounds__(256)
         kernel<<<unsigned(weight.size(0)), 128, 0, stream>>>(
             static_cast<const Input*>(input.data_ptr()), static_cast<const uint16_t*>(weight.data_ptr()),
             static_cast<Output*>(output.data_ptr()), int(weight.size(1)), int(weight.size(0)), int(rows));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, "dense_bf16_projection", reinterpret_cast<const void*>(kernel),
-                                                "M=" + std::to_string(rows) + " N=" + std::to_string(weight.size(0)) +
-                                                    " K=" + std::to_string(weight.size(1)) +
-                                                    " packed_pairs=" + std::to_string(packed));
     };
     dispatch_dense_bf16(int(rows), input.scalar_type(), launch);
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
     return output;
 }
 
-::tyloi::DenseTensor dense_indexed_projection_cuda(const ::tyloi::DenseTensor& input,
-                                                   const ::tyloi::DenseTensor& addresses,
-                                                   const ::tyloi::DenseTensor& ids, const ::tyloi::DenseTensor& groups,
-                                                   ::tyloi::ScalarType weight_type, std::int64_t outputs) {
+tyloi::tensor::DenseTensor dense_indexed_projection_cuda(const tyloi::tensor::DenseTensor& input,
+                                                         const tyloi::tensor::DenseTensor& addresses,
+                                                         const tyloi::tensor::DenseTensor& ids,
+                                                         const tyloi::tensor::DenseTensor& groups,
+                                                         tyloi::tensor::ScalarType weight_type, std::int64_t outputs) {
     using namespace tyloi;
-    const auto floating = [](ScalarType type) { return type == kFloat16 || type == kBFloat16 || type == kFloat32; };
+    const auto floating = [](tyloi::tensor::ScalarType type) {
+        return type == tyloi::tensor::kFloat16 || type == tyloi::tensor::kBFloat16 || type == tyloi::tensor::kFloat32;
+    };
     if (!input.defined() || !input.is_cuda() || (input.dim() != 2 && input.dim() != 3) ||
         !floating(input.scalar_type()) || !floating(weight_type) || input.size(-1) <= 0 ||
         input.size(-1) > INT_MAX - 1 || outputs <= 0 || outputs > INT_MAX || !addresses.defined() ||
-        addresses.device() != input.device() || !addresses.is_contiguous() || addresses.scalar_type() != kInt64 ||
-        addresses.dim() != 1 || addresses.numel() <= 0 || !ids.defined() || ids.device() != input.device() ||
-        ids.dim() != 2 || (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) ||
+        addresses.device() != input.device() || !addresses.is_contiguous() ||
+        addresses.scalar_type() != tyloi::tensor::kInt64 || addresses.dim() != 1 || addresses.numel() <= 0 ||
+        !ids.defined() || ids.device() != input.device() || ids.dim() != 2 ||
+        (ids.scalar_type() != tyloi::tensor::kInt32 && ids.scalar_type() != tyloi::tensor::kInt64) ||
         ids.size(0) != input.size(0) || ids.size(0) <= 0 || ids.size(1) <= 0 || ids.size(1) > INT_MAX ||
         (input.dim() == 3 && input.size(1) != ids.size(1)) || ids.numel() > INT64_MAX / outputs)
         throw std::invalid_argument("invalid floating indexed expert projection");
     // Descriptors come from the shared route-group producer and contain valid route slots.
-    if (groups.defined() &&
-        (groups.device() != input.device() || !groups.is_contiguous() || groups.scalar_type() != kUInt8 ||
-         groups.dim() != 1 || reinterpret_cast<std::uintptr_t>(groups.data_ptr()) % alignof(cuda::RouteGroup) != 0 ||
-         std::size_t(ids.numel()) >= SIZE_MAX / sizeof(cuda::RouteGroup) ||
-         groups.nbytes() < (std::size_t(ids.numel()) + 1) * sizeof(cuda::RouteGroup)))
+    if (groups.defined() && (groups.device() != input.device() || !groups.is_contiguous() ||
+                             groups.scalar_type() != tyloi::tensor::kUInt8 || groups.dim() != 1 ||
+                             reinterpret_cast<std::uintptr_t>(groups.data_ptr()) % alignof(cuda::RouteGroup) != 0 ||
+                             std::size_t(ids.numel()) >= SIZE_MAX / sizeof(cuda::RouteGroup) ||
+                             groups.nbytes() < (std::size_t(ids.numel()) + 1) * sizeof(cuda::RouteGroup)))
         throw std::invalid_argument("invalid floating indexed expert groups");
     const MfqCudaGuard guard(input.get_device());
     const auto stream = mfq_get_current_cuda_stream(input.get_device());
     auto x = input.to(weight_type).contiguous();
-    auto indices = ids.to(kInt64).contiguous();
+    auto indices = ids.to(tyloi::tensor::kInt64).contiguous();
     auto output = cuda::zeros({ids.size(0), ids.size(1), outputs}, input.options().dtype(weight_type));
     for (const auto& tensor : {x, addresses, indices, groups, output})
         if (tensor.defined())
@@ -638,15 +620,10 @@ __global__ void __launch_bounds__(256)
             static_cast<const T*>(x.data_ptr()), addresses.data_ptr<std::uint64_t>(), indices.data_ptr<std::int64_t>(),
             groups.defined() ? groups.data_ptr<cuda::RouteGroup>() : nullptr, static_cast<T*>(output.data_ptr()),
             int(input.size(-1)), int(outputs), ids.numel(), int(ids.size(1)), addresses.numel(), input.dim() == 3);
-        if (cuda::dispatch_trace::enabled())
-            cuda::dispatch_trace::record(stream.stream(), "floating_indexed_experts",
-                                         reinterpret_cast<const void*>(kernel),
-                                         "M=" + std::to_string(ids.size(0)) + " routes=" + std::to_string(ids.size(1)) +
-                                             " grouped=" + std::to_string(groups.defined()));
     };
-    if (weight_type == kFloat32)
+    if (weight_type == tyloi::tensor::kFloat32)
         launch(float{});
-    else if (weight_type == kFloat16)
+    else if (weight_type == tyloi::tensor::kFloat16)
         launch(__half{});
     else
         launch(std::uint16_t{});
@@ -654,8 +631,9 @@ __global__ void __launch_bounds__(256)
     return output;
 }
 
-bool try_dense_bf16_projection_group_cuda(const ::tyloi::DenseTensor& input, std::span<const ::tyloi::Tensor> weights,
-                                          std::span<::tyloi::DenseTensor> outputs) {
+bool try_dense_bf16_projection_group_cuda(const tyloi::tensor::DenseTensor& input,
+                                          std::span<const tyloi::tensor::Tensor> weights,
+                                          std::span<tyloi::tensor::DenseTensor> outputs) {
     if (weights.size() != outputs.size() || weights.size() < 2 || !dense_bf16_input_supported(input))
         return false;
     const auto width = int(input.size(-1));
@@ -667,7 +645,7 @@ bool try_dense_bf16_projection_group_cuda(const ::tyloi::DenseTensor& input, std
     std::size_t count = 0;
     unsigned blocks = 0;
     for (std::size_t i = 0; i < weights.size() && count < indices.size(); ++i) {
-        const auto* weight = weights[i].representation<::tyloi::DenseTensor>();
+        const auto* weight = weights[i].representation<tyloi::tensor::DenseTensor>();
         if (outputs[i].defined() || !weight || !dense_bf16_weight_supported(*weight, input) ||
             weight->size(0) > INT_MAX - blocks)
             continue;
@@ -702,32 +680,27 @@ bool try_dense_bf16_projection_group_cuda(const ::tyloi::DenseTensor& input, std
                                 : dense_bf16_projection_group_kernel<decltype(capacity)::value, Input, Output, false>;
         kernel<<<blocks, 128, 0, stream.stream()>>>(static_cast<const Input*>(input.data_ptr()), group, width,
                                                     int(rows));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream.stream(), "dense_bf16_projection_group",
-                                                reinterpret_cast<const void*>(kernel),
-                                                "M=" + std::to_string(rows) + " matrices=" + std::to_string(count));
     });
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
     return true;
 }
 
-static std::vector<::tyloi::DenseTensor> gr_bf16_activated_projections_cuda(const ::tyloi::DenseTensor& input,
-                                                                            const ::tyloi::DenseTensor& down,
-                                                                            const ::tyloi::DenseTensor& injection,
-                                                                            int64_t streams) {
+static std::vector<tyloi::tensor::DenseTensor>
+gr_bf16_activated_projections_cuda(const tyloi::tensor::DenseTensor& input, const tyloi::tensor::DenseTensor& down,
+                                   const tyloi::tensor::DenseTensor& injection, int64_t streams) {
 
     const auto& weight = down.defined() ? down : injection;
     if (streams < 1 || streams > INT_MAX || !input.is_cuda() || !input.is_contiguous() || input.dim() < 1 ||
         input.size(-1) < 1 || input.size(-1) > INT_MAX || input.numel() / input.size(-1) < 1 ||
         input.numel() / input.size(-1) > 6 ||
-        (input.scalar_type() != ::tyloi::kFloat16 && input.scalar_type() != ::tyloi::kFloat32) || !weight.defined() ||
-        !weight.is_cuda() || !weight.is_contiguous() || weight.device() != input.device() ||
-        weight.scalar_type() != ::tyloi::kBFloat16 || weight.dim() != 2 || weight.size(0) < 1 ||
+        (input.scalar_type() != tyloi::tensor::kFloat16 && input.scalar_type() != tyloi::tensor::kFloat32) ||
+        !weight.defined() || !weight.is_cuda() || !weight.is_contiguous() || weight.device() != input.device() ||
+        weight.scalar_type() != tyloi::tensor::kBFloat16 || weight.dim() != 2 || weight.size(0) < 1 ||
         weight.size(0) > INT_MAX || weight.size(1) != input.size(-1))
         return {};
     if (injection.defined() &&
         (!injection.is_cuda() || !injection.is_contiguous() || injection.device() != input.device() ||
-         injection.scalar_type() != ::tyloi::kBFloat16 || injection.dim() != 2 || injection.size(0) != streams ||
+         injection.scalar_type() != tyloi::tensor::kBFloat16 || injection.dim() != 2 || injection.size(0) != streams ||
          injection.size(1) != input.size(-1) || (down.defined() && down.size(0) > INT_MAX - streams)))
         return {};
     const MfqCudaGuard guard(input.device());
@@ -735,11 +708,12 @@ static std::vector<::tyloi::DenseTensor> gr_bf16_activated_projections_cuda(cons
               rows = int(input.numel() / width);
     auto shape = input.sizes().vec();
     shape.back() = rank;
-    auto output = rank ? ::tyloi::cuda::empty(shape, input.options().dtype(::tyloi::kFloat32)) : ::tyloi::DenseTensor{};
-    ::tyloi::DenseTensor gates;
+    auto output = rank ? ::tyloi::cuda::empty(shape, input.options().dtype(tyloi::tensor::kFloat32))
+                       : tyloi::tensor::DenseTensor{};
+    tyloi::tensor::DenseTensor gates;
     if (injection.defined()) {
         shape.back() = streams;
-        gates = ::tyloi::cuda::empty(shape, input.options().dtype(::tyloi::kFloat32));
+        gates = ::tyloi::cuda::empty(shape, input.options().dtype(tyloi::tensor::kFloat32));
     }
     const auto launch = [&](auto capacity, auto type) {
         using Input = decltype(type);
@@ -750,15 +724,9 @@ static std::vector<::tyloi::DenseTensor> gr_bf16_activated_projections_cuda(cons
                 output.defined() ? output.data_ptr<float>() : nullptr, width, rank, int(streams),
                 gates.defined() ? static_cast<const uint16_t*>(injection.data_ptr()) : nullptr,
                 gates.defined() ? gates.data_ptr<float>() : nullptr);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                mfq_current_cuda_stream(),
-                rank ? (gates.defined() ? "gr_bf16_down_silu_injection" : "gr_bf16_down_silu") : "gr_bf16_injection",
-                reinterpret_cast<const void*>(gr_bf16_down_kernel<decltype(capacity)::value, Input>),
-                "M=" + std::to_string(rows) + " N=" + std::to_string(rank) + " K=" + std::to_string(width));
     };
     const auto types = [&](auto capacity) {
-        if (input.scalar_type() == ::tyloi::kFloat16)
+        if (input.scalar_type() == tyloi::tensor::kFloat16)
             launch(capacity, __half{});
         else
             launch(capacity, float{});
@@ -787,39 +755,40 @@ static std::vector<::tyloi::DenseTensor> gr_bf16_activated_projections_cuda(cons
     return {output, gates};
 }
 
-std::vector<::tyloi::DenseTensor> try_gr_bf16_down_injection_cuda(const ::tyloi::DenseTensor& input,
-                                                                  const ::tyloi::DenseTensor& weight,
-                                                                  const ::tyloi::DenseTensor& injection,
-                                                                  int64_t streams) {
+std::vector<tyloi::tensor::DenseTensor> try_gr_bf16_down_injection_cuda(const tyloi::tensor::DenseTensor& input,
+                                                                        const tyloi::tensor::DenseTensor& weight,
+                                                                        const tyloi::tensor::DenseTensor& injection,
+                                                                        int64_t streams) {
     if (!weight.defined())
         return {};
     return gr_bf16_activated_projections_cuda(input, weight, injection, streams);
 }
 
-::tyloi::DenseTensor try_gr_bf16_injection_cuda(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight,
-                                                int64_t streams) {
+tyloi::tensor::DenseTensor try_gr_bf16_injection_cuda(const tyloi::tensor::DenseTensor& input,
+                                                      const tyloi::tensor::DenseTensor& weight, int64_t streams) {
     auto projected = gr_bf16_activated_projections_cuda(input, {}, weight, streams);
-    return projected.empty() ? ::tyloi::DenseTensor{} : projected[1];
+    return projected.empty() ? tyloi::tensor::DenseTensor{} : projected[1];
 }
 
-::tyloi::DenseTensor try_gr_bf16_down_cuda(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight,
-                                           int64_t streams) {
+tyloi::tensor::DenseTensor try_gr_bf16_down_cuda(const tyloi::tensor::DenseTensor& input,
+                                                 const tyloi::tensor::DenseTensor& weight, int64_t streams) {
     auto result = try_gr_bf16_down_injection_cuda(input, weight, {}, streams);
-    return result.empty() ? ::tyloi::DenseTensor{} : result[0];
+    return result.empty() ? tyloi::tensor::DenseTensor{} : result[0];
 }
 
-::tyloi::DenseTensor try_gr_bf16_up_mix_cuda(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& normalized,
-                                             const ::tyloi::DenseTensor& weight, int64_t streams) {
+tyloi::tensor::DenseTensor try_gr_bf16_up_mix_cuda(const tyloi::tensor::DenseTensor& input,
+                                                   const tyloi::tensor::DenseTensor& normalized,
+                                                   const tyloi::tensor::DenseTensor& weight, int64_t streams) {
     if (auto output = try_gr_bf16_prefill_mix(input, normalized, weight, streams); output.defined())
         return output;
 
     if (streams < 1 || streams > INT_MAX || !input.is_cuda() || !input.is_contiguous() || input.dim() < 1 ||
         input.size(-1) < 1 || input.size(-1) > INT_MAX || input.numel() / input.size(-1) < 1 ||
-        input.numel() / input.size(-1) > 6 || input.scalar_type() != ::tyloi::kFloat32 || !normalized.is_cuda() ||
+        input.numel() / input.size(-1) > 6 || input.scalar_type() != tyloi::tensor::kFloat32 || !normalized.is_cuda() ||
         !normalized.is_contiguous() || normalized.device() != input.device() ||
-        (normalized.scalar_type() != ::tyloi::kFloat16 && normalized.scalar_type() != ::tyloi::kFloat32) ||
+        (normalized.scalar_type() != tyloi::tensor::kFloat16 && normalized.scalar_type() != tyloi::tensor::kFloat32) ||
         !weight.is_cuda() || !weight.is_contiguous() || weight.device() != input.device() ||
-        weight.scalar_type() != ::tyloi::kBFloat16 || weight.dim() != 2 || weight.size(0) < streams ||
+        weight.scalar_type() != tyloi::tensor::kBFloat16 || weight.dim() != 2 || weight.size(0) < streams ||
         weight.size(0) > INT_MAX || weight.size(0) % streams || weight.size(1) != input.size(-1))
         return {};
     const int rank = int(weight.size(1)), hidden = int(weight.size(0) / streams), rows = int(input.numel() / rank);
@@ -837,14 +806,9 @@ std::vector<::tyloi::DenseTensor> try_gr_bf16_down_injection_cuda(const ::tyloi:
             <<<(hidden + 7) / 8, 256, 0, mfq_current_cuda_stream()>>>(
                 input.data_ptr<float>(), normalized.data_ptr<Normalized>(),
                 static_cast<const uint16_t*>(weight.data_ptr()), output.data_ptr<float>(), rank, hidden, int(streams));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                mfq_current_cuda_stream(), "gr_bf16_up_mix",
-                reinterpret_cast<const void*>(gr_bf16_up_mix_kernel<decltype(capacity)::value, Normalized>),
-                "M=" + std::to_string(rows) + " N=" + std::to_string(weight.size(0)) + " K=" + std::to_string(rank));
     };
     const auto types = [&](auto capacity) {
-        if (normalized.scalar_type() == ::tyloi::kFloat16)
+        if (normalized.scalar_type() == tyloi::tensor::kFloat16)
             launch(capacity, __half{});
         else
             launch(capacity, float{});
@@ -873,8 +837,8 @@ std::vector<::tyloi::DenseTensor> try_gr_bf16_down_injection_cuda(const ::tyloi:
     return output;
 }
 
-::tyloi::DenseTensor prepare_gr_dense_vector_right(const ::tyloi::DenseTensor& right) {
-    if (!(right.is_cuda() && right.dim() == 2 && right.scalar_type() == ::tyloi::kFloat32 && right.size(0) > 0 &&
+tyloi::tensor::DenseTensor prepare_gr_dense_vector_right(const tyloi::tensor::DenseTensor& right) {
+    if (!(right.is_cuda() && right.dim() == 2 && right.scalar_type() == tyloi::tensor::kFloat32 && right.size(0) > 0 &&
           right.size(0) % 4 == 0 && right.size(1) > 0 && right.size(1) <= 4))
         throw std::runtime_error("vector residual injection requires F32 [4*k, 1..4] weights");
     return right.reshape({right.size(0) / 4, 4, right.size(1)}).transpose(1, 2).contiguous();

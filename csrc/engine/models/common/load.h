@@ -119,14 +119,14 @@ void load_attention_mixer(Block& block, Loader& ops, const ModelConfig& config, 
     block.norm_weight_offset = norm_offset;
     block.attention_output_gate = output_gate;
     block.no_rope = config.positional_encoding == PositionalEncoding::none;
-    block.attn_norm = ::tyloi::Tensor(ops.dense(prefix + "attention.norm.weight"));
+    block.attn_norm = tensor::Tensor(ops.dense(prefix + "attention.norm.weight"));
     const auto attention = prefix + "attention.";
     ops.qkv(block, {attention + "query.weight", attention + "key.weight", attention + "value.weight"});
     ops.output(block, attention + "output.weight");
     if (ops.has(attention + "query_norm.weight"))
-        block.q_norm = ::tyloi::Tensor(ops.dense(attention + "query_norm.weight"));
+        block.q_norm = tensor::Tensor(ops.dense(attention + "query_norm.weight"));
     if (ops.has(attention + "key_norm.weight"))
-        block.k_norm = ::tyloi::Tensor(ops.dense(attention + "key_norm.weight"));
+        block.k_norm = tensor::Tensor(ops.dense(attention + "key_norm.weight"));
 }
 
 template <class Block, class Loader>
@@ -138,8 +138,10 @@ void load_full_attention(Block& block, Loader& ops, const ModelConfig& config, i
 
 } // namespace tyloi::models
 
+namespace tyloi::weights {
 struct ParallelConfig;
 struct LayerPlacementConfig;
+} // namespace tyloi::weights
 namespace tyloi {
 class ModelSource;
 }
@@ -155,27 +157,28 @@ struct TransformerWeightLoader {
     bool keep_quantized_router = false;
 
     bool has(const std::string& name) const;
-    ::tyloi::Tensor dense(const std::string& name) const;
-    ::tyloi::Tensor router_parameter(const std::string& name) const;
-    ::tyloi::Tensor linear(const std::string& name) const;
-    std::vector<::tyloi::Tensor> projections(const std::vector<std::string>& names) const;
-    std::vector<::tyloi::Tensor> gate_up(const std::vector<std::string>& names, const ::tyloi::Tensor& down) const;
+    tyloi::tensor::Tensor dense(const std::string& name) const;
+    tyloi::tensor::Tensor router_parameter(const std::string& name) const;
+    tyloi::tensor::Tensor linear(const std::string& name) const;
+    std::vector<tyloi::tensor::Tensor> projections(const std::vector<std::string>& names) const;
+    std::vector<tyloi::tensor::Tensor> gate_up(const std::vector<std::string>& names,
+                                               const tyloi::tensor::Tensor& down) const;
     void qkv(tyloi::models::FullAttention& attention, const std::vector<std::string>& names) const;
     void output(tyloi::models::FullAttention& attention, const std::string& name) const;
     void important_neurons(int64_t hidden, int64_t intermediate, tyloi::models::Mlp& ffn, const std::string& down,
                            const std::string& gate, const std::string& up) const;
-    ::tyloi::Tensor expert(tyloi::models::ExpertProjection projection, const std::string& name, int layer) const;
-    ::tyloi::Tensor headwise(const std::string& name) const;
-    static std::vector<std::int64_t> shape(const ::tyloi::DenseTensor& value);
-    static int64_t elements(const ::tyloi::DenseTensor& value);
-    static auto shape(const ::tyloi::Tensor& value) {
+    tyloi::tensor::Tensor expert(tyloi::models::ExpertProjection projection, const std::string& name, int layer) const;
+    tyloi::tensor::Tensor headwise(const std::string& name) const;
+    static std::vector<std::int64_t> shape(const tyloi::tensor::DenseTensor& value);
+    static int64_t elements(const tyloi::tensor::DenseTensor& value);
+    static auto shape(const tyloi::tensor::Tensor& value) {
         std::vector<int64_t> result;
         if (value)
             for (int64_t i = 0; i < value.dim(); ++i)
                 result.push_back(value.size(i));
         return result;
     }
-    static int64_t elements(const ::tyloi::Tensor& value) { return value ? value.numel() : 0; }
+    static int64_t elements(const tyloi::tensor::Tensor& value) { return value ? value.numel() : 0; }
 };
 struct MoeWeightLoadOptions {
     int layer;
@@ -194,6 +197,6 @@ namespace tyloi::models {
 std::string configure_yarn(tyloi::ops::YarnScaling& yarn, bool extend, std::string definition,
                            std::string_view backbone, int64_t context);
 
-void validate_native_placement(const ParallelConfig&, const LayerPlacementConfig&, int gpu_layers);
+void validate_native_placement(const weights::ParallelConfig&, const weights::LayerPlacementConfig&, int gpu_layers);
 
 } // namespace tyloi::models

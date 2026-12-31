@@ -1,13 +1,13 @@
-import { watchLoadProgress } from '../../inference/load-progress.ts';
-import { waitWithSignal } from '../../inference/wait.ts';
+import type { LoadProgress } from '../../shared/contracts/format/load-progress.ts';
+import { waitWithSignal } from '../../shared/inference/wait.ts';
 import { randomUUID } from 'node:crypto';
-import type { InferenceService } from '../../inference/service.ts';
-import { ServerError } from '../../inference/errors.ts';
-import { coreReads } from './page-reads.js';
-import type { Listener, RpcHandler } from './types.js';
-import { studioReads } from './studio-reads.js';
-import { Operations } from './operations.js';
-import type { Model } from '../../inference/models/model.ts';
+import type { InferenceService } from '../../shared/inference/service.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
+import { coreReads } from './page-reads.ts';
+import type { Listener, RpcHandler } from './types.ts';
+import { studioReads } from './studio-reads.ts';
+import { Operations } from './operations.ts';
+import type { Model } from '../../shared/inference/models/model.ts';
 
 import {
   isRpcMethod,
@@ -16,8 +16,8 @@ import {
   type RpcInputs,
   type RpcMethod,
   type RpcValues,
-} from '../../contracts/rpc/schema.ts';
-import { incompleteWrite } from '../../contracts/rpc/outcomes.ts';
+} from '../../shared/contracts/rpc/schema.ts';
+import { incompleteWrite } from '../../shared/contracts/rpc/outcomes.ts';
 
 type Handlers = {
   [K in RpcMethod]: (
@@ -41,6 +41,33 @@ function validPayload(value: unknown) {
   } catch {
     return false;
   }
+}
+
+// A phase can report the same position twice at a layer transition. Only new
+// progress extends the maintenance deadline.
+function watchLoadProgress(timer: ReturnType<typeof setTimeout>) {
+  let layers = 0;
+  let experts = 0;
+  return (frame: Partial<LoadProgress>): frame is LoadProgress => {
+    const { completed, total, phase } = frame;
+    if (
+      completed === undefined ||
+      total === undefined ||
+      !Number.isSafeInteger(completed) ||
+      !Number.isSafeInteger(total) ||
+      completed < 0 ||
+      total <= 0 ||
+      completed > total ||
+      (phase !== undefined && phase !== 'experts')
+    )
+      return false;
+    if (phase === 'experts' ? completed > experts : completed > layers) {
+      if (phase === 'experts') experts = completed;
+      else layers = completed;
+      timer.refresh();
+    }
+    return true;
+  };
 }
 
 interface LoadWatch {
@@ -158,7 +185,7 @@ export function createRpcHandler(
     }),
     'models/configure': withModel((model, payload) => model.configure(payload.options)),
     'models/load-plan': withModel((model, payload, signal) =>
-      model.loadPlan(payload.options, undefined, signal),
+      model.loadPlan(payload.options, signal),
     ),
     'models/analysis': withModel(async (model, p, signal) =>
       checked('models/analysis', p, await model.analysis(signal)),

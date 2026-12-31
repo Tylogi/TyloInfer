@@ -5,16 +5,16 @@
 #include <utility>
 
 namespace tyloi::ops {
-EngramWeights engram_weights(const Tensor& projection, const Tensor& query, const Tensor& key) {
-    Tensor product{DenseTensor{}};
+EngramWeights engram_weights(const tensor::Tensor& projection, const tensor::Tensor& query, const tensor::Tensor& key) {
+    tensor::Tensor product{tensor::DenseTensor{}};
     const MfqCudaGuard guard(query.device());
-    auto q = query.dense().to(kFloat32).contiguous();
-    auto k = key.dense().to(kFloat32).contiguous();
+    auto q = query.dense().to(tensor::kFloat32).contiguous();
+    auto k = key.dense().to(tensor::kFloat32).contiguous();
     product.dense() = (q * k).contiguous();
     return {projection, std::move(product)};
 }
-Tensor engram_select(const Tensor& hidden, const Tensor& text_rows) {
-    Tensor result{DenseTensor{}};
+tensor::Tensor engram_select(const tensor::Tensor& hidden, const tensor::Tensor& text_rows) {
+    tensor::Tensor result{tensor::DenseTensor{}};
     const auto& x = hidden.dense();
     const MfqCudaGuard guard(x.device());
     if (!text_rows.defined() || !text_rows.numel()) {
@@ -25,9 +25,9 @@ Tensor engram_select(const Tensor& hidden, const Tensor& text_rows) {
     result.dense() = flat.index_select(1, text_rows.dense()).contiguous();
     return result;
 }
-Tensor engram(const Tensor& hidden, const Tensor& selected, const Tensor& gathered, const EngramWeights& weights,
-              double eps, const Tensor& text_rows) {
-    Tensor result{DenseTensor{}}, projected{DenseTensor{}}, gated{DenseTensor{}};
+tensor::Tensor engram(const tensor::Tensor& hidden, const tensor::Tensor& selected, const tensor::Tensor& gathered,
+                      const EngramWeights& weights, double eps, const tensor::Tensor& text_rows) {
+    tensor::Tensor result{tensor::DenseTensor{}}, projected{tensor::DenseTensor{}}, gated{tensor::DenseTensor{}};
     const auto& x = hidden.dense();
     const MfqCudaGuard guard(x.device());
     if (text_rows.defined() && !text_rows.numel()) {

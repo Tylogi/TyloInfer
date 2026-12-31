@@ -1,4 +1,4 @@
-// Adapted from Strata (MIT); see LICENSES/Strata-MIT.txt.
+// Adapted from Strata (MIT); see NOTICE.
 #include "engine/backends/cuda/native/vmm.h"
 
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)

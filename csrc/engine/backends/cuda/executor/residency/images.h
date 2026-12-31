@@ -20,10 +20,10 @@ struct RoutedUpload {
     std::span<std::byte> host, device;
     std::span<std::uint64_t> addresses;
     const std::byte* mapped_host;
-    std::vector<HostCopy>& packing;
+    std::vector<memory::HostCopy>& packing;
     RoutedUploadSlots* slots = nullptr;
     std::size_t arena_offset = 0;
-    DenseTensor backing;
+    tensor::DenseTensor backing;
 };
 
 struct RoutedImages::Fences {

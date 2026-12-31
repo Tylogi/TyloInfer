@@ -1,6 +1,5 @@
 #include "qsa_kv_offload_cases.h"
 #include "execution_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 
 #include <exception>

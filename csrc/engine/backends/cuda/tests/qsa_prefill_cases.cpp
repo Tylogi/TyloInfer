@@ -5,7 +5,6 @@
 #include "qsa_placement_fixture.h"
 #include "attention_runtime_fixture.h"
 #include "attention_window_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 
 #include <filesystem>
 #include <iostream>
@@ -24,26 +23,14 @@ void qsa_history_prime_case() {
         tyloi::cuda::test::qsa_placement::Directory directory("qsa-history-prime-test");
         TestExecution execution;
         constexpr int hidden = 32, heads = 4, kv = 2, width = 32, iw = 8, ih = 2, pool = 4, maximum = 512, budget = 64;
-        tyloi::ops::QsaConfig cfg{heads,
-                                  kv,
-                                  width,
-                                  ih,
-                                  iw,
-                                  pool,
-                                  budget,
-                                  maximum,
-                                  1e-6,
-                                  std::min(width, 8),
-                                  10000.,
-                                  {},
-                                  false,
-                                  {},
-                                  execution.device,
-                                  cuda_kv_quantization()};
+        tyloi::ops::QsaConfig cfg{heads,  kv,     width,   ih,   iw,
+                                  pool,   budget, maximum, 1e-6, std::min(width, 8),
+                                  10000., {},     false,   {},   execution.device,
+                                  {}};
         auto weights = qsa_offload::make_weights(hidden, cfg);
         std::shared_ptr<KvMemoryManager> memory;
         if (mode) {
-            tyloi::engine::KvOptions policy;
+            tyloi::memory::KvOptions policy;
             policy.placement = mode == 1 ? "auto" : "auto_ssd";
             policy.budget_policy = true;
             const auto layout = tyloi::cuda::test::qsa_placement::layout(cfg);
@@ -64,7 +51,7 @@ void qsa_history_prime_case() {
         auto inputs = data({1, maximum, hidden}, 17, .4f);
         int64_t offset = 0;
         for (int tokens : {17, 128, 257}) {
-            auto positions = tb::arange(offset, offset + tokens, inputs.options().dtype(tyloi::kInt64));
+            auto positions = tb::arange(offset, offset + tokens, inputs.options().dtype(tensor::kInt64));
             auto full = tb::arange(offset + tokens, positions.options());
             auto x = inputs.narrow(1, offset, tokens);
             oracle.forward(x, positions, full, true);
@@ -78,12 +65,12 @@ void qsa_history_prime_case() {
                 std::size_t bytes = 0;
                 actual.capture_session(a, offset, bytes);
                 oracle.capture_session(b, offset, bytes);
-                equal(a.keys ? a.keys.dense() : DenseTensor{}, b.keys ? b.keys.dense() : DenseTensor{},
+                equal(a.keys ? a.keys.dense() : tensor::DenseTensor{}, b.keys ? b.keys.dense() : tensor::DenseTensor{},
                       "history priming keys", 0, 0);
-                equal(a.values ? a.values.dense() : DenseTensor{}, b.values ? b.values.dense() : DenseTensor{},
-                      "history priming values", 0, 0);
-                equal(a.index ? a.index.dense() : DenseTensor{}, b.index ? b.index.dense() : DenseTensor{},
-                      "history priming index", 0, 0);
+                equal(a.values ? a.values.dense() : tensor::DenseTensor{},
+                      b.values ? b.values.dense() : tensor::DenseTensor{}, "history priming values", 0, 0);
+                equal(a.index ? a.index.dense() : tensor::DenseTensor{},
+                      b.index ? b.index.dense() : tensor::DenseTensor{}, "history priming index", 0, 0);
             }
             auto next = tb::arange(offset, offset + 1, positions.options());
             actual.prepare_graph(full, maximum);
@@ -108,7 +95,7 @@ void qsa_history_prime_case() {
         }
         actual.truncate(65);
         oracle.truncate(65);
-        auto positions = tb::arange(65, 73, inputs.options().dtype(tyloi::kInt64));
+        auto positions = tb::arange(65, 73, inputs.options().dtype(tensor::kInt64));
         auto full = tb::arange(73, positions.options()), x = inputs.narrow(1, 65, 8);
         equal(actual.forward(x, positions, full, true), oracle.forward(x, positions, full, true),
               "history priming rollback and continuation");

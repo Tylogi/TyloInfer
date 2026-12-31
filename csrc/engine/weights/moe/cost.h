@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::weights {
 class MoeCpuCostModel {
   public:
     // Three projection compatibility identities plus the repeated-row count.
@@ -215,4 +215,4 @@ MoeDispatchPlan plan_moe_dispatch(const std::vector<std::int32_t>& ids, int expe
             plan.kinds[position] = group.kind;
     return plan;
 }
-} // namespace tyloi
+} // namespace tyloi::weights

@@ -2,7 +2,7 @@
 
 #include "engine/tensor/encoding/bytes.h"
 
-namespace tyloi::dense {
+namespace tyloi::encoding::dense {
 
 std::vector<std::byte> prefix(const std::vector<std::int64_t>& shape) {
     std::vector<std::byte> result;
@@ -14,4 +14,4 @@ std::vector<std::byte> prefix(const std::vector<std::int64_t>& shape) {
     return result;
 }
 
-} // namespace tyloi::dense
+} // namespace tyloi::encoding::dense

@@ -22,7 +22,8 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::weights {
+
 struct MoeCacheKey {
     int source = -1;
     int cohort = -1;
@@ -81,6 +82,7 @@ class MoeCacheSlotBook {
     bool replacement_valid(const Replacement& change) const;
     bool commit_replace(Replacement& change);
     void rollback_replace(Replacement& change);
+
   private:
     struct Slot {
         std::optional<MoeCacheKey> key;
@@ -109,17 +111,11 @@ struct MoeArenaDemand {
 };
 std::unordered_map<std::string, int> plan_moe_arena_slots(int64_t budget_bytes,
                                                           const std::vector<MoeArenaDemand>& demands);
-} // namespace tyloi
-
-namespace tyloi::engine {
 inline constexpr std::uint64_t expert_usage_interval = 4;
 inline constexpr float expert_usage_retention = .7f;
 inline constexpr float expert_replacement_margin = 1.5f;
 inline constexpr float expert_min_admission_heat = 2.f;
 inline constexpr std::size_t expert_replacements_per_window = 96;
-} // namespace tyloi::engine
-
-namespace tyloi {
 class MoeResidencyRanker {
   public:
     struct Expert {
@@ -140,7 +136,7 @@ class MoeResidencyRanker {
         void add(Expert expert, float heat, int placement) {
             if (placement == 1)
                 hot_.push_back({expert, heat});
-            else if (placement == 0 && heat >= engine::expert_min_admission_heat)
+            else if (placement == 0 && heat >= expert_min_admission_heat)
                 cold_.push_back({expert, heat});
         }
         template <class Compatible, class Waste> void finish_group(Compatible compatible, Waste waste) {
@@ -160,7 +156,7 @@ class MoeResidencyRanker {
                         if (selected && outgoing.heat > selected->heat)
                             break;
                         const float gain = incoming.heat - outgoing.heat;
-                        if (gain < engine::expert_replacement_margin)
+                        if (gain < expert_replacement_margin)
                             break;
                         if (!compatible(incoming.expert, outgoing.expert))
                             continue;
@@ -189,6 +185,7 @@ class MoeResidencyRanker {
             std::sort(pairs_.begin(), pairs_.end(), [](const Pair& a, const Pair& b) { return a.gain > b.gain; });
             return pairs_;
         }
+
       private:
         struct Item {
             Expert expert;
@@ -221,13 +218,11 @@ class MoeResidencyRanker {
         }
         return round_.finish();
     }
+
   private:
     std::vector<std::vector<Expert>> groups_;
     Round round_;
 };
-} // namespace tyloi
-
-namespace tyloi::weights {
 struct ExpertRetention {
     std::uint64_t key;
     int device;
@@ -257,6 +252,7 @@ class ExpertRetentionIndex {
     }
     std::optional<ImageLocation> find(std::uint64_t image) const noexcept;
     bool contains(std::uint64_t image, std::span<const ExpertRetention> experts) const noexcept;
+
   private:
     struct Range {
         std::size_t first = 0, count = 0, role = 0;
@@ -296,15 +292,13 @@ class SegmentLayout {
     std::size_t max_entry() const noexcept { return entry_bytes_; }
     std::size_t backing() const noexcept { return backing_; }
     long double layer_bytes() const noexcept { return layer_bytes_; }
+
   private:
     std::vector<std::size_t> offsets_, entry_sizes_, payload_sizes_;
     std::vector<std::vector<std::size_t>> field_offsets_;
     std::size_t entry_bytes_ = 0, payload_bytes_ = 0, backing_ = 0;
     long double layer_bytes_ = 0;
 };
-} // namespace tyloi::weights
-
-namespace tyloi::engine {
 inline float expert_usage_decay(std::uint64_t windows) {
     return windows == expert_usage_interval
                ? expert_usage_retention
@@ -317,7 +311,7 @@ class RouteHistory {
   public:
     // A verification mask tracks the anchor and each draft independently.
     static constexpr int max_speculative_rows =
-        static_cast<int>(max_continuous_batch_sequences) * (mtp::kMaximumReportedDraftDepth + 1);
+        static_cast<int>(memory::max_continuous_batch_sequences) * (memory::kMaximumReportedDraftDepth + 1);
     enum class HeatMode { count, unique, normalized, executed };
     struct Bundle {
         int experts;
@@ -393,6 +387,7 @@ class RouteHistory {
     bool has_accepted_prefill(std::size_t bundle) const { return histories_.at(bundle).accepted_prefill.rows > 0; }
     void clear_refill_heat(std::size_t bundle);
     Stats stats() const noexcept;
+
   private:
     struct AcceptedPrefill {
         std::vector<std::uint64_t> counts;
@@ -449,9 +444,6 @@ class RouteHistory {
     int pending_rows_ = 0;
     std::atomic<std::uint64_t> observed_{0}, windows_{0}, committed_{0}, discarded_{0}, cancels_{0}, heat_routes_{0};
 };
-} // namespace tyloi::engine
-
-namespace tyloi::weights {
 class PrefillRouteJournal {
   public:
     using Images = std::unordered_set<std::uint64_t>;
@@ -472,7 +464,8 @@ class PrefillRouteJournal {
                  int total, std::int64_t visit = 0, std::int64_t visits = 1);
     // Read the completed prompt before commit aggregates accepted requests in place.
     RefillHeat refill_heat(std::size_t bundle, bool include_tail = true) const;
-    bool commit(engine::RouteHistory& history, std::span<const std::uint8_t> accepted, bool seed_decode);
+    bool commit(RouteHistory& history, std::span<const std::uint8_t> accepted, bool seed_decode);
+
   private:
     struct Sample {
         std::vector<std::int32_t> counts;
@@ -487,8 +480,6 @@ class PrefillRouteJournal {
     Displacements displacements_;
 };
 
-} // namespace tyloi::weights
-
 // Complete preload keeps a host image of every routed expert, including the
 // experts mirrored in the GPU cache, so the RAM tier must fit the whole set.
 // Both the server budget check and the native preload guard use this rule.
@@ -496,3 +487,5 @@ class PrefillRouteJournal {
                                                    std::size_t host_cache_bytes) noexcept {
     return expert_fields_bytes <= host_cache_bytes;
 }
+
+} // namespace tyloi::weights

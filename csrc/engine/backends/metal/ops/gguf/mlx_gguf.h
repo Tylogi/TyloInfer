@@ -4,13 +4,14 @@
 #include <vector>
 
 namespace tyloi {
+namespace tensor {
 struct TensorStorage;
 }
+} // namespace tyloi
 
 #include <mlx/mlx.h>
 #include "engine/tensor/tensor.h"
 #include <array>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -19,7 +20,7 @@ struct TensorStorage;
 namespace tyloi::metal {
 class ResidentAllocations;
 }
-namespace tyloi::source {
+namespace tyloi::weights {
 class Source;
 }
 
@@ -41,7 +42,7 @@ MlxGgufRoutePlan gguf_route_plan(const mlx::core::array& ids, int experts, bool 
 
 class MlxGgufWeight {
   public:
-    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const;
     static MlxGgufWeight load(const MfqContainer& model, const std::string& name, bool native_projection = false,
                               bool retain_row_major = true);
     static bool supports_native(const MfqContainer& model, const std::string& name);
@@ -49,7 +50,7 @@ class MlxGgufWeight {
     static MlxGgufWeight from_bytes(std::string_view dtype, std::span<const std::uint8_t> bytes, mlx::core::Shape shape,
                                     bool stage = true);
     static MlxGgufWeight from_bytes(std::string_view dtype, std::span<const std::uint8_t> bytes, mlx::core::Shape shape,
-                                    const tyloi::source::Source& source, const std::string& name,
+                                    const tyloi::weights::Source& source, const std::string& name,
                                     bool native_projection = false);
     static MlxGgufWeight from_experts(std::string_view dtype, mlx::core::Shape shape,
                                       const std::vector<std::int32_t>& ids, const std::vector<mlx::core::array>& packed,
@@ -89,7 +90,7 @@ class MlxGgufWeight {
     bool has_hadamard() const noexcept { return bool(rotation_); }
     bool same_rotation(const MlxGgufWeight& other) const;
     void configure_hadamard(const MfqContainer& model, const std::string& name);
-    void configure_hadamard(const tyloi::source::Source& model, const std::string& name);
+    void configure_hadamard(const tyloi::weights::Source& model, const std::string& name);
     void set_hadamard(std::int64_t block, std::vector<float> pattern);
     void prepare_grouped();
     std::size_t packed_nbytes() const noexcept;
@@ -97,7 +98,7 @@ class MlxGgufWeight {
   private:
     friend class MlxGgufExpertCache;
     static MlxGgufWeight from_bytes_impl(std::string_view dtype, std::span<const std::uint8_t> bytes,
-                                         mlx::core::Shape shape, const tyloi::source::Source* source,
+                                         mlx::core::Shape shape, const tyloi::weights::Source* source,
                                          const std::string& name, bool native_projection, bool stage = true);
     void prepare_native();
     friend class MlxGgufPrefillPlan;
@@ -114,14 +115,14 @@ class MlxGgufWeight {
                                           bool separate_input) const;
     mlx::core::array rotate_input(const mlx::core::array& input) const;
     mlx::core::array unrotate_rows(const mlx::core::array& input, mlx::core::Dtype dtype) const;
-    tyloi::Tensor bytes_;
+    tensor::Tensor bytes_;
     mlx::core::Shape shape_;
     int format_;
     int row_bytes_;
     bool indirect_, observe_weight_;
-    std::optional<std::array<tyloi::Tensor, 2>> planes_;
+    std::optional<std::array<tensor::Tensor, 2>> planes_;
     std::shared_ptr<const MlxNativeGgufWeight> native_;
-    std::optional<tyloi::Tensor> mixed_layout_;
+    std::optional<tensor::Tensor> mixed_layout_;
     int mixed_mask_ = 0;
     std::size_t mixed_payload_bytes_ = 0;
     std::shared_ptr<const MlxGgmlInputRotation> rotation_;

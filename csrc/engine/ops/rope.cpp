@@ -14,27 +14,27 @@
 namespace tyloi::ops {
 #if TYLOINFER_HAS_CUDA
 namespace {
-const DenseTensor& dense(const Tensor& value) {
-    const auto* result = value.representation<DenseTensor>();
+const tensor::DenseTensor& dense(const tensor::Tensor& value) {
+    const auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
-void device(Device value) {
+tensor::Tensor owner(tensor::DenseTensor value) { return std::make_shared<tensor::DenseTensor>(std::move(value)); }
+void device(tensor::Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
     if (value.is_cuda())
         (void)cuda::Executor::current();
 }
-void input(const Tensor& value_tensor) {
+void input(const tensor::Tensor& value_tensor) {
     const auto& value = dense(value_tensor);
     if (!value.defined())
         throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
-void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
+void compatible(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
     const auto& left = ::tyloi::ops::dense(left_tensor);
     const auto& right = ::tyloi::ops::dense(right_tensor);
     input(left);
@@ -42,7 +42,7 @@ void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
     if (left.device() != right.device())
         throw std::invalid_argument("tensor devices do not match");
 }
-void require_cuda(const Tensor& value_tensor) {
+void require_cuda(const tensor::Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     if (!value.device().is_cuda())
         throw std::invalid_argument("operation requires a CUDA tensor");
@@ -50,7 +50,7 @@ void require_cuda(const Tensor& value_tensor) {
 } // namespace
 #endif
 
-RopeTable make_rope(std::int64_t positions, std::int64_t dimension, double base, Device target,
+RopeTable make_rope(std::int64_t positions, std::int64_t dimension, double base, tensor::Device target,
                     std::span<const std::int64_t> sections, bool interleaved, bool official_reciprocal_frequencies,
                     YarnScaling yarn) {
 #if TYLOINFER_HAS_METAL
@@ -70,7 +70,7 @@ RopeTable make_rope(std::int64_t positions, std::int64_t dimension, double base,
 #endif
 }
 
-RopeTable rope_table(std::int64_t positions, std::int64_t dimension, double base, Device target,
+RopeTable rope_table(std::int64_t positions, std::int64_t dimension, double base, tensor::Device target,
                      std::int64_t frequency_dim, std::int64_t active_pairs) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
@@ -89,7 +89,8 @@ RopeTable rope_table(std::int64_t positions, std::int64_t dimension, double base
 #endif
 }
 
-Tensor rope(const Tensor& value_tensor, const Tensor& positions_tensor, const RopeTable& table, bool bf16, bool grid) {
+tensor::Tensor rope(const tensor::Tensor& value_tensor, const tensor::Tensor& positions_tensor, const RopeTable& table,
+                    bool bf16, bool grid) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::rope(value_tensor, positions_tensor, table, bf16, grid);
@@ -114,9 +115,9 @@ Tensor rope(const Tensor& value_tensor, const Tensor& positions_tensor, const Ro
 #endif
 }
 
-TailRopeTable tail_rope_table(std::int64_t max_positions, double base, std::int64_t compress_ratio, Device target,
-                              double compress_base, std::int64_t original_positions, double factor, double beta_fast,
-                              double beta_slow) {
+TailRopeTable tail_rope_table(std::int64_t max_positions, double base, std::int64_t compress_ratio,
+                              tensor::Device target, double compress_base, std::int64_t original_positions,
+                              double factor, double beta_fast, double beta_slow) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
         return metal::ops::tail_rope_table(max_positions, base, compress_ratio, target, compress_base,
@@ -133,7 +134,8 @@ TailRopeTable tail_rope_table(std::int64_t max_positions, double base, std::int6
 #endif
 }
 
-Tensor tail_rope(const Tensor& value, const Tensor& positions, const TailRopeTable& table, bool inverse) {
+tensor::Tensor tail_rope(const tensor::Tensor& value, const tensor::Tensor& positions, const TailRopeTable& table,
+                         bool inverse) {
 #if TYLOINFER_HAS_METAL
     if ((value.defined() && value.device().is_metal()))
         return metal::ops::tail_rope(value, positions, table, inverse);

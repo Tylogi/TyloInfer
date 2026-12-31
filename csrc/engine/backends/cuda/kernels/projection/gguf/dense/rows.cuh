@@ -2,7 +2,7 @@
 #include "../../../warp_sums.cuh"
 #include "../../../dependent_launch.cuh"
 // Cooperative row layout follows Strata native_mmvq.cu (MIT,
-// LICENSES/Strata-MIT.txt). Preserve each ggml block dot; only
+// NOTICE). Preserve each ggml block dot; only
 // FP32 reduction grouping differs from the one-warp dense implementation.
 namespace tyloi::cuda::gguf {
 namespace {

@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/backends/cuda/native/memory.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
@@ -50,27 +49,27 @@ void check_window_compact_sampling() {
     const auto stream = mfq_current_cuda_stream();
     int checks = 0;
     for (int rows : {1, 4})
-        for (auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16}) {
-            const auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(dtype);
-            std::array<tyloi::DenseTensor, 3> values, compact_reference, greedy_reference;
+        for (auto dtype : {tensor::kFloat32, tensor::kFloat16, tensor::kBFloat16}) {
+            const auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(dtype);
+            std::array<tensor::DenseTensor, 3> values, compact_reference, greedy_reference;
             for (int step = 0; step < 3; ++step) {
-                auto host = tb::empty({rows, 257}, options.device(tyloi::kCPU).dtype(tyloi::kFloat32));
+                auto host = tb::empty({rows, 257}, options.device(tensor::kCPU).dtype(tensor::kFloat32));
                 for (int row = 0; row < rows; ++row)
                     for (int i = 0; i < 257; ++i)
                         host.data_ptr<float>()[row * 257 + i] = float((i * 13 + step * 37) % 257) * .25f + row * .125f;
-                values[step] = host.to(tyloi::kCUDA).to(dtype);
+                values[step] = host.to(tensor::kCUDA).to(dtype);
                 compact_reference[step] = sample_top_k_compact_cuda(values[step], 64).cpu().contiguous();
                 greedy_reference[step] = sample_greedy_cuda(values[step]).cpu().contiguous();
             }
             auto logits = values[0].clone();
-            const auto host_options = options.device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true);
+            const auto host_options = options.device(tensor::kCPU).dtype(tensor::kInt64).pinned_memory(true);
             auto packet = tb::empty({rows * 65}, host_options);
             // Singleton readouts share one allocation; batched readouts may be separate.
             auto greedy = rows == 1 ? packet.narrow(0, 64, 1) : tb::empty({rows}, host_options);
             auto compact = rows == 1 ? packet.narrow(0, 0, 64).reshape({1, 64}) : tb::empty({rows, 64}, host_options);
-            auto compact_saved = tb::empty({3, rows, 64}, options.dtype(tyloi::kInt64));
-            auto greedy_saved = tb::empty({3, rows}, options.dtype(tyloi::kInt64));
-            auto arena = tb::empty({4096}, options.dtype(tyloi::kUInt8));
+            auto compact_saved = tb::empty({3, rows, 64}, options.dtype(tensor::kInt64));
+            auto greedy_saved = tb::empty({3, rows}, options.dtype(tensor::kInt64));
+            auto arena = tb::empty({4096}, options.dtype(tensor::kUInt8));
             tb::DecodeWindow window(stream);
             struct LoanCleanup {
                 std::shared_ptr<tb::Context> context;
@@ -174,15 +173,15 @@ void check_window_compact_sampling() {
 
 void check_verification_readout() {
     for (const int rows : {1, 2, 8, 32}) {
-        const auto options = TensorOptions().device(kCUDA).dtype(kFloat32);
+        const auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kFloat32);
         auto logits = tyloi::cuda::zeros({rows, 257}, options);
         DecodeWindow window(mfq_current_cuda_stream(), false);
         window.prepare_verification_readout(rows);
         capture_window(window, [&] { window.record_verification_readout(logits); });
-        Tensor retained;
+        tensor::Tensor retained;
         std::vector<std::int64_t> previous;
         for (const bool enabled : {true, false, true, false, true}) {
-            auto values = tyloi::cuda::empty({rows, 257}, options.device(kCPU));
+            auto values = tyloi::cuda::empty({rows, 257}, options.device(tensor::kCPU));
             for (int i = 0; i < rows * 257; ++i)
                 values.data_ptr<float>()[i] = float((i * 37 + previous.size()) % 71);
             logits.copy_(values);
@@ -214,7 +213,7 @@ void check_conditional_compact_sampling() {
     const auto stream = mfq_current_cuda_stream();
     const auto pool = tyloi::cuda::GraphPoolLease::acquire(context, stream);
     tyloi::cuda::HostBuffer flag(128);
-    auto device_flag = tb::zeros({1}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kInt32));
+    auto device_flag = tb::zeros({1}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt32));
     auto* device = device_flag.data_ptr<int32_t>();
     auto* enabled = static_cast<int32_t*>(flag.data());
     const auto publish = [&](int value) {
@@ -224,12 +223,13 @@ void check_conditional_compact_sampling() {
     int checks = 0;
     for (int vocab : {31, 8192, 65536, 248320})
         for (int rows : {1, 2, 4})
-            for (auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16}) {
+            for (auto dtype : {tensor::kFloat32, tensor::kFloat16, tensor::kBFloat16}) {
                 const int k = std::min(64, vocab);
-                auto host = tb::empty({rows, vocab}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
-                auto logits = tb::zeros({rows, vocab}, host.options().device(tyloi::kCUDA).dtype(dtype));
+                auto host =
+                    tb::empty({rows, vocab}, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32));
+                auto logits = tb::zeros({rows, vocab}, host.options().device(tensor::kCUDA).dtype(dtype));
                 publish(1);
-                tyloi::DenseTensor output;
+                tensor::DenseTensor output;
                 const auto body = [&] {
                     output = {};
                     output = sample_top_k_compact_if_cuda(logits, k, device);
@@ -257,7 +257,7 @@ void check_conditional_compact_sampling() {
                             values[2] = -0.f;
                             values[vocab - 1] = std::numeric_limits<float>::infinity();
                         }
-                    logits.copy_(host.to(tyloi::kCUDA).to(dtype));
+                    logits.copy_(host.to(tensor::kCUDA).to(dtype));
                     auto expected = sample_top_k_compact_cuda(logits, k).cpu().contiguous();
                     for (int active : {0, 1, 0, 1}) {
                         output.fill_(-1);
@@ -280,9 +280,9 @@ void check_conditional_compact_sampling() {
         for (int k : {20, 64})
             for (int mode : {0, 1, 2}) {
                 auto logits =
-                    tb::ones({rows, 248320}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat16));
+                    tb::ones({rows, 248320}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kFloat16));
                 publish(mode == 2 ? 0 : 1);
-                tyloi::DenseTensor output;
+                tensor::DenseTensor output;
                 const auto body = [&] {
                     output = {};
                     output =
@@ -304,18 +304,6 @@ void check_conditional_compact_sampling() {
     std::cout << "Conditional compact sampling graph checks=" << checks << " PASS" << std::endl;
 }
 
-void sampling_key_variant(int variant) {
-    const auto set = [](const char* name, const char* value) { tyloi::cuda::env_set(name, value); };
-    set("TYLOINFER_SAMPLE_RADIX_TOPK", "1");
-    set("TYLOINFER_SAMPLE_RADIX_KEYS", variant ? "1" : "0");
-    set("TYLOINFER_SAMPLE_RADIX_ITEMS", variant == 17   ? "1"
-                                        : variant == 18 ? "4"
-                                        : variant >= 8  ? "8"
-                                        : variant == 4  ? "4"
-                                                        : "1");
-    set("TYLOINFER_SAMPLE_KEY_BITONIC", variant >= 16 ? "1" : "0");
-}
-
 void check_sampling_keys() {
     namespace tb = tyloi::cuda;
     auto context = default_context();
@@ -325,66 +313,62 @@ void check_sampling_keys() {
     for (int vocab : {7, 31, 255, 256, 257, 1009, 151936, 248320})
         for (int top_k : {1, 2, 20, 64})
             if (top_k <= vocab)
-                for (auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16}) {
+                for (auto dtype : {tensor::kFloat32, tensor::kFloat16, tensor::kBFloat16}) {
                     auto host =
-                        tb::empty({1, vocab}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
-                    auto logits = tb::zeros({1, vocab}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(dtype));
-                    auto random = tb::zeros({1}, logits.options().dtype(tyloi::kFloat32));
-                    for (double p : {0.0, 0.8, 1.0})
-                        for (int variant : {1, 4, 8, 16, 17, 18}) {
-                            sampling_key_variant(variant);
-                            tyloi::DenseTensor actual;
-                            const auto body = [&] {
-                                actual = {};
-                                actual = sample_top_k_top_p_cuda(logits, random, 0.7, top_k, p);
-                            };
-                            {
-                                GraphWarmupScope warmup(context, stream);
-                                body();
-                            }
-                            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+                        tb::empty({1, vocab}, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32));
+                    auto logits = tb::zeros({1, vocab}, tensor::TensorOptions().device(tensor::kCUDA).dtype(dtype));
+                    auto random = tb::zeros({1}, logits.options().dtype(tensor::kFloat32));
+                    for (double p : {0.0, 0.8, 1.0}) {
+                        tensor::DenseTensor actual;
+                        const auto body = [&] {
                             actual = {};
-                            Graph graph;
-                            graph.capture_begin_shared();
+                            actual = sample_top_k_top_p_cuda(logits, random, 0.7, top_k, p);
+                        };
+                        {
+                            GraphWarmupScope warmup(context, stream);
                             body();
-                            graph.capture_end();
-                            for (int step = 0; step < 4; ++step) {
-                                for (int i = 0; i < vocab; ++i)
-                                    host.data_ptr<float>()[i] = step == 0   ? 0.f
-                                                                : step == 1 ? float((i * 37) % 113 - 56) * 0.125f
-                                                                            : std::sin(float(i) * .037f) * 5.f;
-                                if (step == 2) {
-                                    host.data_ptr<float>()[0] = std::numeric_limits<float>::quiet_NaN();
-                                    host.data_ptr<float>()[1] = -std::numeric_limits<float>::infinity();
-                                    host.data_ptr<float>()[2] = -0.f;
-                                }
-                                if (step == 3)
-                                    host.data_ptr<float>()[vocab - 1] = std::numeric_limits<float>::infinity();
-                                logits.copy_(host.to(tyloi::kCUDA).to(dtype));
-                                random.fill_(step == 0 ? 0.f : step == 1 ? .137f : step == 2 ? .731f : 1.f);
-                                sampling_key_variant(0);
-                                auto expected = sample_top_k_top_p_cuda(logits, random, 0.7, top_k, p).item<int64_t>();
-                                graph.replay();
-                                check(actual.item<int64_t>() == expected,
-                                      "packed-key sampling changed the sampled token");
-                                ++checks;
-                            }
                         }
+                        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+                        actual = {};
+                        Graph graph;
+                        graph.capture_begin_shared();
+                        body();
+                        graph.capture_end();
+                        for (int step = 0; step < 4; ++step) {
+                            for (int i = 0; i < vocab; ++i)
+                                host.data_ptr<float>()[i] = step == 0   ? 0.f
+                                                            : step == 1 ? float((i * 37) % 113 - 56) * 0.125f
+                                                                        : std::sin(float(i) * .037f) * 5.f;
+                            if (step == 2) {
+                                host.data_ptr<float>()[0] = std::numeric_limits<float>::quiet_NaN();
+                                host.data_ptr<float>()[1] = -std::numeric_limits<float>::infinity();
+                                host.data_ptr<float>()[2] = -0.f;
+                            }
+                            if (step == 3)
+                                host.data_ptr<float>()[vocab - 1] = std::numeric_limits<float>::infinity();
+                            logits.copy_(host.to(tensor::kCUDA).to(dtype));
+                            random.fill_(step == 0 ? 0.f : step == 1 ? .137f : step == 2 ? .731f : 1.f);
+                            auto expected = sample_top_k_top_p_cuda(logits, random, 0.7, top_k, p).item<int64_t>();
+                            graph.replay();
+                            check(actual.item<int64_t>() == expected, "packed-key sampling changed the sampled token");
+                            ++checks;
+                        }
+                    }
                 }
     {
-        auto logits = tb::empty({4, 4096}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
+        auto logits = tb::empty({4, 4096}, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32));
         for (int i = 0; i < logits.numel(); ++i)
             logits.data_ptr<float>()[i] = float((i * 37) % 317 - 158) / 53;
-        logits = logits.to(tyloi::kCUDA);
+        logits = logits.to(tensor::kCUDA);
         const auto random = tb::tensor({0.031f, 0.217f, 0.561f, 0.921f}, logits.options());
+        auto host_random = tb::empty({4}, random.options().device(tensor::kCPU).pinned_memory(true));
+        host_random.copy_(random);
         for (int k : {100, 256, 1024}) {
-#ifdef _WIN32
-            _putenv_s("TYLOINFER_SAMPLE_RADIX_TOPK", "0");
-#else
-            setenv("TYLOINFER_SAMPLE_RADIX_TOPK", "0", 1);
-#endif
-            auto expected = sample_top_k_top_p_cuda(logits, random, 0.7, k, 0.95).cpu().contiguous();
-            sampling_key_variant(16);
+            auto expected_ids =
+                tb::empty({4}, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kInt64).pinned_memory(true));
+            if (!sample_top_k_top_p_host_cuda(logits, host_random, expected_ids, 0.7, k, 0.95))
+                check(false, "host sampling reference declined supported top-k");
+            auto expected = expected_ids.contiguous();
             auto actual = sample_top_k_top_p_cuda(logits, random, 0.7, k, 0.95).cpu().contiguous();
             check(std::memcmp(actual.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0,
                   "parallel large top-k changed batched nucleus sampling");

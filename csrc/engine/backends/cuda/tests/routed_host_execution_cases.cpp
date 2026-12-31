@@ -24,16 +24,7 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/ops/ffn/experts/gguf_cpu.h"
 
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <cmath>
-#include <cstring>
-#include <iostream>
 #include <memory>
-#include <stdexcept>
-#include <string_view>
-#include <vector>
 
 namespace tyloi::cuda::test {
 namespace routed_host_execution_detail {
@@ -48,7 +39,7 @@ void workers() {
     // every worker before propagating the exception and accepting more work.
     cpu::ExpertPool pool(2, false);
     std::atomic<int> active{0};
-    HostParallelProfile failed;
+    memory::HostParallelProfile failed;
     bool propagated = false;
     try {
         pool.rows(
@@ -70,7 +61,7 @@ void workers() {
     for (int batch = 0; batch < 32; ++batch) {
         auto owner = std::make_shared<int>(batch);
         const std::weak_ptr<int> lifetime = owner;
-        HostParallelProfile profile;
+        memory::HostParallelProfile profile;
         pool.rows(
             completed.size(),
             [owner, &completed](std::int64_t begin, std::int64_t end) {
@@ -101,7 +92,7 @@ void verify_routed_host_execution(int device) {
         for (int role = 0; role < 3; ++role) {
             auto bank = std::make_shared<GgmlExpertBank>();
             bank->cache = cache;
-            bank->target = Device(kCUDA, device);
+            bank->target = tensor::Device(tensor::kCUDA, device);
             bank->experts = experts;
             bank->name = role == 0 ? "host.gate" : role == 1 ? "host.up" : "host.down";
             bank->placement = weights::RoutedSourcePlacement::host_only;
@@ -150,7 +141,7 @@ void verify_routed_host_execution(int device) {
             cpu::gguf::quantize_hidden(hidden.data(), packed_hidden.data(), width, banks[2]->image.type);
             project(2, packed_hidden.data(), expected.data() + pair * width);
         }
-        const auto baseline = tensor_host_bytes.load();
+        const auto baseline = memory::tensor_host_bytes.load();
         {
             gguf::HostExpertMath math(buffers, views);
             std::array<float, expected.size()> first{};
@@ -181,7 +172,8 @@ void verify_routed_host_execution(int device) {
             for (int row = 0; row < tokens; ++row)
                 require(buffers.masks.data_ptr<std::uint32_t>()[row] == 0, "zero CPU quota retained completion masks");
         }
-        require(tensor_host_bytes.load() == baseline, "host expert math retained charged scratch after destruction");
+        require(memory::tensor_host_bytes.load() == baseline,
+                "host expert math retained charged scratch after destruction");
         const auto before = cache->timings();
         cache->record_cpu_execution(1, 1234567);
         cache->record_cpu_observation(true, 7654321);

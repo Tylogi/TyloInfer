@@ -31,8 +31,8 @@ class SessionBlockWriter {
 
     void raw(const void* data, size_t size);
     /** Append tensor metadata and host bytes, preserving a decoded tensor's original device. */
-    void tensor(const ::tyloi::Tensor& source, int original_device = -1);
-    void tensor(const ::tyloi::Tensor& source, ::tyloi::Device original_device);
+    void tensor(const tyloi::tensor::Tensor& source, int original_device = -1);
+    void tensor(const tyloi::tensor::Tensor& source, tyloi::tensor::Device original_device);
     SessionBlockPayload finish() &&;
 
   private:
@@ -61,17 +61,17 @@ class SessionBlockReader {
     void skip(size_t size, const char* name);
     size_t offset() const noexcept { return static_cast<size_t>(cursor_ - start_); }
     /** Read a host tensor and its original accelerator index. */
-    std::pair<::tyloi::Tensor, int> tensor();
+    std::pair<tyloi::tensor::Tensor, int> tensor();
     void skip_tensor() { (void)read_tensor(); }
-    void tensor_rows(::tyloi::Tensor& target, std::int64_t offset, std::int64_t count, std::int64_t total);
-    ::tyloi::Device tensor_device() const noexcept { return tensor_device_; }
+    void tensor_rows(tyloi::tensor::Tensor& target, std::int64_t offset, std::int64_t count, std::int64_t total);
+    tyloi::tensor::Device tensor_device() const noexcept { return tensor_device_; }
     void expect_end() const;
     size_t remaining() const;
     std::span<const std::uint8_t> remaining_bytes() const noexcept { return {cursor_, remaining()}; }
 
   private:
     struct TensorPayload {
-        ::tyloi::ScalarType type;
+        tyloi::tensor::ScalarType type;
         std::vector<std::int64_t> shape;
         const std::uint8_t* bytes;
         std::size_t size;
@@ -81,5 +81,5 @@ class SessionBlockReader {
     const uint8_t* start_;
     const uint8_t* cursor_;
     const uint8_t* end_;
-    ::tyloi::Device tensor_device_{::tyloi::DeviceType::cpu, 0};
+    tyloi::tensor::Device tensor_device_{tyloi::tensor::DeviceType::cpu, 0};
 };

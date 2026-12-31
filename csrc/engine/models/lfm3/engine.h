@@ -1,10 +1,10 @@
-﻿#pragma once
+#pragma once
 #include "input.h"
 #include "vision.h"
 #include <memory>
 #include "request.h"
 
-namespace tyloi {
+namespace tyloi::weights {
 class Metadata;
 }
 
@@ -13,9 +13,9 @@ class Engine {
   public:
     Engine(Input& input, bool fused_projections, bool stream_weights = false);
     ~Engine();
-    Metadata ready() const;
-    VisualInput prepare_media(const MfqMultimodalInput& input, std::span<const int> prefix) const;
-    Metadata evaluate(const Request& request, const VisualInput* media = nullptr);
+    weights::Metadata ready() const;
+    VisualInput prepare_media(const engine::MultimodalInput& input, std::span<const int> prefix) const;
+    weights::Metadata evaluate(const Request& request, const VisualInput* media = nullptr);
     std::size_t workspace_bytes(std::size_t tokens) const;
     void release();
 

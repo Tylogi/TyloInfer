@@ -15,7 +15,7 @@ void check();
 void run_mmq_swiglu_quantize();
 
 namespace tyloi::cuda::test {
-void verify_routed_ssd_policy(Device device, const source::Source& source);
+void verify_routed_ssd_policy(tensor::Device device, const weights::Source& source);
 void verify_row_prefetch_contract();
 void verify_prefix_dense_loan();
 } // namespace tyloi::cuda::test

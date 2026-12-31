@@ -19,14 +19,16 @@ void check_pending_commit() {
     namespace gpu = tyloi::cuda;
     namespace tq = tyloinfer::qsa;
     constexpr int heads = 2, query_heads = 6, iw = 37, slots = 3, tokens = 16;
-    const auto f = TensorOptions{}.device(Device{kCUDA, mfq_current_cuda_device()}).dtype(kFloat32);
-    const auto bytes = f.dtype(kUInt8), h = f.dtype(kFloat16);
+    const auto f = tyloi::tensor::TensorOptions{}
+                       .device(tyloi::tensor::Device{tyloi::tensor::kCUDA, mfq_current_cuda_device()})
+                       .dtype(tyloi::tensor::kFloat32);
+    const auto bytes = f.dtype(tyloi::tensor::kUInt8), h = f.dtype(tyloi::tensor::kFloat16);
     const auto checked = [](int error) {
         if (error)
             throw std::runtime_error(cudaGetErrorString(cudaError_t(error)));
     };
-    const auto exact = [](const DenseTensor& a, const DenseTensor& b, const char* name) {
-        const auto x = a.to(kCPU), y = b.to(kCPU);
+    const auto exact = [](const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b, const char* name) {
+        const auto x = a.to(tyloi::tensor::kCPU), y = b.to(tyloi::tensor::kCPU);
         if (x.nbytes() != y.nbytes() || std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()))
             throw std::runtime_error(std::string("QSA fused pending commit differs: ") + name);
     };
@@ -50,10 +52,10 @@ void check_pending_commit() {
                     for (int i = 0; i < padded; ++i)
                         signs[i] = i % 5 ? 1.f : -1.f;
                     const auto vs = gpu::tensor(signs, f);
-                    auto position = gpu::zeros({1}, f.dtype(kInt64));
+                    auto position = gpu::zeros({1}, f.dtype(tyloi::tensor::kInt64));
                     struct State {
-                        DenseTensor tail_k, tail_v, tail_i, rotated_k, rotated_v, km, vm, pk, pv, views, image,
-                            destinations, archive, query;
+                        tyloi::tensor::DenseTensor tail_k, tail_v, tail_i, rotated_k, rotated_v, km, vm, pk, pv, views,
+                            image, destinations, archive, query;
                     } state[2];
                     for (auto& s : state) {
                         s.tail_k = gpu::zeros({4, heads, width}, f);
@@ -113,7 +115,7 @@ void check_pending_commit() {
                                             &State::image, &State::archive, &State::query})
                             exact(state[0].*member, state[1].*member, "payload");
                         for (int path = 0; path < 2; ++path) {
-                            const auto host = state[path].views.to(kCPU);
+                            const auto host = state[path].views.to(tyloi::tensor::kCPU);
                             const auto view = host.data_ptr<tq::TqBlockView>()[token / 4];
                             const auto* key =
                                 token % 4 == 3
@@ -137,19 +139,22 @@ void check_causal_pending_views() {
     namespace gpu = tyloi::cuda;
     namespace tq = tyloinfer::qsa;
     constexpr int heads = 2, staged = 12, blocks = 8, count = 6, index_width = 13;
-    const auto f = TensorOptions{}.device(Device{kCUDA, mfq_current_cuda_device()}).dtype(kFloat32);
-    const auto h = f.dtype(kFloat16), bytes = f.dtype(kUInt8);
+    const auto f = tyloi::tensor::TensorOptions{}
+                       .device(tyloi::tensor::Device{tyloi::tensor::kCUDA, mfq_current_cuda_device()})
+                       .dtype(tyloi::tensor::kFloat32);
+    const auto h = f.dtype(tyloi::tensor::kFloat16), bytes = f.dtype(tyloi::tensor::kUInt8);
     const auto checked = [](int error) {
         if (error)
             throw std::runtime_error(cudaGetErrorString(cudaError_t(error)));
     };
     const auto upload = [&](const auto& values) {
-        auto host = gpu::empty({int64_t(values.size() * sizeof(values[0]))}, bytes.device(kCPU));
+        auto host = gpu::empty({int64_t(values.size() * sizeof(values[0]))}, bytes.device(tyloi::tensor::kCPU));
         std::memcpy(host.data_ptr(), values.data(), host.nbytes());
         return host.to(bytes);
     };
-    const auto exact = [](const DenseTensor& actual, const DenseTensor& expected, const std::string& context) {
-        const auto host = actual.to(kCPU).contiguous();
+    const auto exact = [](const tyloi::tensor::DenseTensor& actual, const tyloi::tensor::DenseTensor& expected,
+                          const std::string& context) {
+        const auto host = actual.to(tyloi::tensor::kCPU).contiguous();
         if (host.sizes() != expected.sizes() || host.nbytes() != expected.nbytes() ||
             std::memcmp(host.data_ptr(), expected.data_ptr(), host.nbytes()))
             throw std::runtime_error(context);
@@ -172,7 +177,7 @@ void check_causal_pending_views() {
             value_signs[d] = (d % 5) ? -1.f : 1.f;
         }
         const auto ks = gpu::tensor(key_signs, f), vs = gpu::tensor(value_signs, f);
-        const auto positions = gpu::arange(4, 4 + staged, f.dtype(kInt64));
+        const auto positions = gpu::arange(4, 4 + staged, f.dtype(tyloi::tensor::kInt64));
         const auto raw_index = gpu::zeros({index_width}, f);
         auto payload = gpu::zeros({8 * blocks * 16}, bytes);
         for (int phase = 0; phase < 4; ++phase)
@@ -183,7 +188,8 @@ void check_causal_pending_views() {
                 auto pending_k = gpu::empty({image_elements}, h), pending_v = gpu::empty_like(pending_k);
                 auto reference_views = gpu::zeros({int64_t(blocks * sizeof(tq::TqBlockView))}, bytes);
                 const bool half_query = (phase & 1) != 0;
-                const auto queries = (half_query ? values.to(kFloat16) : values).reshape({heads, staged, width});
+                const auto queries =
+                    (half_query ? values.to(tyloi::tensor::kFloat16) : values).reshape({heads, staged, width});
                 auto reference_q = gpu::empty({staged, heads, padded}, f), rotated_q = gpu::empty_like(reference_q);
                 const auto append = [&](int row) {
                     const tq::PendingQuery q{queries.narrow(1, row, 1).data_ptr(),
@@ -201,21 +207,21 @@ void check_causal_pending_views() {
                 for (int row = 0; row < phase; ++row)
                     append(row);
                 const auto seed_k = rotated_k.clone(), seed_v = rotated_v.clone();
-                const auto seed_k_host = seed_k.to(kCPU), seed_v_host = seed_v.to(kCPU);
-                std::vector<DenseTensor> expected_k(tokens), expected_v(tokens);
+                const auto seed_k_host = seed_k.to(tyloi::tensor::kCPU), seed_v_host = seed_v.to(tyloi::tensor::kCPU);
+                std::vector<tyloi::tensor::DenseTensor> expected_k(tokens), expected_v(tokens);
                 for (int row = 0; row < tokens; ++row) {
                     append(phase + row);
                     if ((phase + row) % 4 != 3) {
-                        expected_k[row] = pending_k.to(kCPU);
-                        expected_v[row] = pending_v.to(kCPU);
+                        expected_k[row] = pending_k.to(tyloi::tensor::kCPU);
+                        expected_v[row] = pending_v.to(tyloi::tensor::kCPU);
                         ++prefixes;
                     }
                 }
                 const int remainder = (phase + tokens) % 4;
-                DenseTensor expected_rotated_k, expected_rotated_v;
+                tyloi::tensor::DenseTensor expected_rotated_k, expected_rotated_v;
                 if (remainder) {
-                    expected_rotated_k = rotated_k.narrow(0, 0, remainder).to(kCPU).contiguous();
-                    expected_rotated_v = rotated_v.narrow(0, 0, remainder).to(kCPU).contiguous();
+                    expected_rotated_k = rotated_k.narrow(0, 0, remainder).to(tyloi::tensor::kCPU).contiguous();
+                    expected_rotated_v = rotated_v.narrow(0, 0, remainder).to(tyloi::tensor::kCPU).contiguous();
                 }
                 auto output_k = gpu::empty({tokens, image_elements}, h), output_v = gpu::empty_like(output_k);
                 auto output_views = gpu::empty({int64_t(tokens * count * sizeof(tq::TqBlockView))}, bytes);
@@ -273,7 +279,8 @@ void check_causal_pending_views() {
                                 " snapshots=" + std::to_string(snapshots) + " flags=" + std::to_string(flags);
                             checked(tq::tq_batch_causal_views(b, mfq_current_cuda_stream()));
                             if (rows && snapshots)
-                                exact(rotated_q.narrow(0, 0, rows), reference_q.narrow(0, phase + first, rows).to(kCPU),
+                                exact(rotated_q.narrow(0, 0, rows),
+                                      reference_q.narrow(0, phase + first, rows).to(tyloi::tensor::kCPU),
                                       context + " query rotation differs from M1");
                             if (remainder) {
                                 exact(committed_k.narrow(0, 0, remainder), expected_rotated_k,
@@ -281,7 +288,7 @@ void check_causal_pending_views() {
                                 exact(committed_v.narrow(0, 0, remainder), expected_rotated_v,
                                       context + " final V rotation differs from M1");
                             }
-                            const auto views_host = output_views.to(kCPU);
+                            const auto views_host = output_views.to(tyloi::tensor::kCPU);
                             const auto* views = views_host.data_ptr<tq::TqBlockView>();
                             for (int query = 0; query < rows; ++query) {
                                 const int row = first + query, current = (4 + phase + row) / 4;
@@ -311,7 +318,8 @@ void check_causal_pending_views() {
                                         throw std::runtime_error(context + " changed canonical/partial view selection");
                                 }
                             }
-                            exact(source_views, upload(source).to(kCPU), context + " mutated source views");
+                            exact(source_views, upload(source).to(tyloi::tensor::kCPU),
+                                  context + " mutated source views");
                             ++cases;
                         }
                 exact(seed_k, seed_k_host, "QSA causal pending mutated seeded K rotations");
@@ -327,13 +335,15 @@ void check_eager_causality(int bits, int heads, int count) {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
     constexpr int width = 256, kv_heads = 2, iw = 16;
-    const auto options = TensorOptions{}.device(Device{kCUDA, mfq_current_cuda_device()}).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions{}
+                             .device(tyloi::tensor::Device{tyloi::tensor::kCUDA, mfq_current_cuda_device()})
+                             .dtype(tyloi::tensor::kFloat32);
     std::vector<float> data(count * kv_heads * width);
     for (std::size_t i = 0; i < data.size(); ++i)
         data[i] = std::sin(float(i) * .073f) * .37f;
-    auto q = gpu::full({1, heads, count, width}, .1875, options.dtype(kFloat16));
+    auto q = gpu::full({1, heads, count, width}, .1875, options.dtype(tyloi::tensor::kFloat16));
     auto iq = gpu::zeros({1, count, 3, iw}, options), raw = gpu::zeros({1, count, iw}, options);
-    auto pos = gpu::arange(count, options.dtype(kInt64)).reshape({1, count});
+    auto pos = gpu::arange(count, options.dtype(tyloi::tensor::kInt64)).reshape({1, count});
     const auto run = [&](int step) {
         gpu::QsaTqCache cache(64, heads, kv_heads, width, 3, iw, 64, options, false, bits, {}, true);
         auto v = gpu::tensor(data, options).reshape({1, count, kv_heads, width});
@@ -346,7 +356,7 @@ void check_eager_causality(int bits, int heads, int count) {
                 [&](const auto& x, const auto&) { return gpu::zeros({1, x.size(1) / 4, iw}, options); }, false, {},
                 out.narrow(1, begin, n));
         }
-        return out.to(kCPU, kFloat32).contiguous();
+        return out.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
     };
     const auto baseline = run(count);
     // Do not compare two calls with the same cache history. Only the
@@ -371,7 +381,9 @@ void check_accepted_prefix_rollback(int bits) {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
     constexpr int maximum = 32, heads = 6, kv_heads = 2, width = 17, index_heads = 3, index_width = 13;
-    const auto options = TensorOptions{}.device(Device{kCUDA, mfq_current_cuda_device()}).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions{}
+                             .device(tyloi::tensor::Device{tyloi::tensor::kCUDA, mfq_current_cuda_device()})
+                             .dtype(tyloi::tensor::kFloat32);
     const auto make_values = [&](std::int64_t count, float frequency, float scale, float shift) {
         std::vector<float> values(static_cast<std::size_t>(count));
         for (std::size_t i = 0; i < values.size(); ++i)
@@ -387,10 +399,10 @@ void check_accepted_prefix_rollback(int bits) {
                                    .reshape({1, maximum, index_heads, index_width});
     const auto raw_index = make_values(maximum * index_width, .071f, .5f, .29f).reshape({1, maximum, index_width});
     const auto gates = gpu::full({1, maximum, heads, width}, .7, options);
-    const auto positions = gpu::arange(maximum, options.dtype(kInt64)).reshape({1, maximum});
+    const auto positions = gpu::arange(maximum, options.dtype(tyloi::tensor::kInt64)).reshape({1, maximum});
     const gpu::QsaTqCache::Pool pool = [&](const auto& raw, const auto& starts) {
         return raw.reshape({1, raw.size(1) / 4, 4, index_width}).mean(2) +
-               starts.to(kFloat32).reshape({1, starts.size(-1), 1}) * .0001;
+               starts.to(tyloi::tensor::kFloat32).reshape({1, starts.size(-1), 1}) * .0001;
     };
     const auto make_cache = [&] {
         return std::make_unique<gpu::QsaTqCache>(maximum, heads, kv_heads, width, index_heads, index_width, maximum,
@@ -410,15 +422,15 @@ void check_accepted_prefix_rollback(int bits) {
         window.run();
         cache.advance_graph(count);
         // Retire this graph before another independent cache reuses scratch.
-        return output.to(kCPU).contiguous();
+        return output.to(tyloi::tensor::kCPU).contiguous();
     };
-    const auto exact_tail = [](const DenseTensor& actual, const DenseTensor& expected, const std::string& context,
-                               const char* field) {
+    const auto exact_tail = [](const tyloi::tensor::DenseTensor& actual, const tyloi::tensor::DenseTensor& expected,
+                               const std::string& context, const char* field) {
         if (actual.defined() != expected.defined())
             throw std::runtime_error(context + " changed " + field + " presence");
         if (!actual.defined())
             return;
-        if (actual.scalar_type() != kFloat32 || expected.scalar_type() != kFloat32 ||
+        if (actual.scalar_type() != tyloi::tensor::kFloat32 || expected.scalar_type() != tyloi::tensor::kFloat32 ||
             actual.sizes() != expected.sizes() ||
             std::memcmp(actual.data_ptr(), expected.data_ptr(), expected.nbytes()) != 0)
             throw std::runtime_error(context + " changed exact FP32 " + field);
@@ -502,7 +514,7 @@ void check_accepted_prefix_rollback(int bits) {
 
 void check_async_history(int ram_bits) {
     constexpr int heads = 8, kh = 2, width = 17, iw = 13, length = 260;
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     tyloi::cuda::QsaTqCache cache(512, heads, kh, width, 3, iw, 512, f, false, ram_bits, {}, ram_bits != 0);
     cache.set_budget(16ULL << 20);
     std::vector<float> source(length * kh * width);
@@ -514,11 +526,11 @@ void check_async_history(int ram_bits) {
         auto v = values.narrow(1, start, count);
         return cache.forward(
             q, v, v, ::tyloi::cuda::zeros({1, count, 3, iw}, f), ::tyloi::cuda::zeros({1, count, iw}, f),
-            ::tyloi::cuda::arange(start, start + count, f.dtype(::tyloi::kInt64)).reshape({1, count}),
+            ::tyloi::cuda::arange(start, start + count, f.dtype(tyloi::tensor::kInt64)).reshape({1, count}),
             [&](const auto& x, const auto&) { return ::tyloi::cuda::zeros({1, x.size(1) / 4, iw}, f); });
     };
-    const auto validate = [&](const ::tyloi::DenseTensor& output, int end) {
-        const auto cpu = output.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+    const auto validate = [&](const tyloi::tensor::DenseTensor& output, int end) {
+        const auto cpu = output.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
         const auto row = output.numel() / heads / width - 1;
         for (int h = 0; h < heads; ++h)
             for (int d = 0; d < width; ++d) {

@@ -1,6 +1,6 @@
 #include "engine/models/source/generated_assets.h"
 
-#include "engine/requests/tokenizer.h"
+#include "engram.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -293,7 +293,7 @@ std::vector<std::byte> deepseek_v41_engram_asset(std::string_view text_config, s
     std::vector<std::int32_t> token_map(static_cast<std::size_t>(vocabulary));
     std::unordered_map<std::string, std::int32_t> compressed_ids;
     for (std::size_t id = 0; id < tokens.size(); ++id) {
-        auto key = engine::engram_token_key(tokens[id], decoder == "ByteLevel");
+        auto key = models::engram_token_key(tokens[id], decoder == "ByteLevel");
         const auto [found, inserted] =
             compressed_ids.emplace(std::move(key), static_cast<std::int32_t>(compressed_ids.size()));
         static_cast<void>(inserted);

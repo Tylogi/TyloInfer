@@ -10,9 +10,9 @@ class Executor final : public tyloi::Executor {
     std::unique_ptr<Timer> timer() override;
     std::unique_ptr<Profile> profile(const char*) override;
     std::unique_ptr<Graph> graph() override;
-    std::vector<Memory> memory(std::span<const Device> devices) const override;
-    void reclaim(Device device) override;
-    void set_memory_limit(Device device, std::size_t bytes) override;
+    std::vector<Memory> memory(std::span<const tensor::Device> devices) const override;
+    void reclaim(tensor::Device device) override;
+    void set_memory_limit(tensor::Device device, std::size_t bytes) override;
     Residency& residency() override { return residency_; }
     void drain() override { residency_.drain(); }
     void clear() override {

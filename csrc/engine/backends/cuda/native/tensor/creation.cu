@@ -26,8 +26,8 @@ __global__ void arange_kernel(Value* output, std::int64_t elements, double start
 }
 
 template <typename Value>
-__global__ void where_kernel(TensorView output, TensorView condition, TensorView yes, TensorView no,
-                             std::int64_t elements) {
+__global__ void where_kernel(tensor::TensorView output, tensor::TensorView condition, tensor::TensorView yes,
+                             tensor::TensorView no, std::int64_t elements) {
     auto* destination = static_cast<Value*>(output.data);
     const auto* selected = static_cast<const bool*>(condition.data);
     const auto* yes_values = static_cast<const Value*>(yes.data);
@@ -57,7 +57,8 @@ __global__ void cat_contiguous_kernel(unsigned char* output, CatPacket packet) {
                    static_cast<std::size_t>(blockDim.x) * gridDim.x);
 }
 
-bool capture_contiguous_cat(DenseTensor& output, std::span<const DenseTensor> tensors, std::int64_t dimension) {
+bool capture_contiguous_cat(tensor::DenseTensor& output, std::span<const tensor::DenseTensor> tensors,
+                            std::int64_t dimension) {
     if (!output.is_cuda() || tensors.size() < 2 || !output.numel())
         return false;
     for (std::int64_t axis = 0; axis < dimension; ++axis)
@@ -108,7 +109,7 @@ bool capture_contiguous_cat(DenseTensor& output, std::span<const DenseTensor> te
 
 void manual_seed(std::int64_t seed) { native_random_seed.store(seed, std::memory_order_relaxed); }
 
-DenseTensor cat(std::span<const DenseTensor> tensors, std::int64_t dimension) {
+tensor::DenseTensor cat(std::span<const tensor::DenseTensor> tensors, std::int64_t dimension) {
     if (tensors.empty())
         throw std::invalid_argument("cat requires at least one tensor");
     for (const auto& tensor : tensors)
@@ -142,15 +143,15 @@ DenseTensor cat(std::span<const DenseTensor> tensors, std::int64_t dimension) {
     return output;
 }
 
-DenseTensor cat(std::initializer_list<DenseTensor> tensors, std::int64_t dimension) {
-    return cat(std::span<const DenseTensor>(tensors.begin(), tensors.size()), dimension);
+tensor::DenseTensor cat(std::initializer_list<tensor::DenseTensor> tensors, std::int64_t dimension) {
+    return cat(std::span<const tensor::DenseTensor>(tensors.begin(), tensors.size()), dimension);
 }
 
-DenseTensor cat(const std::vector<DenseTensor>& tensors, std::int64_t dimension) {
-    return cat(std::span<const DenseTensor>(tensors), dimension);
+tensor::DenseTensor cat(const std::vector<tensor::DenseTensor>& tensors, std::int64_t dimension) {
+    return cat(std::span<const tensor::DenseTensor>(tensors), dimension);
 }
 
-DenseTensor stack(std::span<const DenseTensor> tensors, std::int64_t dimension) {
+tensor::DenseTensor stack(std::span<const tensor::DenseTensor> tensors, std::int64_t dimension) {
     if (tensors.empty())
         throw std::invalid_argument("stack requires at least one tensor");
     for (const auto& tensor : tensors)
@@ -161,22 +162,23 @@ DenseTensor stack(std::span<const DenseTensor> tensors, std::int64_t dimension) 
     if (selected < 0 || selected > tensors.front().dim()) {
         throw std::out_of_range("stack dimension is out of range");
     }
-    std::vector<DenseTensor> expanded;
+    std::vector<tensor::DenseTensor> expanded;
     expanded.reserve(tensors.size());
     for (const auto& tensor : tensors)
         expanded.push_back(tensor.unsqueeze(selected));
     return cat(expanded, selected);
 }
 
-DenseTensor stack(std::initializer_list<DenseTensor> tensors, std::int64_t dimension) {
-    return stack(std::span<const DenseTensor>(tensors.begin(), tensors.size()), dimension);
+tensor::DenseTensor stack(std::initializer_list<tensor::DenseTensor> tensors, std::int64_t dimension) {
+    return stack(std::span<const tensor::DenseTensor>(tensors.begin(), tensors.size()), dimension);
 }
 
-DenseTensor stack(const std::vector<DenseTensor>& tensors, std::int64_t dimension) {
-    return stack(std::span<const DenseTensor>(tensors), dimension);
+tensor::DenseTensor stack(const std::vector<tensor::DenseTensor>& tensors, std::int64_t dimension) {
+    return stack(std::span<const tensor::DenseTensor>(tensors), dimension);
 }
 
-DenseTensor arange(std::int64_t start, std::int64_t end, std::int64_t step, const TensorOptions& options) {
+tensor::DenseTensor arange(std::int64_t start, std::int64_t end, std::int64_t step,
+                           const tensor::TensorOptions& options) {
     if (step == 0)
         throw std::invalid_argument("arange step cannot be zero");
     const auto distance = end - start;
@@ -187,16 +189,16 @@ DenseTensor arange(std::int64_t start, std::int64_t end, std::int64_t step, cons
     if (!output.is_cuda()) {
         for (std::int64_t index = 0; index < elements; ++index) {
             switch (output.scalar_type()) {
-            case kInt64:
+            case tensor::kInt64:
                 output.data_ptr<std::int64_t>()[index] = start + index * step;
                 break;
-            case kInt32:
+            case tensor::kInt32:
                 output.data_ptr<std::int32_t>()[index] = static_cast<std::int32_t>(start + index * step);
                 break;
-            case kFloat32:
+            case tensor::kFloat32:
                 output.data_ptr<float>()[index] = static_cast<float>(start + index * step);
                 break;
-            case kFloat64:
+            case tensor::kFloat64:
                 output.data_ptr<double>()[index] = static_cast<double>(start + index * step);
                 break;
             default:
@@ -216,29 +218,31 @@ DenseTensor arange(std::int64_t start, std::int64_t end, std::int64_t step, cons
     return output;
 }
 
-DenseTensor arange(std::int64_t start, std::int64_t end, const TensorOptions& options) {
+tensor::DenseTensor arange(std::int64_t start, std::int64_t end, const tensor::TensorOptions& options) {
     return arange(start, end, 1, options);
 }
 
-DenseTensor arange(std::int64_t end, const TensorOptions& options) { return arange(0, end, 1, options); }
+tensor::DenseTensor arange(std::int64_t end, const tensor::TensorOptions& options) {
+    return arange(0, end, 1, options);
+}
 
-DenseTensor randn(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::DenseTensor randn(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
     const auto elements = std::accumulate(shape.begin(), shape.end(), std::int64_t{1}, std::multiplies<>());
     std::mt19937_64 generator(static_cast<std::uint64_t>(native_random_seed.fetch_add(1, std::memory_order_relaxed)));
     std::normal_distribution<float> distribution(0.0f, 1.0f);
     std::vector<float> values(static_cast<std::size_t>(elements));
     for (auto& value : values)
         value = distribution(generator);
-    auto result = tensor(values, TensorOptions{}.dtype(kFloat32).device(options.target_device()));
+    auto result = tensor(values, tensor::TensorOptions{}.dtype(tensor::kFloat32).device(options.target_device()));
     return result.to(options.scalar_type()).reshape(shape);
 }
 
-DenseTensor randn(std::initializer_list<std::int64_t> shape, const TensorOptions& options) {
+tensor::DenseTensor randn(std::initializer_list<std::int64_t> shape, const tensor::TensorOptions& options) {
     return randn(std::span<const std::int64_t>(shape.begin(), shape.size()), options);
 }
 
-DenseTensor randint(std::int64_t low, std::int64_t high, std::span<const std::int64_t> shape,
-                    const TensorOptions& options) {
+tensor::DenseTensor randint(std::int64_t low, std::int64_t high, std::span<const std::int64_t> shape,
+                            const tensor::TensorOptions& options) {
     if (high <= low)
         throw std::invalid_argument("randint range is empty");
     const auto elements = std::accumulate(shape.begin(), shape.end(), std::int64_t{1}, std::multiplies<>());
@@ -247,23 +251,26 @@ DenseTensor randint(std::int64_t low, std::int64_t high, std::span<const std::in
     std::vector<std::int64_t> values(static_cast<std::size_t>(elements));
     for (auto& value : values)
         value = distribution(generator);
-    auto result = tensor(values, TensorOptions{}.dtype(kInt64).device(options.target_device()));
+    auto result = tensor(values, tensor::TensorOptions{}.dtype(tensor::kInt64).device(options.target_device()));
     return result.to(options.scalar_type()).reshape(shape);
 }
 
-DenseTensor randint(std::int64_t high, std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::DenseTensor randint(std::int64_t high, std::span<const std::int64_t> shape,
+                            const tensor::TensorOptions& options) {
     return randint(0, high, shape, options);
 }
 
-DenseTensor randperm(std::int64_t size, const TensorOptions& options) {
+tensor::DenseTensor randperm(std::int64_t size, const tensor::TensorOptions& options) {
     std::vector<std::int64_t> values(static_cast<std::size_t>(size));
     std::iota(values.begin(), values.end(), 0);
     std::mt19937_64 generator(static_cast<std::uint64_t>(native_random_seed.fetch_add(1, std::memory_order_relaxed)));
     std::shuffle(values.begin(), values.end(), generator);
-    return tensor(values, TensorOptions{}.dtype(kInt64).device(options.target_device())).to(options.scalar_type());
+    return tensor(values, tensor::TensorOptions{}.dtype(tensor::kInt64).device(options.target_device()))
+        .to(options.scalar_type());
 }
 
-DenseTensor where(const DenseTensor& condition_source, const DenseTensor& yes_source, const DenseTensor& no_source) {
+tensor::DenseTensor where(const tensor::DenseTensor& condition_source, const tensor::DenseTensor& yes_source,
+                          const tensor::DenseTensor& no_source) {
     condition_source.require_dense();
     yes_source.require_dense();
     no_source.require_dense();
@@ -276,7 +283,7 @@ DenseTensor where(const DenseTensor& condition_source, const DenseTensor& yes_so
     auto type = promote(yes_source.scalar_type(), no_source.scalar_type());
     auto yes = yes_source.to(yes_source.device(), type);
     auto no = no_source.to(yes.device(), type);
-    auto condition = condition_source.to(yes.device(), kBool);
+    auto condition = condition_source.to(yes.device(), tensor::kBool);
     auto output = empty(shape, yes.options());
     const auto yes_view = align_for_broadcast(yes, shape);
     const auto no_view = align_for_broadcast(no, shape);
@@ -292,13 +299,13 @@ DenseTensor where(const DenseTensor& condition_source, const DenseTensor& yes_so
     return output;
 }
 
-DenseTensor where(const DenseTensor& condition, const DenseTensor& yes, double no) {
+tensor::DenseTensor where(const tensor::DenseTensor& condition, const tensor::DenseTensor& yes, double no) {
     condition.require_dense();
     yes.require_dense();
     return where(condition, yes, full_like(yes, no));
 }
 
-DenseTensor where(const DenseTensor& condition, double yes, const DenseTensor& no) {
+tensor::DenseTensor where(const tensor::DenseTensor& condition, double yes, const tensor::DenseTensor& no) {
     condition.require_dense();
     no.require_dense();
     return where(condition, full_like(no, yes), no);

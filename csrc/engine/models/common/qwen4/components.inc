@@ -17,7 +17,7 @@ tyloi::models::Info Model::info() const {
     return result;
 }
 
-MfqModelCapabilities Model::capabilities() const {
+tyloi::models::ModelCapabilities Model::capabilities() const {
     const bool vision = parts && parts->vision.has_value();
     const bool video = vision && parts->vision->supports_video(device);
     return {graph.architecture, graph.has_component("text"), vision, video,
@@ -46,7 +46,7 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 }
 
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
-        const std::vector<std::int64_t>& tokens, const MfqMultimodalInput& media,
+        const std::vector<std::int64_t>& tokens, const tyloi::engine::MultimodalInput& media,
         tyloi::models::State& state_value) const {
     auto* state = dynamic_cast<State*>(&state_value);
     if (!state || !state->belongs_to(*this))

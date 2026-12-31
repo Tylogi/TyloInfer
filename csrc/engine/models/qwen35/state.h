@@ -40,7 +40,7 @@ struct FullLayout {
     std::int64_t kv_heads = 0;
     std::int64_t head_dim = 0;
     bool sliding = false;
-    ::tyloi::ScalarType dtype = ::tyloi::kFloat16;
+    tensor::ScalarType dtype = tensor::kFloat16;
     tyloi::state::KvQuantization quantization;
     std::int64_t capacity = 0;
 };
@@ -54,7 +54,7 @@ struct LinearLayout {
 };
 
 struct Layout {
-    tyloi::Device device;
+    tensor::Device device;
     std::variant<FullLayout, LinearLayout> attention;
 };
 
@@ -80,12 +80,12 @@ class State : public tyloi::models::State {
     State& operator=(const State&) = delete;
 
     void preallocate() override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(const tyloi::models::Input&,
-                                                              const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const tyloi::models::Input&,
+                                                               const tyloi::models::ForwardOptions&) const override;
     engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth_for(std::int64_t batch, std::int64_t tokens,
-                                                                  const tyloi::models::ForwardOptions&) const;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth_for(std::int64_t batch, std::int64_t tokens,
+                                                                   const tyloi::models::ForwardOptions&) const;
     void reset(std::int64_t new_batch) override;
     void release_graphs() noexcept override;
     tyloi::engine::Metrics metrics() const override;
@@ -112,8 +112,8 @@ class State : public tyloi::models::State {
     void bind_pages(tyloi::state::PagedKv& pool);
     void prepare_pages(std::int64_t end);
 
-    std::vector<::tyloi::Tensor*> graph_state() override;
-    std::vector<::tyloi::Tensor> storage() const override;
+    std::vector<tensor::Tensor*> graph_state() override;
+    std::vector<tensor::Tensor> storage() const override;
 
     TextSessionStateKind text_session_state_kind() const;
     bool supports_text_session_state() const override;
@@ -143,7 +143,7 @@ class State : public tyloi::models::State {
   private:
     friend class Batch;
     TextSessionState capture_session(const std::vector<std::int64_t>& tokens, bool host) const;
-    std::vector<std::pair<tyloi::Device, std::size_t>>
+    std::vector<std::pair<tensor::Device, std::size_t>>
     growth_for(std::int64_t batch, std::int64_t tokens, const tyloi::models::Input&,
                const tyloi::models::ForwardOptions&, tyloi::state::PagedKv::Requirements* shared_pages = nullptr) const;
     const Model* owner_;

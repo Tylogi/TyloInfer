@@ -14,8 +14,8 @@ namespace tyloi::cuda::test::routed_backup_detail {
 using Admission = weights::RoutedAdmission;
 
 struct PacketUpload {
-    Device device;
-    std::shared_ptr<DenseTensor> source = std::make_shared<DenseTensor>(host(8192, 73));
+    tensor::Device device;
+    std::shared_ptr<tensor::DenseTensor> source = std::make_shared<tensor::DenseTensor>(host(8192, 73));
     std::uint64_t layer = 0;
     const std::byte* mapped = nullptr;
     std::size_t host_room = 0;
@@ -33,7 +33,7 @@ struct PacketUpload {
                 ++retained;
                 return Admission::Source{source->data_ptr<std::byte>(), mapped, source};
             },
-            [](const auto&) { return DenseTensor{}; }, [](const auto&) { return Admission::Backup{}; },
+            [](const auto&) { return tensor::DenseTensor{}; }, [](const auto&) { return Admission::Backup{}; },
             [&](std::span<const Admission::Change> changes) { published.assign(changes.begin(), changes.end()); },
             [](const auto&) {}, group_limit, false, 0, 0,
             [](auto, const auto&) { return std::array<std::size_t, 3>{}; }, [](auto&) {}, nullptr, nullptr, {},
@@ -41,15 +41,15 @@ struct PacketUpload {
     }
 };
 
-void idle_packet_admission(Device device) {
+void idle_packet_admission(tensor::Device device) {
     PacketUpload upload{device};
     auto small = host(4096, 0, true);
     auto small_alias = small;
-    const std::weak_ptr<TensorStorage> small_owner = small.storage();
+    const std::weak_ptr<tensor::TensorStorage> small_owner = small.storage();
     require(upload.admission.reuse_upload_packet(small), "idle fixture could not install its small packet");
     auto large = host(8192, 0, true);
     auto large_alias = large;
-    const std::weak_ptr<TensorStorage> large_owner = large.storage();
+    const std::weak_ptr<tensor::TensorStorage> large_owner = large.storage();
     // The small alias sends this already paid allocation to another slot.
     require(upload.admission.reuse_upload_packet(large), "idle fixture could not install its larger donor packet");
     require(!large.defined(), "installing an idle donor unexpectedly displaced the small packet");
@@ -80,10 +80,10 @@ void idle_packet_admission(Device device) {
             "the donor did not retain the selected slot's old packet");
 }
 
-void reclaim_completed_upload_source(Device device, bool mapped) {
+void reclaim_completed_upload_source(tensor::Device device, bool mapped) {
     constexpr std::size_t bytes = 4096;
     constexpr std::array<std::uint64_t, 1> source_ids{1};
-    auto source = std::make_shared<DenseTensor>(host(bytes, 73, mapped));
+    auto source = std::make_shared<tensor::DenseTensor>(host(bytes, 73, mapped));
     const std::weak_ptr source_owner = source;
     void* mapped_source = nullptr;
     if (mapped)
@@ -106,9 +106,9 @@ void reclaim_completed_upload_source(Device device, bool mapped) {
     DecodeWindow narrow(false), wide(false);
     auto first = cuda::empty({1, std::int64_t(bytes)}, target.options());
     auto expanded = cuda::empty({4, std::int64_t(bytes)}, target.options());
-    const auto capture = [&](DecodeWindow& window, DenseTensor& output, bool pressure) {
+    const auto capture = [&](DecodeWindow& window, tensor::DenseTensor& output, bool pressure) {
         const auto required = std::size_t(output.size(0)) * bytes;
-        DenseTensor warm;
+        tensor::DenseTensor warm;
         auto recording = record_forward(
             window, warm,
             [&] {
@@ -157,9 +157,9 @@ void reclaim_completed_upload_source(Device device, bool mapped) {
             "host reclamation invalidated the existing graph or its upload dependency");
 }
 
-void idle_packet_completion(Device device) {
+void idle_packet_completion(tensor::Device device) {
     struct PacketSlot {
-        DenseTensor packet;
+        tensor::DenseTensor packet;
         std::shared_ptr<const weights::RoutedLayerUpload> ready;
         std::shared_ptr<weights::RoutedBackupHostCopy> host_copy;
         int device = -1;
@@ -231,14 +231,14 @@ void idle_packet_completion(Device device) {
             "a fully retired exclusive donor did not exchange paid packet ownership");
 }
 
-void idle_packet_small_then_large(Device device) {
+void idle_packet_small_then_large(tensor::Device device) {
     PacketUpload upload{device};
     auto small = host(4096, 0, true);
     auto alias = small;
-    const std::weak_ptr<TensorStorage> small_owner = small.storage();
+    const std::weak_ptr<tensor::TensorStorage> small_owner = small.storage();
     require(upload.admission.reuse_upload_packet(small), "two-step fixture could not install its small packet");
     auto large = host(8192, 0, true);
-    const std::weak_ptr<TensorStorage> large_owner = large.storage();
+    const std::weak_ptr<tensor::TensorStorage> large_owner = large.storage();
     require(upload.admission.reuse_upload_packet(large), "two-step fixture could not install its larger packet");
     alias = {};
     WorkerGate gate;
@@ -271,25 +271,26 @@ void idle_packet_small_then_large(Device device) {
             "large-second admission lost its original packet owner");
 }
 
-void backup_packet_capacity(Device device, BackupTarget kind, bool enough_room) {
+void backup_packet_capacity(tensor::Device device, BackupTarget kind, bool enough_room) {
     const bool pinned_backup = kind == BackupTarget::pinned;
     const bool padded = kind == BackupTarget::padded;
     const std::size_t payload = padded ? (256u << 10) + 1 : 4096;
     const auto capacity = (payload + 4095) / 4096 * 4096;
     Admission admission;
     auto packet = host(padded ? 1u << 20 : 4096, 0, true);
-    std::weak_ptr<TensorStorage> old_packet = packet.storage();
+    std::weak_ptr<tensor::TensorStorage> old_packet = packet.storage();
     require(admission.reuse_upload_packet(packet), "backup capacity fixture could not install its old packet");
-    auto incoming = std::make_shared<DenseTensor>(host(payload, 73));
-    std::shared_ptr<DenseTensor> target;
+    auto incoming = std::make_shared<tensor::DenseTensor>(host(payload, 73));
+    std::shared_ptr<tensor::DenseTensor> target;
     if (!padded)
-        target = std::make_shared<DenseTensor>(host(payload, 0xa5, pinned_backup));
+        target = std::make_shared<tensor::DenseTensor>(host(payload, 0xa5, pinned_backup));
     if (pinned_backup) {
         void* alias = nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&alias, target->data_ptr(), 0));
         require(alias != nullptr, "direct pinned backup has no actual CUDA mapping");
     }
-    auto slot = cuda::full({static_cast<std::int64_t>(payload)}, 65, TensorOptions{}.device(device).dtype(kUInt8));
+    auto slot = cuda::full({static_cast<std::int64_t>(payload)}, 65,
+                           tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8));
     require(all(slot, 65), "backup capacity fixture did not initialize its resident weight");
     std::array<Admission::Candidate, 2> candidates;
     candidates[0] = {0, 2, 10.f, true, {}};
@@ -306,7 +307,7 @@ void backup_packet_capacity(Device device, BackupTarget kind, bool enough_room) 
     std::vector<Admission::Change> published;
     WorkerGate gate;
     if (padded)
-        (void)trim_host_cache(); // Measure a fresh allocation.
+        (void)memory::trim_host_cache(); // Measure a fresh allocation.
     const auto submitted = admission.admit(
         candidates, device, 0, 0, 1u << 20, host_room,
         [&](const auto&) { return Admission::Source{incoming->data_ptr<std::byte>(), nullptr, incoming}; },
@@ -314,10 +315,11 @@ void backup_packet_capacity(Device device, BackupTarget kind, bool enough_room) 
         [&](const Admission::Image& image) {
             if (padded) {
                 // Allocate during preparation so admission sees the physical rounding charge.
-                const auto before = tensor_host_bytes.load();
-                target = std::make_shared<DenseTensor>(
-                    cuda::empty({static_cast<std::int64_t>(image.bytes)}, TensorOptions{}.device(kCPU).dtype(kUInt8)));
-                allocation_charge = tensor_host_bytes.load() - before;
+                const auto before = memory::tensor_host_bytes.load();
+                target = std::make_shared<tensor::DenseTensor>(
+                    cuda::empty({static_cast<std::int64_t>(image.bytes)},
+                                tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8)));
+                allocation_charge = memory::tensor_host_bytes.load() - before;
                 std::memset(target->data_ptr(), 0xa5, target->nbytes());
             } else if (!pinned_backup) {
                 allocation_charge += image.bytes;

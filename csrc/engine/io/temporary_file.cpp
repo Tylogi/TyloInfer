@@ -25,7 +25,7 @@
 #include <fcntl.h>
 #endif
 
-namespace tyloi {
+namespace tyloi::io {
 
 struct TemporaryFile::Impl {
     int descriptor = -1;
@@ -135,4 +135,4 @@ std::int64_t TemporaryFile::read_some(void* destination, std::size_t bytes, std:
 #endif
 }
 
-} // namespace tyloi
+} // namespace tyloi::io

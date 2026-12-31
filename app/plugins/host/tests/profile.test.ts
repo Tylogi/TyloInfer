@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import app from '../../../../package.json' with { type: 'json' };
-import { isRecord } from '../../../contracts/api/protocol.ts';
+import { isRecord } from '../../../shared/contracts/api/protocol.ts';
 void test(`DSH packages server dependencies and Token2Wav assets without client dependencies`, async () => {
   const distDir = resolve(import.meta.dirname, '../../dist/dsh');
   const plugin: unknown = JSON.parse(await readFile(join(distDir, 'package.json'), 'utf8'));
@@ -21,8 +21,9 @@ void test(`DSH packages server dependencies and Token2Wav assets without client 
   assert.ok(!('react' in plugin.dependencies));
   assert.deepEqual(plugin.peerDependencies, { react: app.dependencies.react });
   for (const name of ['encoder', 'estimator', 'hift', 'reference']) {
-    const file = `inference/voice/${name}.onnx`;
-    const source = await readFile(resolve(import.meta.dirname, '../../..', file));
-    assert.ok(source.equals(await readFile(join(distDir, file))), file);
+    const source = await readFile(
+      resolve(import.meta.dirname, `../../../shared/inference/voice/${name}.onnx`),
+    );
+    assert.ok(source.equals(await readFile(join(distDir, `lib/voice/${name}.onnx`))), name);
   }
 });

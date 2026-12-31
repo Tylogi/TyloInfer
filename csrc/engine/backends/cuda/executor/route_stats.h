@@ -16,14 +16,14 @@ class RouteStats {
     bool enabled() const { return !path_.empty(); }
     bool energy() const { return enabled() && energy_; }
     void clear() { layers_.clear(); }
-    void record(int layer, const ::tyloi::DenseTensor& ids, const ::tyloi::DenseTensor& weights,
-                const ::tyloi::DenseTensor& output, int experts);
+    void record(int layer, const tensor::DenseTensor& ids, const tensor::DenseTensor& weights,
+                const tensor::DenseTensor& output, int experts);
     void write() const;
 
   private:
     struct Layer {
-        ::tyloi::DenseTensor counts, weight_sum, weight_sq_sum;
-        ::tyloi::DenseTensor output_energy, weighted_output_energy;
+        tensor::DenseTensor counts, weight_sum, weight_sq_sum;
+        tensor::DenseTensor output_energy, weighted_output_energy;
     };
     std::string path_;
     bool energy_;

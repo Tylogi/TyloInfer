@@ -8,24 +8,24 @@
 namespace tyloi {
 
 // Matrix representations own decoding; the shared cache sees immutable images.
-class MatrixExpertBank final : public TensorImpl,
+class MatrixExpertBank final : public tensor::TensorImpl,
                                public weights::RoutedExpertBank,
                                public weights::ExpertImageProvider {
   public:
     struct Image {
         std::uint64_t source_offset = 0;
-        std::function<Tensor(const DenseTensor&)> view;
-        std::vector<DenseTensor> descriptors;
+        std::function<tensor::Tensor(const tensor::DenseTensor&)> view;
+        std::vector<tensor::DenseTensor> descriptors;
     };
     std::int64_t out = 0;
     std::int64_t input = 0;
     std::vector<Image> images;
 
-    const weights::RoutedExpertBank* expert_images(Device device) const override {
+    const weights::RoutedExpertBank* expert_images(tensor::Device device) const override {
         return device == target ? this : nullptr;
     }
-    Tensor view_image(std::int64_t expert, const DenseTensor& image) const {
-        if (!image.defined() || image.device() != target || image.scalar_type() != kUInt8 || image.dim() != 1 ||
+    tensor::Tensor view_image(std::int64_t expert, const tensor::DenseTensor& image) const {
+        if (!image.defined() || image.device() != target || image.scalar_type() != tensor::kUInt8 || image.dim() != 1 ||
             !image.is_contiguous() || image.nbytes() != bytes(expert))
             throw std::invalid_argument("invalid routed matrix image");
         return images.at(static_cast<std::size_t>(expert)).view(image);
@@ -42,13 +42,13 @@ class MatrixExpertBank final : public TensorImpl,
     }
     std::int64_t numel() const override { return experts * out * input; }
     std::size_t nbytes() const override { return total_bytes(); }
-    std::size_t backing_nbytes() const override { return backing_bytes(buffers()); }
-    ScalarType scalar_type() const noexcept override { return kUInt8; }
-    const Device& device() const noexcept override { return target; }
+    std::size_t backing_nbytes() const override { return tensor::backing_bytes(buffers()); }
+    tensor::ScalarType scalar_type() const noexcept override { return tensor::kUInt8; }
+    const tensor::Device& device() const noexcept override { return target; }
     bool is_contiguous() const noexcept override { return false; }
     bool is_encoded() const noexcept override { return true; }
-    std::vector<const DenseTensor*> buffers() const override {
-        std::vector<const DenseTensor*> result;
+    std::vector<const tensor::DenseTensor*> buffers() const override {
+        std::vector<const tensor::DenseTensor*> result;
         if (resident.defined())
             result.push_back(&resident);
         if (resident_addresses.defined())

@@ -1,7 +1,9 @@
 #pragma once
-namespace tyloi { class Residency; }
+namespace tyloi {
+class Residency;
+}
 
-#include "engine/requests/result.h"
+#include "engine/control.h"
 #include "engine/state/session/media.h"
 #include "engine/tensor/tensor.h"
 
@@ -33,7 +35,7 @@ namespace tyloi::state {
 
 struct SessionRestore {
     std::size_t tokens = 0;
-    Tensor mtp_last_target_hidden;
+    tensor::Tensor mtp_last_target_hidden;
 };
 
 class Sessions {
@@ -49,12 +51,12 @@ class Sessions {
     virtual bool prefer_host_capture() const noexcept { return host_snapshots(); }
     // A longer restored snapshot also reuses its shared prompt boundary.
     virtual void touch_prefix(std::span<const std::int64_t>, std::string_view) {}
-    SessionRestore restore_best(models::State& state, Executor& executor, Residency& weights,
-                                engine::Budget& budget, models::Mtp* mtp, const std::string& session,
-                                const std::vector<std::int64_t>& prompt, std::size_t maximum_prefix,
-                                const std::string& input_key = {}, const std::function<void()>& before_restore = {},
+    SessionRestore restore_best(models::State& state, Executor& executor, Residency& weights, engine::Budget& budget,
+                                models::Mtp* mtp, const std::string& session, const std::vector<std::int64_t>& prompt,
+                                std::size_t maximum_prefix, const std::string& input_key = {},
+                                const std::function<void()>& before_restore = {},
                                 std::span<const MediaSpan> media = {});
-    using RestoreSnapshot = std::function<Tensor(TextSessionState)>;
+    using RestoreSnapshot = std::function<tensor::Tensor(TextSessionState)>;
     virtual SessionRestore restore_matching(models::State& state, const RestoreSnapshot& apply, models::Mtp* mtp,
                                             const std::string& session, const std::vector<std::int64_t>& prompt,
                                             std::size_t maximum_prefix, const std::string& input_key,
@@ -68,7 +70,7 @@ class Sessions {
     virtual void reserve_ram(std::uint64_t bytes) = 0;
 };
 
-Tensor restore(models::State& state, TextSessionState held, Executor& executor, Residency& weights,
-               engine::Budget& budget, models::Mtp* mtp);
+tensor::Tensor restore(models::State& state, TextSessionState held, Executor& executor, Residency& weights,
+                       engine::Budget& budget, models::Mtp* mtp);
 
 } // namespace tyloi::state

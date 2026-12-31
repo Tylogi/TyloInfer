@@ -40,16 +40,16 @@
 namespace {
 namespace mx = mlx::core;
 using namespace tyloi;
-const Device device{DeviceType::metal};
+const tyloi::tensor::Device device{tyloi::tensor::DeviceType::metal};
 
 void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
 
-class Source final : public source::Source {
+class Source final : public weights::Source {
   public:
-    std::vector<TensorMetadata> records;
+    std::vector<weights::TensorMetadata> records;
     std::map<std::string, ggml_type> formats;
     std::map<std::string, std::shared_ptr<std::vector<std::byte>>> images;
     std::shared_ptr<std::atomic<std::size_t>> read_bytes = std::make_shared<std::atomic<std::size_t>>(0);
@@ -113,8 +113,8 @@ class Source final : public source::Source {
         static const std::unordered_map<std::string, std::string> empty;
         return empty;
     }
-    const std::vector<TensorMetadata>& tensors() const noexcept override { return records; }
-    const TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const std::vector<weights::TensorMetadata>& tensors() const noexcept override { return records; }
+    const weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         for (const auto& entry : records)
             if (entry.name == name)
                 return &entry;
@@ -134,7 +134,7 @@ class Source final : public source::Source {
         };
     }
     TensorBatchReader tensor_batch_reader(std::string_view name) const override {
-        return [read = tensor_reader(name)](const std::vector<ReadSpan>& spans) {
+        return [read = tensor_reader(name)](const std::vector<tyloi::encoding::ReadSpan>& spans) {
             for (const auto& span : spans)
                 read(span.offset, span.destination, span.size);
         };
@@ -164,7 +164,8 @@ std::vector<float> values(std::size_t count, float phase) {
     return result;
 }
 
-void compare(const Tensor& tensor, const std::vector<float>& expected, float tolerance, const char* message) {
+void compare(const tyloi::tensor::Tensor& tensor, const std::vector<float>& expected, float tolerance,
+             const char* message) {
     auto actual = mx::contiguous(mx::astype(metal::as_array(tensor), mx::float32));
     actual.eval();
     require(actual.size() == expected.size(), "weight bridge output size differs");
@@ -240,7 +241,7 @@ void rows() {
     const auto read = [&] {
         const std::vector<std::int64_t> ids{4, 1, 3, 0, 4, 2};
         std::vector<std::byte> output(ids.size() * stride);
-        std::vector<ReadSpan> spans;
+        std::vector<tyloi::encoding::ReadSpan> spans;
         for (std::size_t i = 0; i < ids.size(); ++i)
             spans.push_back({std::uint64_t(ids[i]) * stride, output.data() + i * stride, stride});
         shared.read_rows(spans);
@@ -373,11 +374,11 @@ void stream_dependencies(metal::Executor& executor) {
                 std::find(streams.begin(), streams.end(), other) != streams.end(),
             "lazy graph lost an upstream execution stream");
     const auto submitted = metal::tensor(branch);
-    executor.submit(std::span<const Tensor>(&submitted, 1));
+    executor.submit(std::span<const tyloi::tensor::Tensor>(&submitted, 1));
     // State submission can repeat a root scheduled on a different stream.
     const std::array repeated{submitted, submitted};
     executor.submit(repeated);
-    executor.submit(std::span<const Tensor>(&result, 1));
+    executor.submit(std::span<const tyloi::tensor::Tensor>(&result, 1));
     executor.drain();
     compare(result, std::vector<float>(128, 4.f), 1e-6f, "cross-stream shared graph result differs");
     auto external = mx::add(source, mx::array(7.f), other);
@@ -388,7 +389,7 @@ void stream_dependencies(metal::Executor& executor) {
     require(external.is_available() || std::find(streams.begin(), streams.end(), other) != streams.end(),
             "scheduled graph lost its completion stream");
     const auto external_tensor = metal::tensor(std::move(external));
-    executor.submit(std::span<const Tensor>(&external_tensor, 1));
+    executor.submit(std::span<const tyloi::tensor::Tensor>(&external_tensor, 1));
     executor.drain();
     compare(external_tensor, std::vector<float>(128, 8.f), 1e-6f, "scheduled cross-stream state differs");
 }
@@ -428,7 +429,7 @@ void predictor_workspace(metal::Executor& target) {
         require(loan.transfer_bytes() == 0, "Metal workspace transfer unexpectedly copied storage");
         require(&metal::Executor::current() == &predictor, "workspace loan lost the predictor executor");
         const auto output = metal::tensor(mx::full({128}, 3.f));
-        predictor.submit(std::span<const Tensor>(&output, 1));
+        predictor.submit(std::span<const tyloi::tensor::Tensor>(&output, 1));
         loan.finish();
         predictor.drain();
         compare(output, std::vector<float>(128, 3.f), 1e-6f, "predictor workspace output differs");
@@ -491,7 +492,7 @@ void prefix_accounting() {
         block.convolution = retained;
         block.recurrent = retained;
         saved.mtp.emplace();
-        saved.mtp->last_target_hidden = ops::copy(retained, Device(kCPU));
+        saved.mtp->last_target_hidden = ops::copy(retained, tyloi::tensor::Device(tyloi::tensor::kCPU));
         saved.bytes = 3 * retained.nbytes();
         cache.store("", std::move(saved));
     }
@@ -506,9 +507,9 @@ void mixed_concatenation() {
         for (auto second : {mx::float16, mx::bfloat16, mx::float32}) {
             auto left = mx::astype(original, first);
             auto right = mx::astype(original * mx::array(1.25f), second);
-            for (const auto target : {device, Device(kCPU)}) {
-                std::array<Tensor, 2> values{ops::copy(metal::tensor(left), target),
-                                             ops::copy(metal::tensor(right), target)};
+            for (const auto target : {device, tyloi::tensor::Device(tyloi::tensor::kCPU)}) {
+                std::array<tyloi::tensor::Tensor, 2> values{ops::copy(metal::tensor(left), target),
+                                                            ops::copy(metal::tensor(right), target)};
                 auto actual = ops::cat(values, 1);
                 auto reference =
                     mx::contiguous(mx::astype(mx::concatenate({left, mx::astype(right, first)}, 1), mx::float32));
@@ -541,7 +542,7 @@ void target_capture() {
                         sum += host.data<float>()[(row * groups + group) * hidden + h];
                     expected[row * hidden + h] = sum / groups;
                 }
-            for (auto output : {kFloat16, kBFloat16, kFloat32}) {
+            for (auto output : {tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16, tyloi::tensor::kFloat32}) {
                 auto actual = ops::mean_groups(metal::tensor(view), groups, output);
                 auto oracle = mx::contiguous(
                     mx::astype(mx::astype(mx::array(expected.data(), {batch, tokens, hidden}), metal::dtype(output)),
@@ -557,7 +558,7 @@ void target_capture() {
             taps.capture(1, metal::tensor(view));
             taps.capture(3, metal::tensor(view));
             auto captured = taps.finish({});
-            require(captured.scalar_type() == kFloat32 && captured.size(2) == hidden * 2,
+            require(captured.scalar_type() == tyloi::tensor::kFloat32 && captured.size(2) == hidden * 2,
                     "target capture changed feature dtype or width");
             compare(ops::slice(captured, 2, hidden, hidden * 2), expected, 1e-6f,
                     "target capture changed stream order or strided inputs");
@@ -590,9 +591,9 @@ void preparation() {
     for (const auto dtype : {mx::float16, mx::bfloat16, mx::float32}) {
         const auto input = make({1, 8, channels}, .6f, dtype);
         const auto embedding = make({1, 8, width}, .7f, mx::float16);
-        Tensor unused, history;
+        tyloi::tensor::Tensor unused, history;
         auto full = ops::ple(input, embedding, w, unused, false, width, streams, 2, 1e-6);
-        std::vector<Tensor> steps;
+        std::vector<tyloi::tensor::Tensor> steps;
         for (int i = 0; i < 8; ++i)
             steps.push_back(ops::ple(ops::slice(input, 1, i, i + 1), ops::slice(embedding, 1, i, i + 1), w, history,
                                      true, width, streams, 2, 1e-6));
@@ -635,9 +636,10 @@ void ple_requests(bool quantized) {
     Ple model(std::move(embedding), w, width, streams, 2, 1e-6);
     const auto ids = [](std::initializer_list<std::int64_t> tokens) {
         const std::vector<std::int64_t> host(tokens);
-        return ops::reshape(ops::tensor(host, Device(kCPU)), {1, -1});
+        return ops::reshape(ops::tensor(host, tyloi::tensor::Device(tyloi::tensor::kCPU)), {1, -1});
     };
-    const auto compare_tensor = [&](const Tensor& actual, const Tensor& reference, const char* message) {
+    const auto compare_tensor = [&](const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& reference,
+                                    const char* message) {
         auto expected = mx::astype(metal::as_array(reference), mx::float32);
         expected.eval();
         compare(actual, std::vector<float>(expected.data<float>(), expected.data<float>() + expected.size()), .006f,
@@ -675,7 +677,7 @@ void ple_requests(bool quantized) {
     for (const int lanes : {1, 3, 5}) {
         std::vector<Ple::State> cache(lanes);
         std::vector<std::vector<int64_t>> lane_tokens(lanes, tokens);
-        std::vector<Tensor> input;
+        std::vector<tyloi::tensor::Tensor> input;
         std::vector<Ple::TreeRow> trees;
         for (int lane = 0; lane < lanes; ++lane) {
             (void)model.forward(cache[lane], seed, device_ids, true, 0, host, 0);
@@ -697,9 +699,9 @@ void ple_requests(bool quantized) {
             require(rejected, "PLE accepted a prefetch batch from the wrong request order");
             std::swap(prefetched.owners[0], prefetched.owners[1]);
         }
-        Tensor packed_output;
-        const auto output = model.forward_tree_batch(trees, lanes == 1 ? Tensor{} : ops::cat(input, 1), &packed_output,
-                                                     lanes == 1 ? nullptr : &prefetched);
+        tyloi::tensor::Tensor packed_output;
+        const auto output = model.forward_tree_batch(trees, lanes == 1 ? tyloi::tensor::Tensor{} : ops::cat(input, 1),
+                                                     &packed_output, lanes == 1 ? nullptr : &prefetched);
         compare_tensor(packed_output, ops::cat(output, 1), "packed PLE output changed request row order");
         for (int lane = 0; lane < lanes; ++lane) {
             require(model.session_context(cache[lane]).tokens == std::vector<int64_t>({2, 3}),
@@ -707,7 +709,7 @@ void ple_requests(bool quantized) {
             for (int node = 0; node < int(lane_tokens[lane].size()); ++node) {
                 Ple::State reference;
                 (void)model.forward(reference, seed, device_ids, true, 0, host, 0);
-                Tensor expected;
+                tyloi::tensor::Tensor expected;
                 for (const int ancestor : ops::tree_path(parents, node)) {
                     auto token = ids({lane_tokens[lane][ancestor]});
                     expected = model.forward(reference, ops::slice(input[lane], 1, ancestor, ancestor + 1),
@@ -803,7 +805,7 @@ void q8_residual_mixer() {
     const auto loader = weights::Loader(source, owner, {}, {.target = device});
     const auto norm = metal::tensor(mx::zeros({width}, mx::float32));
     const auto lower = loader.weight("lower"), upper = loader.weight("upper"), inject = loader.weight("inject");
-    const auto check = [](const Tensor& a, const Tensor& b) {
+    const auto check = [](const tyloi::tensor::Tensor& a, const tyloi::tensor::Tensor& b) {
         require(a.scalar_type() == b.scalar_type(), "Q8 mixer changed activation precision");
         auto ref = mx::contiguous(mx::astype(metal::as_array(b), mx::float32));
         ref.eval();
@@ -811,7 +813,7 @@ void q8_residual_mixer() {
                 "Q8 mixer differs from unfused gated residual");
     };
     for (const bool final : {false, true}) {
-        const ops::ResidualWeights weights{norm, lower, upper, final ? Tensor{} : inject};
+        const ops::ResidualWeights weights{norm, lower, upper, final ? tyloi::tensor::Tensor{} : inject};
         ops::Residual fused(weights, {2048, 4, 1e-6, final, device, true, 1.});
         ops::Residual plain(weights, {2048, 4, 1e-6, final, device, false, 1.});
         for (const int n : {1,  2,  3,   8,   9,   11,  16,  17,   21,   24,   25,   30,   32,   33,   45,
@@ -843,24 +845,27 @@ void native_dense_ffn() {
         const auto input = metal::tensor(mx::astype(mx::array(x.data(), {1, count, width}), mx::float16));
         auto actual = ops::Ffn::normalized(input, norm, 1e-6, 0, group, down, ops::MlpActivation::silu_gated, 0);
         require(actual.has_value(), "common FFN missed native normalized Gate/Up/Down");
-        const auto normalized = ops::rms_norm(input, norm, 1e-6, 0, count <= 8 ? kBFloat16 : kFloat16);
+        const auto normalized =
+            ops::rms_norm(input, norm, 1e-6, 0, count <= 8 ? tyloi::tensor::kBFloat16 : tyloi::tensor::kFloat16);
         const auto expected = ops::Ffn::dense(normalized, group, down, ops::MlpActivation::silu_gated, 0);
         auto reference = mx::astype(metal::as_array(expected), mx::float32);
         reference.eval();
         compare(*actual, std::vector<float>(reference.data<float>(), reference.data<float>() + reference.size()), .02f,
                 "normalized FFN changed its activation result");
-        Tensor projected_input;
+        tyloi::tensor::Tensor projected_input;
         const auto projected = ops::project_group_rms(input, norm, group, 1e-6, 0, projected_input);
-        require(projected.size() == 2 && projected_input.scalar_type() == (count <= 8 ? kBFloat16 : kFloat16),
+        require(projected.size() == 2 &&
+                    projected_input.scalar_type() == (count <= 8 ? tyloi::tensor::kBFloat16 : tyloi::tensor::kFloat16),
                 "normalized projection missed the native activation type");
         const auto residual =
             ops::Ffn::residual_rms(input, input, norm, 1e-6, 0, group, down, ops::MlpActivation::silu_gated, 0);
-        require(residual && residual->scalar_type() == kFloat16, "normalized residual FFN changed its public dtype");
+        require(residual && residual->scalar_type() == tyloi::tensor::kFloat16,
+                "normalized residual FFN changed its public dtype");
     }
 }
 
 void channel_fp8_projection() {
-    namespace fp8 = channel_fp8;
+    namespace fp8 = encoding::fp8;
     constexpr int width = 128, output = 64;
     for (bool dynamic : {false, true}) {
         const auto layout = fp8::layout(output, width, fp8::ScaleKind::F32, dynamic);
@@ -896,7 +901,7 @@ void embedding_precision() {
     for (const auto& table : {dense, quantized}) {
         const auto reference = table.is_encoded() ? mx::array(decoded.data(), {5, 64}) : metal::as_array(dense);
         auto selected = mx::take(reference, metal::as_array(ids), 0);
-        for (const auto type : {kFloat16, kBFloat16, kFloat32}) {
+        for (const auto type : {tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16, tyloi::tensor::kFloat32}) {
             const auto actual = ops::embedding(ids, table, type);
             auto expected = mx::astype(mx::astype(selected, metal::dtype(type)), mx::float32);
             expected.eval();
@@ -904,7 +909,7 @@ void embedding_precision() {
             compare(actual, std::vector<float>(expected.data<float>(), expected.data<float>() + expected.size()), 0.f,
                     "embedding rounded through an intermediate precision");
         }
-        require(ops::embedding(ids, table).scalar_type() == kFloat16,
+        require(ops::embedding(ids, table).scalar_type() == tyloi::tensor::kFloat16,
                 "embedding changed the default activation precision");
     }
 }
@@ -918,7 +923,7 @@ void embedding_preparation() {
     const auto table = loader.embedding("embedding.weight", true);
     const auto prepared = preparation.size();
     const auto reference = source.decoded("embedding.weight");
-    for (const auto type : {kFloat16, kBFloat16, kFloat32})
+    for (const auto type : {tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16, tyloi::tensor::kFloat32})
         for (const int count : {1, 4, 7, 8, 16}) {
             std::vector<std::int32_t> indices(count);
             for (int i = 0; i < count; ++i)
@@ -940,7 +945,7 @@ void embedding_preparation() {
 void dense_projections() {
     constexpr int width = 64, output = 64;
     for (auto dtype : {mx::float16, mx::bfloat16}) {
-        std::vector<Tensor> weights;
+        std::vector<tyloi::tensor::Tensor> weights;
         for (int p = 0; p < 3; ++p) {
             const auto data = values(output * width, .2f + p);
             weights.push_back(metal::tensor(mx::astype(mx::array(data.data(), {output, width}), dtype)));
@@ -975,7 +980,7 @@ void affine_preloaded_experts() {
                              {experts, output, input});
         auto fields = mx::quantize(mx::astype(x, mx::bfloat16), 64, 4, "affine");
         mx::eval(fields);
-        MlxAffineLayout layout{{experts, output, input}, "BF16", 4, 64};
+        tyloi::encoding::MlxAffineLayout layout{{experts, output, input}, "BF16", 4, 64};
         auto bytes = std::make_shared<std::vector<std::byte>>(layout.prefix());
         for (const auto& field : fields) {
             const auto* data = reinterpret_cast<const std::byte*>(field.data<std::uint8_t>());
@@ -1024,7 +1029,8 @@ void affine_preloaded_experts() {
     // This is the unannotated ExpertSpec used by Qwen4. The Metal top-k
     // result itself must identify the corresponding expert bank.
     const auto bank = [&](metal::ExpertRole role, int n, int k) {
-        return Tensor{std::make_shared<metal::ExpertBank>(owner, 0, role, std::array<std::int64_t, 3>{experts, n, k})};
+        return tyloi::tensor::Tensor{
+            std::make_shared<metal::ExpertBank>(owner, 0, role, std::array<std::int64_t, 3>{experts, n, k})};
     };
     const std::array gu{bank(metal::ExpertRole::gate, hidden, width), bank(metal::ExpertRole::up, hidden, width)};
     const auto down = bank(metal::ExpertRole::down, width, hidden);
@@ -1183,7 +1189,7 @@ void fused_moe(bool combined, ggml_type upper = GGML_TYPE_Q6_K, ggml_type lower 
     const auto router_values = values(count * width, 2.7f), scalar_values = values(width, .3f);
     auto router = metal::tensor(mx::array(router_values.data(), {count, width}));
     auto scalar = metal::tensor(mx::array(scalar_values.data(), {1, width}));
-    std::vector<Tensor> shared{loader.weight(root + ".shared.gate"), loader.weight(root + ".shared.up")};
+    std::vector<tyloi::tensor::Tensor> shared{loader.weight(root + ".shared.gate"), loader.weight(root + ".shared.up")};
     auto shared_down = loader.weight(root + ".shared.down");
     ops::MoeRouting routing{ops::RouterActivation::softmax, true, false, 1.0};
     auto plan = ops::Ffn::prepare_moe(gu, down, router, top, routing, shared, shared_down, scalar, {});

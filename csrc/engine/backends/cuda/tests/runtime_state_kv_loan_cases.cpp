@@ -23,9 +23,9 @@ using namespace tyloi::cuda;
 
 void check_kv_expert_loan() {
     namespace tb = tyloi::cuda;
-    const auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8);
+    const auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8);
     auto arena = tb::zeros({512 << 10}, options), destination = tb::empty({128 << 10}, options);
-    auto source = tb::full({128 << 10}, 73, options.device(tyloi::kCPU));
+    auto source = tb::full({128 << 10}, 73, options.device(tensor::kCPU));
     Stream copy(0);
     KvExpertLoan loan;
     loan.add(arena, 128, 4096, true);
@@ -188,8 +188,8 @@ void check_kv_expert_loan() {
 
 void check_kv_projection_loan() {
     namespace tb = tyloi::cuda;
-    const auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8);
-    auto arena = tb::zeros({512 << 10}, options), source = tb::full({128 << 10}, 73, options.device(tyloi::kCPU));
+    const auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8);
+    auto arena = tb::zeros({512 << 10}, options), source = tb::full({128 << 10}, 73, options.device(tensor::kCPU));
     auto destination = tb::empty({128 << 10}, options);
     Stream copy(0);
     KvExpertLoan loan;
@@ -316,8 +316,8 @@ void check_kv_projection_loan() {
 
 void check_reused_projection_observer() {
     namespace tb = tyloi::cuda;
-    auto storage =
-        tb::empty({4 * int64_t(KvExpertLoan::page)}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8));
+    auto storage = tb::empty({4 * int64_t(KvExpertLoan::page)},
+                             tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8));
     KvExpertLoan loan;
     loan.set_reuse_priority(true);
     const auto region = loan.add(storage, 4, KvExpertLoan::page, true);

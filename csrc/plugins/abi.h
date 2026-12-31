@@ -26,7 +26,7 @@ typedef struct TyloInferPluginHostV1 {
     uint32_t abi_version;
     uint32_t cuda_runtime_major;
     uint32_t pointer_bits;
-    const char*(TYLOINFER_PLUGIN_CALL* environment)(const char* name);
+    void (TYLOINFER_PLUGIN_CALL* reserved)(void);
 } TyloInferPluginHostV1;
 
 typedef struct TyloInferPluginV1 {

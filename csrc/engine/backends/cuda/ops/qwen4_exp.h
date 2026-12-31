@@ -9,40 +9,56 @@
 #include <vector>
 
 namespace mfq_qwen4_exp {
-using ::tyloi::DenseTensor;
-void fill_decode_positions(const DenseTensor& cache_positions, const DenseTensor& positions, int64_t start,
-                           int64_t delta = 0);
+using tyloi::tensor::DenseTensor;
+void fill_decode_positions(const tyloi::tensor::DenseTensor& cache_positions,
+                           const tyloi::tensor::DenseTensor& positions, int64_t start, int64_t delta = 0);
 
-DenseTensor grouped_rms_norm(const DenseTensor&, const DenseTensor&, int64_t group_size, double eps);
-DenseTensor gated_residual_bottleneck(const DenseTensor&, int64_t streams);
-DenseTensor gated_residual_injection(const DenseTensor&, int64_t streams);
-DenseTensor gated_residual_mix(const DenseTensor& projection, const DenseTensor& normalized, int64_t streams);
-std::vector<DenseTensor> gated_residual_pre(const DenseTensor&, const DenseTensor&, const DenseTensor&,
-                                            const DenseTensor&, const std::optional<DenseTensor>& injection,
-                                            int64_t hidden_size, int64_t hc_count, double eps);
-DenseTensor gated_residual_post(const DenseTensor&, const DenseTensor&, const DenseTensor&, int64_t hc_count);
+tyloi::tensor::DenseTensor grouped_rms_norm(const tyloi::tensor::DenseTensor&, const tyloi::tensor::DenseTensor&,
+                                            int64_t group_size, double eps);
+tyloi::tensor::DenseTensor gated_residual_bottleneck(const tyloi::tensor::DenseTensor&, int64_t streams);
+tyloi::tensor::DenseTensor gated_residual_injection(const tyloi::tensor::DenseTensor&, int64_t streams);
+tyloi::tensor::DenseTensor gated_residual_mix(const tyloi::tensor::DenseTensor& projection,
+                                              const tyloi::tensor::DenseTensor& normalized, int64_t streams);
+std::vector<tyloi::tensor::DenseTensor> gated_residual_pre(const tyloi::tensor::DenseTensor&,
+                                                           const tyloi::tensor::DenseTensor&,
+                                                           const tyloi::tensor::DenseTensor&,
+                                                           const tyloi::tensor::DenseTensor&,
+                                                           const std::optional<tyloi::tensor::DenseTensor>& injection,
+                                                           int64_t hidden_size, int64_t hc_count, double eps);
+tyloi::tensor::DenseTensor gated_residual_post(const tyloi::tensor::DenseTensor&, const tyloi::tensor::DenseTensor&,
+                                               const tyloi::tensor::DenseTensor&, int64_t hc_count);
 // Writes a compatible FP16/FP32 output directly; exact residual aliasing is
 // supported. Unsupported views/types/overlap return false without writing.
-bool try_gated_residual_post_out(const DenseTensor& branch, const DenseTensor& residual, const DenseTensor& injection,
-                                 const DenseTensor& output, int64_t hc_count);
-std::vector<DenseTensor> gated_residual_post_norm(const DenseTensor& branch, const DenseTensor& residual,
-                                                  const DenseTensor& injection, const DenseTensor& norm,
-                                                  int64_t hc_count, double eps);
-DenseTensor block_scores(const DenseTensor&, const DenseTensor&);
-DenseTensor live_block_scores(const DenseTensor& query, const DenseTensor& pooled, const DenseTensor& cache_positions,
-                              int64_t pool);
-std::vector<DenseTensor> live_index_pool(const DenseTensor& index, const DenseTensor& positions,
-                                         const DenseTensor& cache_positions, int64_t pool, int64_t maximum);
-DenseTensor live_topk_blocks(const DenseTensor& scores, const DenseTensor& cache_positions, int64_t pool,
-                             int64_t count);
-DenseTensor live_topk_selected_tokens(const DenseTensor& scores, const DenseTensor& cache_positions, int64_t pool,
-                                      int64_t count, int64_t budget);
+bool try_gated_residual_post_out(const tyloi::tensor::DenseTensor& branch, const tyloi::tensor::DenseTensor& residual,
+                                 const tyloi::tensor::DenseTensor& injection, const tyloi::tensor::DenseTensor& output,
+                                 int64_t hc_count);
+std::vector<tyloi::tensor::DenseTensor> gated_residual_post_norm(const tyloi::tensor::DenseTensor& branch,
+                                                                 const tyloi::tensor::DenseTensor& residual,
+                                                                 const tyloi::tensor::DenseTensor& injection,
+                                                                 const tyloi::tensor::DenseTensor& norm,
+                                                                 int64_t hc_count, double eps);
+tyloi::tensor::DenseTensor block_scores(const tyloi::tensor::DenseTensor&, const tyloi::tensor::DenseTensor&);
+tyloi::tensor::DenseTensor live_block_scores(const tyloi::tensor::DenseTensor& query,
+                                             const tyloi::tensor::DenseTensor& pooled,
+                                             const tyloi::tensor::DenseTensor& cache_positions, int64_t pool);
+std::vector<tyloi::tensor::DenseTensor> live_index_pool(const tyloi::tensor::DenseTensor& index,
+                                                        const tyloi::tensor::DenseTensor& positions,
+                                                        const tyloi::tensor::DenseTensor& cache_positions, int64_t pool,
+                                                        int64_t maximum);
+tyloi::tensor::DenseTensor live_topk_blocks(const tyloi::tensor::DenseTensor& scores,
+                                            const tyloi::tensor::DenseTensor& cache_positions, int64_t pool,
+                                            int64_t count);
+tyloi::tensor::DenseTensor live_topk_selected_tokens(const tyloi::tensor::DenseTensor& scores,
+                                                     const tyloi::tensor::DenseTensor& cache_positions, int64_t pool,
+                                                     int64_t count, int64_t budget);
 // [1,queries,ceil((budget+pool-1)/pool),2] int32 (block ID, token mask).
 // Whole-block budgets and pool widths up to 32 are supported.
 // Returns the selected block set with causal masks. Order is unspecified;
 // equal scores prefer lower block IDs. Attention does not depend on rank order.
-DenseTensor live_topk_selected_blocks(const DenseTensor& scores, const DenseTensor& cache_positions, int64_t pool,
-                                      int64_t count, int64_t budget, const DenseTensor& output = {});
+tyloi::tensor::DenseTensor live_topk_selected_blocks(const tyloi::tensor::DenseTensor& scores,
+                                                     const tyloi::tensor::DenseTensor& cache_positions, int64_t pool,
+                                                     int64_t count, int64_t budget,
+                                                     const tyloi::tensor::DenseTensor& output = {});
 struct LiveTopkWorkspace {
     std::array<std::size_t, 4> allocations{};
     bool known = true;
@@ -50,19 +66,31 @@ struct LiveTopkWorkspace {
 };
 // Additional live-candidate allocations, excluding the selected output.
 LiveTopkWorkspace live_topk_selected_blocks_workspace(int64_t queries, int64_t pools, int64_t count);
-std::vector<DenseTensor> ple_dilated_conv_silu(const DenseTensor&, const DenseTensor&,
-                                               const std::optional<DenseTensor>& state, int64_t dilation);
-DenseTensor dense_gqa_attention(const DenseTensor&, const DenseTensor&, const DenseTensor&, int64_t offset,
-                                tyloi::cuda::HotKvView hot = {});
-DenseTensor sparse_gqa_attention(const DenseTensor&, const DenseTensor&, const DenseTensor&, const DenseTensor& indices,
-                                 tyloi::cuda::HotKvView hot = {});
-DenseTensor sparse_gqa_attention_gate(const DenseTensor&, const DenseTensor&, const DenseTensor&,
-                                      const DenseTensor& indices, const DenseTensor& gate, bool half_output,
-                                      tyloi::cuda::HotKvView hot = {});
-DenseTensor qsa_selected_tokens(const DenseTensor& blocks, const DenseTensor& positions, int64_t pool, int64_t budget);
-DenseTensor attention_gate(const DenseTensor& attended, const DenseTensor& gate, bool half_output);
-DenseTensor causal_gqa_attention_gate(const DenseTensor&, const DenseTensor&, const DenseTensor&,
-                                      const DenseTensor& positions, const DenseTensor& gate, int64_t columns,
-                                      bool half_output, tyloi::cuda::HotKvView hot = {});
+std::vector<tyloi::tensor::DenseTensor> ple_dilated_conv_silu(const tyloi::tensor::DenseTensor&,
+                                                              const tyloi::tensor::DenseTensor&,
+                                                              const std::optional<tyloi::tensor::DenseTensor>& state,
+                                                              int64_t dilation);
+tyloi::tensor::DenseTensor dense_gqa_attention(const tyloi::tensor::DenseTensor&, const tyloi::tensor::DenseTensor&,
+                                               const tyloi::tensor::DenseTensor&, int64_t offset,
+                                               tyloi::cuda::HotKvView hot = {});
+tyloi::tensor::DenseTensor sparse_gqa_attention(const tyloi::tensor::DenseTensor&, const tyloi::tensor::DenseTensor&,
+                                                const tyloi::tensor::DenseTensor&,
+                                                const tyloi::tensor::DenseTensor& indices,
+                                                tyloi::cuda::HotKvView hot = {});
+tyloi::tensor::DenseTensor
+sparse_gqa_attention_gate(const tyloi::tensor::DenseTensor&, const tyloi::tensor::DenseTensor&,
+                          const tyloi::tensor::DenseTensor&, const tyloi::tensor::DenseTensor& indices,
+                          const tyloi::tensor::DenseTensor& gate, bool half_output, tyloi::cuda::HotKvView hot = {});
+tyloi::tensor::DenseTensor qsa_selected_tokens(const tyloi::tensor::DenseTensor& blocks,
+                                               const tyloi::tensor::DenseTensor& positions, int64_t pool,
+                                               int64_t budget);
+tyloi::tensor::DenseTensor attention_gate(const tyloi::tensor::DenseTensor& attended,
+                                          const tyloi::tensor::DenseTensor& gate, bool half_output);
+tyloi::tensor::DenseTensor causal_gqa_attention_gate(const tyloi::tensor::DenseTensor&,
+                                                     const tyloi::tensor::DenseTensor&,
+                                                     const tyloi::tensor::DenseTensor&,
+                                                     const tyloi::tensor::DenseTensor& positions,
+                                                     const tyloi::tensor::DenseTensor& gate, int64_t columns,
+                                                     bool half_output, tyloi::cuda::HotKvView hot = {});
 
 } // namespace mfq_qwen4_exp

@@ -5,7 +5,6 @@
 #include "dot/dot.cuh"
 #include "quantize.cuh"
 #include "dense/rows.cuh"
-#include "../../kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
 #include <string>
@@ -94,11 +93,7 @@ void submit_width(Group group, unsigned rows, int columns, const void* input, bo
     const auto error = cudaGetLastError();
     if (error != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(error));
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(
-            stream, "gguf_underfilled_q6_group", reinterpret_cast<const void*>(function),
-            "M=" + std::to_string(M) + " matrices=" + std::to_string(group.count) + " tiles=" + std::to_string(rows) +
-                " block_warps=" + std::to_string(Warps) + " ordered_partition=1");
+
 }
 template <int M>
 void submit(Group group, unsigned rows, int columns, const void* input, bool half_output, cudaStream_t stream,

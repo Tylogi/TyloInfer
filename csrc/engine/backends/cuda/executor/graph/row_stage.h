@@ -12,15 +12,15 @@ namespace tyloi::cuda {
 
 // Row IDs are already on the host before replay. Only the device consumer
 // needs to wait for the transfer, unlike routes produced by a GPU kernel.
-class GraphRowStage final : public RowStage, public std::enable_shared_from_this<GraphRowStage> {
+class GraphRowStage final : public weights::RowStage, public std::enable_shared_from_this<GraphRowStage> {
   public:
-    GraphRowStage(DecodeWindow& window, std::shared_ptr<RowStage> stage)
+    GraphRowStage(DecodeWindow& window, std::shared_ptr<weights::RowStage> stage)
         : window_(window), stage_(std::move(stage)), signal_(window.signal()) {
         if (!stage_)
             throw std::invalid_argument("missing graph row stage");
         signal_->set_mapped_rows(stage_->mapped_rows());
     }
-    const Tensor& output() const override { return stage_->output(); }
+    const tensor::Tensor& output() const override { return stage_->output(); }
     bool mapped_rows() const override { return stage_->mapped_rows(); }
     void upload(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) override {
         upload_graph(ids, shape);
@@ -40,7 +40,6 @@ class GraphRowStage final : public RowStage, public std::enable_shared_from_this
         window_.enroll({this,
                         [owner] { owner->signal_->reset(); },
                         [owner] {
-                            owner->signal_->begin_upload_timing();
                             auto scope = owner->window_.transfer_scope();
                             owner->stage_->upload_graph(owner->ids_, owner->shape_);
                             owner->signal_->publish(owner->stage_->mapped_rows());
@@ -53,13 +52,14 @@ class GraphRowStage final : public RowStage, public std::enable_shared_from_this
 
   private:
     DecodeWindow& window_;
-    std::shared_ptr<RowStage> stage_;
+    std::shared_ptr<weights::RowStage> stage_;
     std::unique_ptr<DecodeWindow::Signal> signal_;
     std::vector<std::int64_t> ids_, shape_;
     bool prepared_ = false;
 };
 
-inline std::shared_ptr<RowStage> graph_row_stage(DecodeWindow& window, std::shared_ptr<RowStage> stage) {
+inline std::shared_ptr<weights::RowStage> graph_row_stage(DecodeWindow& window,
+                                                          std::shared_ptr<weights::RowStage> stage) {
     return std::make_shared<GraphRowStage>(window, std::move(stage));
 }
 

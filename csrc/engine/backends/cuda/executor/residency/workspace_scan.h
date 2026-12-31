@@ -17,7 +17,7 @@
 #include <vector>
 namespace tyloi::weights {
 template <class Key> struct RoutedWorkspaceBacking {
-    const std::shared_ptr<TensorStorage>* storage = nullptr;
+    const std::shared_ptr<tensor::TensorStorage>* storage = nullptr;
     std::vector<Key> images;
     std::size_t bytes = 0;
     bool retained = false;
@@ -29,15 +29,16 @@ template <class Key> struct RoutedWorkspaceBacking {
 // graph view, pending upload, or external image lease disqualifies its backing.
 template <class Key, class Value, class Hash, class Storage, class Ready, class Retained, class Backed>
 std::vector<RoutedWorkspaceBacking<Key>>
-find_routed_workspace(const Lru<Key, Value, Hash>& cache, Device device, std::size_t minimum, long references_per_image,
-                      Storage storage, Ready ready, Retained retained, Backed backed, std::size_t* capacity = nullptr,
-                      RoutedWorkspaceProbe* probe = nullptr, bool allow_backup = false) {
+find_routed_workspace(const Lru<Key, Value, Hash>& cache, tensor::Device device, std::size_t minimum,
+                      long references_per_image, Storage storage, Ready ready, Retained retained, Backed backed,
+                      std::size_t* capacity = nullptr, RoutedWorkspaceProbe* probe = nullptr,
+                      bool allow_backup = false) {
     struct Candidate {
         RoutedWorkspaceBacking<Key> backing;
         bool ready = true, recoverable = true, joinable = false;
         std::size_t count = 0, last_use = 0;
     };
-    std::unordered_map<const TensorStorage*, std::size_t> indexes;
+    std::unordered_map<const tensor::TensorStorage*, std::size_t> indexes;
     std::vector<Candidate> candidates;
     std::size_t order = 0;
     for (auto it = cache.keys().rbegin(); it != cache.keys().rend(); ++it) {
@@ -139,7 +140,7 @@ find_routed_workspace(const Lru<Key, Value, Hash>& cache, Device device, std::si
 template <class Key, class Value> struct RoutedWorkspaceImage {
     Key key;
     Value image;
-    DenseTensor view;
+    tensor::DenseTensor view;
     std::size_t bytes;
     std::size_t group;
     bool writable;
@@ -148,13 +149,13 @@ template <class Key, class Value> struct RoutedWorkspaceImage {
 
 template <class Value> struct RoutedWorkspaceReplacement {
     Value image;
-    DenseTensor view;
+    tensor::DenseTensor view;
     RoutedWorkspaceSource source;
 };
 
 template <class Bundles, class Include>
 std::vector<RoutedWorkspaceLayerHeat> routed_workspace_layer_heat(const PrefillRouteJournal& prompt,
-                                                                  const engine::RouteHistory& history,
+                                                                  const weights::RouteHistory& history,
                                                                   const Bundles& bundles, bool warm, Include include) {
     std::vector<RoutedWorkspaceLayerHeat> layers;
     layers.reserve(bundles.size());
@@ -312,6 +313,5 @@ refine_routed_workspace(const Lru<Key, Value, Hash>& cache, std::vector<RoutedWo
     }
     return replacements;
 }
-
 
 } // namespace tyloi::weights

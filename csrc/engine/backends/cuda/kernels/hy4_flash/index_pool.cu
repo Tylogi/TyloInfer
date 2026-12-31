@@ -16,9 +16,9 @@ void require(bool condition, const char* message) {
         throw std::invalid_argument(message);
 }
 
-bool float_on(const DenseTensor& tensor, const DenseTensor& owner) {
+bool float_on(const tensor::DenseTensor& tensor, const tensor::DenseTensor& owner) {
     return tensor.is_cuda() && tensor.is_contiguous() && tensor.device() == owner.device() &&
-           tensor.scalar_type() == ::tyloi::kFloat32;
+           tensor.scalar_type() == tensor::kFloat32;
 }
 
 __global__ void complete_groups(const float* values, const float* logits, const int64_t* positions,
@@ -111,10 +111,11 @@ __global__ void save_pending_group(const float* values, const float* logits, con
 
 } // namespace
 
-IndexPoolAppend index_pool_append(const DenseTensor& values, const DenseTensor& logits, const DenseTensor& positions,
-                                  DenseTensor& pending_values, DenseTensor& pending_logits, const DenseTensor& bias,
-                                  const DenseTensor& norm, const DenseTensor& cosine, const DenseTensor& sine,
-                                  int capacity, float epsilon) {
+IndexPoolAppend index_pool_append(const tensor::DenseTensor& values, const tensor::DenseTensor& logits,
+                                  const tensor::DenseTensor& positions, tensor::DenseTensor& pending_values,
+                                  tensor::DenseTensor& pending_logits, const tensor::DenseTensor& bias,
+                                  const tensor::DenseTensor& norm, const tensor::DenseTensor& cosine,
+                                  const tensor::DenseTensor& sine, int capacity, float epsilon) {
     require(values.dim() == 3 && float_on(values, values) && float_on(logits, values) &&
                 logits.sizes() == values.sizes() && values.size(0) > 0 && values.size(0) <= 65535 &&
                 values.size(1) > 0 && values.size(1) <= INT_MAX && values.size(2) > 0 && values.size(2) <= 4096 &&
@@ -130,13 +131,13 @@ IndexPoolAppend index_pool_append(const DenseTensor& values, const DenseTensor& 
             "invalid IndexPool append geometry");
     const auto b = values.size(0), tokens = values.size(1), width = values.size(2), group = pending_values.size(1);
     require(positions.is_cuda() && positions.device() == values.device() && positions.is_contiguous() &&
-                positions.scalar_type() == ::tyloi::kInt64 &&
+                positions.scalar_type() == tensor::kInt64 &&
                 ((positions.dim() == 1 && positions.size(0) == tokens) ||
                  (positions.dim() == 2 && positions.size(0) == b && positions.size(1) == tokens)),
             "invalid IndexPool positions");
     const auto groups = (tokens + group - 1) / group;
     IndexPoolAppend result{tb::empty({b, groups, width}, values.options()),
-                           tb::empty({b, groups}, values.options().dtype(::tyloi::kInt64))};
+                           tb::empty({b, groups}, values.options().dtype(tensor::kInt64))};
     const auto stream = mfq_current_cuda_stream();
     complete_groups<<<dim3(unsigned(groups), unsigned(b)), kThreads, width * sizeof(float), stream>>>(
         values.data_ptr<float>(), logits.data_ptr<float>(), positions.data_ptr<int64_t>(),

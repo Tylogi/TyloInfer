@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tyloi {
+namespace tyloi::encoding {
 namespace {
 template <class T> T value(const std::vector<std::uint8_t>& data, std::size_t offset) {
     if (offset > data.size() || sizeof(T) > data.size() - offset)
@@ -361,11 +361,11 @@ MfeQuantExpertStore::MfeQuantExpertStore(std::size_t bytes, Read reader, NintRow
             };
         int rows = 0, columns = 0;
         if (pool.dtype == "NINT") {
-            pool.nint = std::make_shared<tyloi::NintRows>(static_cast<std::size_t>(bytes), body, false, body_batch);
+            pool.nint = std::make_shared<NintRows>(static_cast<std::size_t>(bytes), body, false, body_batch);
             rows = pool.nint->rows();
             columns = pool.nint->width();
         } else if (pool.dtype == "NVQ" || pool.dtype == "NPQ") {
-            pool.nvq = std::make_shared<tyloi::NvqRows>(static_cast<std::size_t>(bytes), body, body_batch);
+            pool.nvq = std::make_shared<NvqRows>(static_cast<std::size_t>(bytes), body, body_batch);
             rows = pool.nvq->rows();
             columns = pool.nvq->width();
         } else if (pool.dtype == "MXFP4") {
@@ -374,8 +374,10 @@ MfeQuantExpertStore::MfeQuantExpertStore(std::size_t bytes, Read reader, NintRow
             if (width % 32 || bytes < 56 || std::memcmp(mx.data(), "MXT1", 4) || mx[4] != 1 || mx[5] != 4 ||
                 value<std::uint16_t>(mx, 6) != 0 || value<std::uint64_t>(mx, 8) != expected_rows ||
                 value<std::uint64_t>(mx, 16) != std::uint64_t(width) || value<std::uint64_t>(mx, 24) != expected_rows ||
-                value<std::uint64_t>(mx, 32) != std::uint64_t(width / 2) || value<std::uint64_t>(mx, 40) != expected_rows ||
-                value<std::uint64_t>(mx, 48) != std::uint64_t(width / 32) || expected_rows > (bytes - 56) / (width / 2 + width / 32) ||
+                value<std::uint64_t>(mx, 32) != std::uint64_t(width / 2) ||
+                value<std::uint64_t>(mx, 40) != expected_rows ||
+                value<std::uint64_t>(mx, 48) != std::uint64_t(width / 32) ||
+                expected_rows > (bytes - 56) / (width / 2 + width / 32) ||
                 bytes - 56 != expected_rows * (width / 2 + width / 32))
                 throw std::runtime_error("invalid mixed MXFP4 row layout");
             pool.mx_values = pool.offset + 56;
@@ -412,12 +414,12 @@ void MfeQuantExpertStore::visit_pool_experts(std::size_t index,
         NintRows rows(payload.size(), memory);
         for (std::size_t local = 0; local < pool.ids.size(); ++local)
             visitor(pool.ids[local], {pool.dtype, rows.slice_rows_blob(std::int64_t(local) * output_,
-                                                                        std::int64_t(local + 1) * output_)});
+                                                                       std::int64_t(local + 1) * output_)});
     } else {
         NvqRows rows(payload.size(), memory);
         for (std::size_t local = 0; local < pool.ids.size(); ++local)
             visitor(pool.ids[local], {pool.dtype, rows.slice_rows_blob(std::int64_t(local) * output_,
-                                                                        std::int64_t(local + 1) * output_)});
+                                                                       std::int64_t(local + 1) * output_)});
     }
 }
 
@@ -583,7 +585,7 @@ MfeQuantExpertStore::plan_nint_fields(int expert, const std::array<QuantFieldTar
     if (!pool.nint)
         return {};
     const auto begin = std::int64_t(owner.local) * output_;
-    auto plan = std::make_shared<detail::PackedRowRead>(pool.nint->prepare_rows_blob(begin, begin + output_));
+    auto plan = std::make_shared<PackedRowRead>(pool.nint->prepare_rows_blob(begin, begin + output_));
     std::vector<ReadSpan> spans;
     plan->append_reads(spans);
     for (auto& span : spans)
@@ -606,8 +608,8 @@ MfeQuantExpertStore::plan_expert(int expert, std::function<void(MfeQuantExpert)>
         throw std::invalid_argument("mixed expert codec has no packed row plan");
     const auto begin = std::int64_t(owner.local) * output_;
     const auto end = begin + output_;
-    auto plan = std::make_shared<detail::PackedRowRead>(pool.nint ? pool.nint->prepare_rows_blob(begin, end)
-                                                                  : pool.nvq->prepare_rows_blob(begin, end));
+    auto plan = std::make_shared<PackedRowRead>(pool.nint ? pool.nint->prepare_rows_blob(begin, end)
+                                                          : pool.nvq->prepare_rows_blob(begin, end));
     std::vector<ReadSpan> spans;
     plan->append_reads(spans);
     for (auto& span : spans)
@@ -661,4 +663,4 @@ std::uint64_t MfeQuantExpertStore::expert_values_bits(int expert) const {
     const auto begin = std::int64_t(owner.local) * output_;
     return pool.nint->row_values_bits(begin, begin + output_);
 }
-} // namespace tyloi
+} // namespace tyloi::encoding

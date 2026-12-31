@@ -1,6 +1,5 @@
 #include "dependent.cuh"
 #include "plugins/cuda/qwen4/residual.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_fp16.h>
 
 namespace tyloi::optimizations::qwen4 {
@@ -68,10 +67,6 @@ bool tq_residual_input_cuda(const float* residual, const void* branch, bool half
         const auto function = native_input<Branch, Post>;
         launch_dependent(function, dim3(8, 4), 256, 0, stream, residual, static_cast<const Branch*>(branch), prior,
                          norm, updated, normalized, eps);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, "qwen4_package_tq_native_norm",
-                                                reinterpret_cast<const void*>(function),
-                                                "M=1 hidden=2048 streams=4 replicas=8");
     };
     if (!branch)
         launch.template operator()<float, false>();

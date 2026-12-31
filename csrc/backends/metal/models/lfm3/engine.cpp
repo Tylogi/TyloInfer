@@ -1,22 +1,23 @@
-#include "models/lfm3/engine.h"
-#include "models/lfm3/layer_weights.h"
-#include "models/lfm3/request.h"
+#include "engine/models/lfm3/engine.h"
+#include "engine/models/lfm3/layer_weights.h"
+#include "engine/models/lfm3/request.h"
+#include "engine/models/lfm3/serving.h"
 #include "mlx_gguf.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
+#include "engine/backends/metal/executor/executor.h"
+#include "engine/backends/metal/native/stream.h"
 #include <mlx/backend/metal/metal.h>
 #include <mlx/fast.h>
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <limits>
 #include <map>
 #include "engine/weights/source/meta.h"
 #include <optional>
 #include <variant>
 
-namespace mfq::models::lfm3::d1 {
+namespace tyloi::models::lfm3::d1 {
 namespace {
 namespace mx = mlx::core;
 using mx::array;
@@ -111,13 +112,11 @@ struct Engine::Impl {
     double load_ms = 0;
     double conversion_ms = 0;
     std::size_t resident_packed = 0, resident_bf16 = 0, streamed_bytes = 0, max_layer_bytes = 0;
-    tyloi::Metadata::Array manifest;
+    tyloi::weights::Metadata::Array manifest;
     std::uint64_t packed_calls = 0, bf16_calls = 0, packed_embedding_rows = 0;
 
     Impl(Input& input, bool fuse, bool stream)
         : config(input.config), fused(fuse), streaming(stream), format(input.format) {
-        if (const char* library = std::getenv("TYLOINFER_MLX_METALLIB"); library && *library)
-            mx::metal::set_metallib_path(library);
         mx::set_default_device(mx::Device::gpu);
         mx::set_default_stream(mx::new_thread_unsafe_stream(mx::Device::gpu));
         const auto start = Clock::now();
@@ -322,9 +321,7 @@ struct Engine::Impl {
         int first_query = 0;
         // State queries see every key. Keep question masks on the tiled FP32 path.
         const int unmasked_queries = mixed_groups ? state_tokens : tokens;
-        const auto* tf32 = std::getenv("MLX_ENABLE_TF32");
-        if (!sliding && dim == 128 && unmasked_queries >= 1024 && (!tf32 || std::atoi(tf32) != 0) &&
-            !tyloi::metal::mlx_metal_nax_disabled() && tyloi::metal::metal_supports_nax()) {
+        if (!sliding && dim == 128 && unmasked_queries >= 1024 && tyloi::metal::metal_supports_nax()) {
             auto rows = mx::slice(queries, {0, 0, 0}, {config.heads, unmasked_queries, dim});
             auto attended = rounded(
                 mx::squeeze(mx::fast::scaled_dot_product_attention(mx::expand_dims(rows, 0), mx::expand_dims(keys, 0),
@@ -404,29 +401,34 @@ struct Engine::Impl {
 Engine::Engine(Input& input, bool fused, bool streaming) : impl_(std::make_unique<Impl>(input, fused, streaming)) {}
 Engine::~Engine() = default;
 
-std::string Engine::ready() const {
+tyloi::weights::Metadata Engine::ready() const {
     const auto& m = *impl_;
-    return tyloi::Metadata{{"ready", true},
-                          {"backend", backend_name},
-                          {"native_runtime", true},
-                          {"weight_format", m.format},
-                          {"fused_projections", m.fused},
-                          {"load_ms", m.load_ms},
-                          {"weight_conversion_ms", m.conversion_ms},
-                          {"weight_placement", m.streaming ? "stream" : "vram"},
-                          {"resident_packed_weight_bytes", m.resident_packed},
-                          {"resident_bf16_weight_bytes", m.resident_bf16},
-                          {"streamed_weight_bytes", m.streamed_bytes},
-                          {"layer_buffer_bytes", m.max_layer_bytes},
-                          {"layer_buffer_count", m.streaming ? 1 : 0},
-                          {"full_matrix_dequant_cache_bytes", 0},
-                          {"tensors", m.manifest}}
-        .dump();
+    return tyloi::weights::Metadata{{"ready", true},
+                                    {"backend", backend_name},
+                                    {"native_runtime", true},
+                                    {"weight_format", m.format},
+                                    {"fused_projections", m.fused},
+                                    {"load_ms", m.load_ms},
+                                    {"weight_conversion_ms", m.conversion_ms},
+                                    {"weight_placement", m.streaming ? "stream" : "vram"},
+                                    {"resident_packed_weight_bytes", m.resident_packed},
+                                    {"resident_bf16_weight_bytes", m.resident_bf16},
+                                    {"streamed_weight_bytes", m.streamed_bytes},
+                                    {"file_layer_weight_bytes", m.streamed_bytes},
+                                    {"layer_buffer_bytes", m.max_layer_bytes},
+                                    {"layer_buffer_count", m.streaming ? 1 : 0},
+                                    {"vision_available", false},
+                                    {"full_matrix_dequant_cache_bytes", 0},
+                                    {"tensors", m.manifest}};
 }
 
-std::string Engine::evaluate(std::string_view payload) {
+tyloi::models::lfm3::d1::VisualInput Engine::prepare_media(const engine::MultimodalInput&, std::span<const int>) const {
+    throw std::invalid_argument("Metal native d1 does not support vision input");
+}
+
+tyloi::weights::Metadata Engine::evaluate(const Request& input, const VisualInput*) {
     auto& m = *impl_;
-    const auto input = Request::parse(payload, m.config);
+    input.validate(m.config);
     std::vector<double> timings;
     const auto wall_start = Clock::now();
     std::optional<array> logits;
@@ -440,9 +442,9 @@ std::string Engine::evaluate(std::string_view payload) {
     auto contiguous = mx::contiguous(*logits);
     contiguous.eval();
     const auto* result = contiguous.data<float>();
-    tyloi::Metadata::Array rows;
+    tyloi::weights::Metadata::Array rows;
     for (std::size_t row = 0; row < input.slots.size(); ++row) {
-        tyloi::Metadata::Array values;
+        tyloi::weights::Metadata::Array values;
         for (std::size_t column = 0; column < input.candidates.size(); ++column) {
             const auto value = result[row * input.candidates.size() + column];
             if (!std::isfinite(value))
@@ -453,21 +455,35 @@ std::string Engine::evaluate(std::string_view payload) {
     }
     auto sorted = timings;
     std::sort(sorted.begin(), sorted.end());
-    return tyloi::Metadata{{"backend", backend_name},
-                          {"native_runtime", true},
-                          {"logits", std::move(rows)},
-                          {"candidate_ids", input.candidates},
-                          {"fused_projections", m.fused},
-                          {"weight_format", m.format},
-                          {"output_tokens", 0},
-                          {"forward_wall_ms", timings},
-                          {"forward_wall_median_ms", sorted[sorted.size() / 2]},
-                          {"benchmark_wall_ms", elapsed_ms(wall_start)},
-                          {"packed_gemm_calls_per_forward", m.packed_calls},
-                          {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
-                          {"bf16_gemm_calls_per_forward", m.bf16_calls},
-                          {"fp32_candidate_gemm_calls_per_forward", 1}}
-        .dump();
+    return tyloi::weights::Metadata{{"backend", backend_name},
+                                    {"native_runtime", true},
+                                    {"logits", std::move(rows)},
+                                    {"candidate_ids", input.candidates},
+                                    {"fused_projections", m.fused},
+                                    {"weight_format", m.format},
+                                    {"output_tokens", 0},
+                                    {"forward_wall_ms", timings},
+                                    {"gpu_ms", timings},
+                                    {"forward_wall_median_ms", sorted[sorted.size() / 2]},
+                                    {"benchmark_wall_ms", elapsed_ms(wall_start)},
+                                    {"packed_gemm_calls_per_forward", m.packed_calls},
+                                    {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
+                                    {"bf16_gemm_calls_per_forward", m.bf16_calls},
+                                    {"fp32_candidate_gemm_calls_per_forward", 1}};
 }
 
-} // namespace mfq::models::lfm3::d1
+std::size_t Engine::workspace_bytes(std::size_t) const { return 0; }
+
+void Engine::release() {
+    mx::synchronize();
+    impl_->active = nullptr;
+    impl_->active_streamed_layer.clear();
+}
+
+std::unique_ptr<::tyloi::Executor> make_executor(int) {
+    metal::initialize();
+    return std::make_unique<metal::Executor>(
+        std::make_shared<metal::Stream>(mlx::core::new_thread_unsafe_stream(mlx::core::Device::gpu)));
+}
+
+} // namespace tyloi::models::lfm3::d1

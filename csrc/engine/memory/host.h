@@ -10,7 +10,7 @@
 #include <memory>
 #include <optional>
 
-namespace tyloi {
+namespace tyloi::memory {
 struct HostMemorySample {
     std::uint64_t resident_bytes = 0;
     std::uint64_t available_bytes = 0;
@@ -146,9 +146,6 @@ class HostAllocationProbe {
     HostAllocationProfile* previous_;
 };
 
-} // namespace tyloi
-
-namespace tyloi {
 inline std::atomic<std::size_t> tensor_host_bytes{0}, tensor_host_peak_bytes{0};
 inline void charge_tensor_host_bytes(std::size_t bytes) {
     const auto used = tensor_host_bytes.fetch_add(bytes) + bytes;
@@ -157,4 +154,4 @@ inline void charge_tensor_host_bytes(std::size_t bytes) {
     }
 }
 
-} // namespace tyloi
+} // namespace tyloi::memory

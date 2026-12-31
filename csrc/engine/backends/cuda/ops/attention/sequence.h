@@ -13,7 +13,7 @@
 namespace tyloi::cuda {
 class SequenceCache {
   public:
-    SequenceCache(int64_t maximum, int64_t width, ::tyloi::ScalarType dtype = ::tyloi::kFloat16)
+    SequenceCache(int64_t maximum, int64_t width, tensor::ScalarType dtype = tensor::kFloat16)
         : maximum_(maximum), width_(width), dtype_(dtype) {
         if (!(maximum > 0 && width > 0))
             throw std::runtime_error("invalid sequence cache dimensions");
@@ -25,12 +25,12 @@ class SequenceCache {
     }
     int64_t position() const { return position_; }
     /** Return the owning handle for the sequence backing. */
-    const ::tyloi::Tensor& storage() const { return values_; }
+    const tensor::Tensor& storage() const { return values_; }
     /** Release backing held by Graph KV while preserving the committed position. */
     void release_storage() { values_ = {}; }
     /** Replace the backing while preserving the committed position. */
-    void replace_storage(::tyloi::Tensor values) {
-        if (!(values.representation<DenseTensor>()))
+    void replace_storage(tensor::Tensor values) {
+        if (!(values.representation<tensor::DenseTensor>()))
             throw std::runtime_error("replacement sequence cache must be dense");
         if (!(values.dim() == 3 && values.size(1) >= position_ && values.size(1) <= maximum_ &&
               values.size(2) == width_))
@@ -52,12 +52,12 @@ class SequenceCache {
         values_ = std::move(expanded);
     }
     /** Write rows into prepared backing without advancing the committed position. */
-    DenseTensor append_fixed(const DenseTensor& value, const DenseTensor& positions) {
+    tensor::DenseTensor append_fixed(const tensor::DenseTensor& value, const tensor::DenseTensor& positions) {
         if (!(values_.defined() && values_.size(1) <= maximum_ && value.dim() == 3 &&
               value.size(1) <= values_.size(1) - position_ && value.size(0) == values_.size(0) &&
               value.size(2) == width_ && positions.dim() == 1 && positions.size(0) == value.size(1)))
             throw std::runtime_error("fixed sequence cache append geometry mismatch");
-        values_.dense().index_copy_(1, positions.to(::tyloi::kInt64), value.to(dtype_));
+        values_.dense().index_copy_(1, positions.to(tensor::kInt64), value.to(dtype_));
         return values_.dense();
     }
     void advance_fixed(int64_t tokens) {
@@ -82,7 +82,7 @@ class SequenceCache {
         if (values_.defined() && required <= values_.size(1))
             return 0;
         const auto capacity = capacity_for(required);
-        auto bytes = ::tyloi::scalar_size(dtype_);
+        auto bytes = tensor::scalar_size(dtype_);
         for (const auto dimension : {batch, capacity, width_}) {
             if (bytes > std::numeric_limits<std::size_t>::max() / std::size_t(dimension))
                 throw std::overflow_error("sequence cache allocation size overflow");
@@ -91,7 +91,7 @@ class SequenceCache {
         return bytes;
     }
     /** Append rows, growing backing if needed, and advance the committed position. */
-    DenseTensor append(const DenseTensor& value) {
+    tensor::DenseTensor append(const tensor::DenseTensor& value) {
         if (!(value.is_cuda() && value.dim() == 3 && value.size(0) > 0 && value.size(1) > 0 && value.size(2) == width_))
             throw std::runtime_error("invalid sequence cache append");
         if (!(!values_.defined() || (value.size(0) == values_.size(0) && value.device() == values_.device())))
@@ -120,8 +120,8 @@ class SequenceCache {
         return capacity;
     }
     int64_t maximum_, width_, position_ = 0;
-    ::tyloi::ScalarType dtype_;
-    ::tyloi::Tensor values_;
+    tensor::ScalarType dtype_;
+    tensor::Tensor values_;
 };
 
 } // namespace tyloi::cuda

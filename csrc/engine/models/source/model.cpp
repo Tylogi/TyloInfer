@@ -18,18 +18,11 @@ namespace tyloi {
 
 std::shared_ptr<const ModelSource> open_model_source(const std::filesystem::path& requested,
                                                      std::vector<std::filesystem::path> gguf_companions) {
-    const auto path = native_path(requested);
+    const auto path = io::native_path(requested);
     for (auto& companion : gguf_companions)
-        companion = native_path(companion);
-    for (const char* environment : {"TYLOINFER_TENSOR_OVERLAY", "TYLOINFER_EXPERT_OVERLAY"}) {
-        const char* overlay = std::getenv(environment);
-        if (overlay != nullptr && overlay[0] != '\0') {
-            throw std::runtime_error(std::string(environment) + " is unsupported by the canonical ModelSource path");
-        }
-    }
-
+        companion = io::native_path(companion);
     if (!gguf_companions.empty()) {
-        if (!is_gguf_file(path))
+        if (!weights::is_gguf_file(path))
             throw std::invalid_argument("GGUF companions require a GGUF backbone");
         return std::make_shared<models::GgufSource>(path, std::move(gguf_companions));
     }
@@ -43,12 +36,12 @@ std::shared_ptr<const ModelSource> open_model_source(const std::filesystem::path
         return std::make_shared<models::HfSource>(path);
     }
     if (path.extension() == ".json") {
-        const auto document = source::parse_json(source::read_text(path), path);
+        const auto document = weights::parse_json(weights::read_text(path), path);
         if (document.is_object() && document.value("format", std::string{}) == "tyloinfer-row-residual-v1") {
             return models::open_residual_model_source(path);
         }
     }
-    if (is_gguf_file(path))
+    if (weights::is_gguf_file(path))
         return std::make_shared<models::GgufSource>(path);
     return std::make_shared<models::MfqSource>(path);
 }
@@ -61,7 +54,7 @@ void validate_model_source(const tyloi::ModelSource& source) {
     }
     const auto model_graph = tyloi::models::graph(source);
     for (const auto& component : model_graph.components) {
-        if (component.tensor_root != "runtime" && !has_tensor_prefix(source, component.tensor_root)) {
+        if (component.tensor_root != "runtime" && !weights::has_tensor_prefix(source, component.tensor_root)) {
             throw std::runtime_error("model graph declares " + component.kind +
                                      " but its canonical tensor inventory is missing");
         }

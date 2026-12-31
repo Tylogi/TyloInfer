@@ -12,12 +12,13 @@
 #include <windows.h>
 #endif
 
-using test_check::require;
+using tyloi::test::require;
 
 namespace {
 void verify_host_placement() {
-    const auto first = tyloi::cpu::detect_cpu_topology(true);
-    const auto last = tyloi::cpu::detect_cpu_topology(true, tyloi::cpu::PoolAffinity::All, tyloi::cpu::HostCore::Last);
+    const auto first = tyloi::memory::detect_cpu_topology(true);
+    const auto last =
+        tyloi::memory::detect_cpu_topology(true, tyloi::memory::PoolAffinity::All, tyloi::memory::HostCore::Last);
     require(first.worker_cores.size() == last.worker_cores.size());
     if (first.is_hybrid)
         require(first.host_core == last.host_core);
@@ -37,19 +38,19 @@ void verify_host_placement() {
     GROUP_AFFINITY original_group{};
     require(GetThreadGroupAffinity(GetCurrentThread(), &original_group));
     {
-        tyloi::cpu::ScopedHostAffinity outer(last.host_core);
+        tyloi::memory::ScopedHostAffinity outer(last.host_core);
         const auto outer_sets = selected();
         require(outer_sets.size() == 1);
         {
-            tyloi::cpu::ScopedHostAffinity inner(first.host_core);
+            tyloi::memory::ScopedHostAffinity inner(first.host_core);
             require(selected().size() == 1);
         }
         require(selected() == outer_sets);
         {
-            tyloi::cpu::ScopedHostAffinity noop(-1);
+            tyloi::memory::ScopedHostAffinity noop(-1);
             require(selected() == outer_sets);
         }
-        require(!tyloi::cpu::pin_current_thread(100000).valid);
+        require(!tyloi::memory::pin_current_thread(100000).valid);
         require(selected() == outer_sets);
         GROUP_AFFINITY current{};
         require(GetThreadGroupAffinity(GetCurrentThread(), &current));
@@ -57,7 +58,7 @@ void verify_host_placement() {
     }
     require(selected() == original);
     try {
-        tyloi::cpu::ScopedHostAffinity guard(last.host_core);
+        tyloi::memory::ScopedHostAffinity guard(last.host_core);
         throw std::runtime_error("placement unwind");
     } catch (const std::runtime_error&) {
     }
@@ -74,11 +75,6 @@ void verify_host_placement() {
 int main() {
     verify_host_placement();
     // Alternate tiny and large batches to catch stale callback publication.
-#ifdef _WIN32
-    _putenv_s("TYLOINFER_EXPERT_POOL_SPIN_US", "0");
-#else
-    setenv("TYLOINFER_EXPERT_POOL_SPIN_US", "0", 1);
-#endif
     tyloi::cpu::ExpertPool pool(5, false);
     std::vector<std::atomic<int>> seen(8192);
     for (int epoch = 0; epoch < 2000; ++epoch) {
@@ -108,7 +104,7 @@ int main() {
     a.join();
     b.join();
     require(completed == 3400);
-    tyloi::HostParallelProfile profile;
+    tyloi::memory::HostParallelProfile profile;
     pool.rows(8192, [&](auto begin, auto end) { completed += static_cast<int>(end - begin); }, &profile);
     if (profile.rows != 8192 || profile.participants != 6 || profile.worker_arrivals > 5 || profile.failed ||
         completed != 3400 + 8192)

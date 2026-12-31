@@ -2,7 +2,6 @@
 #include "routed_snapshot.cuh"
 #include "pipeline.h"
 #include "../copy_bytes.cuh"
-#include "../kernel_dispatch_trace.h"
 #include "../dependent_launch.cuh"
 #include "../system_ready.cuh"
 #include <stdexcept>
@@ -515,15 +514,7 @@ static bool launch_prepare_resident_routes(const std::uint64_t* mapped, std::uin
     const auto launched = cudaGetLastError();
     if (launched != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(launched));
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(
-            stream, "gguf_resident_prepare", reinterpret_cast<const void*>(function),
-            "slots=" + std::to_string(slots) + " groups=" + std::to_string(groups != nullptr) +
-                " clock=" + std::to_string(start_clock != nullptr) +
-                " layer_admission_guard=" + std::to_string(admission_ready != nullptr) +
-                " widen_ids=" + std::to_string(wide_ids != nullptr) + " cached_views=" + std::to_string(Cached) +
-                " publish_routes=" + std::to_string(publish.ready != nullptr) +
-                " parallel_publish=" + std::to_string(blocks > 1));
+
     return true;
 }
 
@@ -573,10 +564,7 @@ static void launch_resident_route_split(const std::uint64_t* mapped, const std::
     const auto result = cudaGetLastError();
     if (result != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(result));
-    if (dispatch_trace::enabled())
-        dispatch_trace::record(stream, "gguf_split_resident_m1", reinterpret_cast<const void*>(split_resident_m1<Id>),
-                               "slots=" + std::to_string(slots) + " widen_ids=" + std::to_string(wide_ids != nullptr) +
-                                   " layer_admission_guard=" + std::to_string(admission_ready != nullptr));
+
 }
 
 void split_resident_routes_m1(const std::uint64_t* mapped, const std::uint8_t* ready, std::uint64_t* device,
@@ -602,11 +590,7 @@ void snapshot_stream_plan(const StreamPlanSnapshot& p, cudaStream_t stream) {
         const auto status = cudaGetLastError();
         if (status != cudaSuccess)
             throw std::runtime_error(cudaGetErrorString(status));
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(
-                stream, "gguf_stream_plan_snapshot", reinterpret_cast<const void*>(kernel),
-                "wait_and_metadata=1 address_snapshot=" + std::to_string(p.mapped_addresses != nullptr) +
-                    " operator_payload=" + std::to_string(OperatorPayload) + " launches=1");
+
     };
     if (p.operator_payload.bytes) {
         if (!p.ready || !p.operator_payload.mapped || !p.operator_payload.device)
@@ -632,12 +616,7 @@ void snapshot_staged_copy_plan(const StreamPlanSnapshot& p, const std::uint32_t*
         const auto status = cudaGetLastError();
         if (status != cudaSuccess)
             throw std::runtime_error(cudaGetErrorString(status));
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "routed_copy_plan_snapshot", reinterpret_cast<const void*>(kernel),
-                                   "staged_copy_mode=1 operator_payload=" + std::to_string(OperatorPayload) +
-                                       " resident_empty=" + std::to_string(resident_ready != nullptr) +
-                                       " resident_device=" + std::to_string(p.resident_addresses[0] != nullptr) +
-                                       " launches=1");
+
     };
     if (p.operator_payload.bytes)
         launch.template operator()<true>();
@@ -653,11 +632,7 @@ void snapshot_stream_plan(const StreamPlanSnapshot& p, const ResidentStreamPlan&
     const auto status = cudaGetLastError();
     if (status != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(status));
-    if (dispatch_trace::enabled())
-        dispatch_trace::record(stream, "gguf_stream_plan_snapshot",
-                               reinterpret_cast<const void*>(snapshot_stream_plan_kernel<true>),
-                               "resident_only_bypass=1 wait_on_miss=1 address_tables=" +
-                                   std::to_string(p.mapped_addresses ? p.address_tables : 0) + " launches=1");
+
 }
 template <class Id>
 void snapshot_routed_addresses_impl(const std::uint64_t* mapped, std::uint64_t* device, const Id* ids,
@@ -676,11 +651,7 @@ void snapshot_routed_addresses_impl(const std::uint64_t* mapped, std::uint64_t* 
         const auto function = snapshot_addresses<Id, Masked, ControlWords>;
         function<<<unsigned((slots + 127) / 128), 128, 0, stream>>>(
             mapped, device, ids, slots, experts, admission_ready, banks, active_slots, upload_ready, words);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream, "gguf_resident_snapshot", reinterpret_cast<const void*>(function),
-                "slots=" + std::to_string(slots) + " layer_admission_guard=" +
-                    std::to_string(admission_ready != nullptr) + " slot_mask=" + std::to_string(Masked));
+
     };
     if (words.count)
         launch.template operator()<false, true>();
@@ -733,10 +704,7 @@ static void submit_route_groups(const Id* ids, std::int64_t* wide_ids, std::int6
     const auto status = cudaGetLastError();
     if (status != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(status));
-    if (dispatch_trace::enabled())
-        dispatch_trace::record(stream, "route_groups", reinterpret_cast<const void*>(kernel),
-                               "slots=" + std::to_string(slots) + " widen_ids=" + std::to_string(wide_ids != nullptr) +
-                                   " blocks=" + std::to_string(blocks));
+
 }
 
 void prepare_route_groups(const std::int64_t* ids, std::int64_t slots, int tokens, RouteGroup* groups,

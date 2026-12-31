@@ -176,7 +176,7 @@ stateDiagram-v2
 | 门禁项 | 校验标准 | 执行入口 |
 | --- | --- | --- |
 | **P1. 分层与运行环境门禁** | `architecture/layers` 零错误：`host/` 仅依赖 `contracts/` + `inference/` + 允许的 Node/DSH 包，`client/` 仅依赖 `contracts/` + `ui/` + 允许的浏览器/DSH Client 包；`host/` 与 `client/` 零互导；`client/` 零 `node:*` 与 Node 全局符号 | `pnpm lint`（`make check ts`） |
-| **P2. 严格类型与零 `any` 门禁** | `tsc --noEmit` 零错误；ESLint 在 `app/plugins/host/**`、`app/plugins/client/**`（含全部 `tests/`）下 `@typescript-eslint/no-explicit-any`、`no-unsafe-*`、`no-floating-promises`、`require-await`、`react-hooks/*`、`react-dom/*`、`jsx-a11y-x/*` 全量零错误 | `pnpm typecheck && pnpm lint` |
+| **P2. 严格类型与零 `any` 门禁** | `tsc --noEmit` 零错误；ESLint 在 `app/plugins/host/**`、`app/plugins/client/**`（含全部 `tests/`）下 `@typescript-eslint/no-explicit-any`、`no-unsafe-*`、`no-floating-promises`、`require-await`、`react-hooks/*`、`react-dom/*`、`jsx-a11y-x/*` 全量零错误 | `pnpm check:types && pnpm lint` |
 | **P3. 构建与宿主隔离门禁** | DSH 插件构建通过，输出单一懒加载客户端工厂（`external_react=true factory_count=1`）、全量 `app/ui/**/*.css` 已作用域化且无遗漏、服务端依赖白名单校验通过 | `pnpm build:plugins` |
 | **P4. 插件专属单测门禁** | `app/plugins/host/tests/` 与 `app/plugins/client/tests/` 全量通过（覆盖 RPC schema 校验、owner 权限、EngineAdapter 流式/取消/附件/工具/循环提醒、7 页容器、`outcome-unknown` 复核、下载与缓存操作）；`app/web/tests/` 中插件测试数 = `0` | `pnpm test:plugins` / Vitest `plugins-client` 项目 |
 

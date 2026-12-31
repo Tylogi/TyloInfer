@@ -70,7 +70,7 @@ class SideBranch {
             }
         }
 
-        template <class Fn> DenseTensor submit(Fn&& fn) {
+        template <class Fn> tensor::DenseTensor submit(Fn&& fn) {
             const StreamGuard guard(branch_.stream_);
             auto result = fn(branch_.stream_);
             branch_.done_.record(branch_.stream_.stream());
@@ -95,7 +95,7 @@ class SideBranch {
                     branch->wait_for_branch();
         }
 
-        void join(const DenseTensor& result) {
+        void join(const tensor::DenseTensor& result) {
             wait_for_branch();
             result.record_stream(reinterpret_cast<std::uintptr_t>(parent_.stream()), parent_.lifetime());
         }
@@ -184,7 +184,7 @@ class Branches {
         sides_.clear();
     }
 
-    template <class Fn> bool run(std::size_t count, Fn&& fn, std::vector<::tyloi::DenseTensor>& outputs) {
+    template <class Fn> bool run(std::size_t count, Fn&& fn, std::vector<tensor::DenseTensor>& outputs) {
         if (count < 2)
             return false;
         const auto parent = mfq_get_current_cuda_stream();

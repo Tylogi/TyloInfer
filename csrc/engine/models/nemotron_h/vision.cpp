@@ -1,6 +1,6 @@
 #include "vision.h"
 #include "model.h"
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 #include "engine/models/common/vision/prepare.h"
 
 namespace tyloi::cuda::nemotron_h {
@@ -17,9 +17,9 @@ Vision Vision::load(const weights::Loader& weights, const ModelGraphComponent& c
     return Vision(weights, config);
 }
 
-std::vector<RadioImageGrid> Vision::validated_grids(const MfqMultimodalInput& media) const {
+std::vector<RadioImageGrid> Vision::validated_grids(const engine::MultimodalInput& media) const {
     const auto stride = config_.downsample_factor;
-    if (media.processor != MfqMultimodalProcessor::grid_vision || media.processor_name != kRadioCpeInputContract ||
+    if (media.processor != engine::MultimodalProcessor::grid_vision || media.processor_name != kRadioCpeInputContract ||
         !media.video_grid.empty() || media.vision_grid_shape.size() != 2 || media.vision_grid_shape[1] != 3 ||
         media.pixel_shape.size() != 2 || media.pixel_shape[0] <= 0 || media.pixel_shape[1] != config_.patch_width() ||
         media.image_grid != media.vision_grid || media.image_grid_shape != media.vision_grid_shape) {
@@ -83,10 +83,10 @@ std::vector<std::int64_t> Vision::placeholder_indices(const std::vector<std::int
     return positions;
 }
 
-static std::string media_cache_key(const MfqMultimodalInput& media, const std::vector<RadioImageGrid>& grids) {
+static std::string media_cache_key(const engine::MultimodalInput& media, const std::vector<RadioImageGrid>& grids) {
     std::string key = media.processor_name + '|';
-    key += tyloi::cache::block_hash_hex(
-        tyloi::cache::sha256(media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
+    key +=
+        tyloi::io::sha256_hex(tyloi::io::sha256(media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
     for (const auto& grid : grids) {
         key.push_back('|');
         key += std::to_string(grid.rows);
@@ -96,11 +96,11 @@ static std::string media_cache_key(const MfqMultimodalInput& media, const std::v
     return key;
 }
 
-StepSequence<Tensor> Vision::encode(const MfqMultimodalInput& media, const std::vector<RadioImageGrid>& grids,
-                                    Device device) const {
+StepSequence<tensor::Tensor> Vision::encode(const engine::MultimodalInput& media,
+                                            const std::vector<RadioImageGrid>& grids, tensor::Device device) const {
     auto pixels = tyloi::ops::reshape(tyloi::ops::tensor(media.pixel_values, device), media.pixel_shape);
     co_yield StepState::advanced;
-    std::vector<Tensor> features;
+    std::vector<tensor::Tensor> features;
     int64_t offset = 0;
     for (const auto& grid : grids) {
         const auto end = offset + grid.rows * grid.columns;
@@ -121,12 +121,12 @@ StepSequence<Tensor> Vision::encode(const MfqMultimodalInput& media, const std::
 
 StepSequence<models::Prepared> Vision::prepare(const Model& language, cache::Media& images,
                                                const std::vector<int64_t>& tokens,
-                                               const MfqMultimodalInput& media) const {
+                                               const engine::MultimodalInput& media) const {
     const auto grids = validated_grids(media);
     const auto indices = placeholder_indices(tokens, grids);
-    const Device device{kCUDA, language.primary};
+    const tensor::Device device{tensor::kCUDA, language.primary};
     auto key = media_cache_key(media, grids);
-    Tensor features;
+    tensor::Tensor features;
     auto encoding = vision::encode_cached(encode(media, grids, device), images, key, int64_t(indices.size()),
                                           config_.text_hidden_size, features);
     while (auto step = encoding.next())

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/ui/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
+  <img src="app/shared/ui/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
 </p>
 
 <h1 align="center">TyloInfer</h1>
@@ -70,7 +70,7 @@ NVIDIA RTX 3090 Ti · 4K input · 256 output
 
 ## 快速开始
 
-安装 Node.js（`^24.22.3 || >=26.13.1`）、pnpm、Ninja、CMake 和 C++ 工具链。媒体输入需要 FFmpeg 和 ffprobe。CUDA 构建还需要 NVIDIA CUDA Toolkit。
+安装 Node.js（`>=24`）、pnpm、Ninja、CMake 和 C++ 工具链。媒体输入需要 FFmpeg 和 ffprobe。CUDA 构建还需要 NVIDIA CUDA Toolkit。
 
 ```sh
 make build
@@ -111,4 +111,4 @@ TQ 模型由 [TyloQuant](https://github.com/Tylogi/TyloQuant) 生成，可为每
 
 [构建](docs/guide/build.md) · [服务部署](docs/guide/server.md) · [HTTP API](docs/api/http.md) · [TQ](docs/formats/tq.md) · [运行时支持](docs/runtime/support.md) · [打包](docs/guide/build.md#desktop-packaging)
 
-采用 [Apache 2.0](LICENSE) 许可；第三方声明见 [NOTICE](NOTICE) 与 [LICENSES](LICENSES)。
+采用 [Apache 2.0](LICENSE) 许可；第三方声明见 [NOTICE](NOTICE)。

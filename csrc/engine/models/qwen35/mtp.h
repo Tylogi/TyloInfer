@@ -14,18 +14,19 @@ class Mtp final : public tyloi::models::Mtp {
     Mtp(tyloi::models::qwen35::Predictor model, bool preallocate);
 
     std::unique_ptr<tyloi::models::MtpState> make_state() const override;
-    std::vector<std::pair<Device, std::size_t>> reset_growth(const tyloi::models::MtpState&,
-                                                             int64_t batch) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> reset_growth(const tyloi::models::MtpState&,
+                                                                     int64_t batch) const override;
     void reset(tyloi::models::MtpState& state, int64_t batch = 1) const override;
-    std::vector<std::pair<Device, std::size_t>> growth(const tyloi::models::MtpState&, const Tensor& hidden,
-                                                       const Tensor& ids, const Tensor& positions,
-                                                       const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const tyloi::models::MtpState&,
+                                                               const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                                                               const tensor::Tensor& positions,
+                                                               const tyloi::models::ForwardOptions&) const override;
     // The caller owns the predictor execution scope.
-    tyloi::models::MtpStep step(tyloi::models::MtpState& state, const ::tyloi::Tensor& hidden,
-                                const ::tyloi::Tensor& next_ids, const ::tyloi::Tensor& positions = {},
+    tyloi::models::MtpStep step(tyloi::models::MtpState& state, const tensor::Tensor& hidden,
+                                const tensor::Tensor& next_ids, const tensor::Tensor& positions = {},
                                 const tyloi::models::ForwardOptions& options = {}) const override;
-    tyloi::models::MtpStep prefill(tyloi::models::MtpState& state, const ::tyloi::Tensor& hidden,
-                                   const ::tyloi::Tensor& ids, const ::tyloi::Tensor& positions,
+    tyloi::models::MtpStep prefill(tyloi::models::MtpState& state, const tensor::Tensor& hidden,
+                                   const tensor::Tensor& ids, const tensor::Tensor& positions,
                                    const tyloi::models::ForwardOptions& options) const override;
     std::vector<tyloi::models::MtpStep> batch_step(std::span<const tyloi::models::MtpRow>,
                                                    const tyloi::models::ForwardOptions& options = {}) const override;
@@ -38,22 +39,22 @@ class Mtp final : public tyloi::models::Mtp {
     void trim_cache_to(tyloi::models::MtpState& state, int64_t position) const override;
     bool supports_session_state(const tyloi::models::MtpState&) const noexcept override { return true; }
     MtpSessionState capture_session_state(const tyloi::models::MtpState& state, int64_t target_cache_position,
-                                          const ::tyloi::Tensor& last_target_hidden) const override;
+                                          const tensor::Tensor& last_target_hidden) const override;
     std::optional<MtpSessionState> capture_host_session_state(const tyloi::models::MtpState& state,
                                                               std::int64_t target_cache_position,
-                                                              const Tensor& last_target_hidden) const override;
+                                                              const tensor::Tensor& last_target_hidden) const override;
 
     bool teacher_forced_prompt_prime() const noexcept override { return true; }
     bool target_bootstrap_decode() const noexcept override { return false; }
     bool preserve_output_dtype() const noexcept override { return false; }
     bool retains_partial_target_prefix() const noexcept override { return true; }
     std::size_t predictor_history_merge_limit() const override {
-        return model_.device.is_cuda() ? 1 + engine::mtp::kMaximumReportedDraftDepth : 0;
+        return model_.device.is_cuda() ? 1 + memory::kMaximumReportedDraftDepth : 0;
     }
 
   private:
     struct GraphResult {
-        Tensor output, logits;
+        tensor::Tensor output, logits;
         bool initialized;
     };
     StepSequence<GraphResult> graph(const CausalModel& target, MtpRow row, MtpStepMode mode, int depth,

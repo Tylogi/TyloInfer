@@ -13,22 +13,23 @@
 #include <iostream>
 #include <algorithm>
 namespace tb = tyloi::cuda;
-using Tensor = tyloi::DenseTensor;
-Tensor data(std::vector<int64_t> shape, int salt, float scale, tyloi::ScalarType dtype = tyloi::kFloat32) {
+using Tensor = tyloi::tensor::DenseTensor;
+Tensor data(std::vector<int64_t> shape, int salt, float scale,
+            tyloi::tensor::ScalarType dtype = tyloi::tensor::kFloat32) {
     int64_t n = 1;
     for (auto d : shape)
         n *= d;
     std::vector<float> values(n);
     for (int64_t i = 0; i < n; ++i)
         values[i] = std::sin(float(i) * .173f + salt) * scale;
-    return tb::tensor(values).reshape(shape).to(tyloi::kCUDA).to(dtype);
+    return tb::tensor(values).reshape(shape).to(tyloi::tensor::kCUDA).to(dtype);
 }
 void exact(const Tensor& a, const Tensor& b, const char* label) {
     auto x = a.contiguous().cpu(), y = b.contiguous().cpu();
     if (x.scalar_type() != y.scalar_type() || x.sizes() != y.sizes())
         throw std::runtime_error(std::string(label) + " shape/dtype differs");
     if (std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes())) {
-        auto xf = x.to(tyloi::kFloat32), yf = y.to(tyloi::kFloat32);
+        auto xf = x.to(tyloi::tensor::kFloat32), yf = y.to(tyloi::tensor::kFloat32);
         int64_t first = 0;
         double peak = 0;
         for (int64_t i = 0; i < xf.numel(); ++i)
@@ -116,15 +117,15 @@ int main() try {
                                  : combination & 2 ? 3
                                                    : 1),
                       channels = (2 * nk + nv) * 128;
-            const auto gate_type = combination & 4 ? tyloi::kFloat32 : tyloi::kFloat16;
+            const auto gate_type = combination & 4 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16;
             const bool output_half = !(combination & 8), transposed = !(combination & 8), silu = combination & 2;
             const int confirmed = combination & 8 ? 2 : 1;
             const double eps = combination & 8 ? .013456789123 : 1e-6;
-            auto qkv =
-                data({1, tokens, channels + 17}, 151, .4f, combination & 16 ? ::tyloi::kFloat32 : ::tyloi::kFloat16)
-                    .narrow(2, 0, channels);
+            auto qkv = data({1, tokens, channels + 17}, 151, .4f,
+                            combination & 16 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16)
+                           .narrow(2, 0, channels);
             auto gate = data({1, tokens, nv * 128 + 7}, 152, 88, gate_type).narrow(2, 0, nv * 128);
-            const float gate_amplitude = gate_type == tyloi::kFloat32 ? 88.f : 4.f;
+            const float gate_amplitude = gate_type == tyloi::tensor::kFloat32 ? 88.f : 4.f;
             auto alpha = data({1, tokens, nv * 2}, 153, gate_amplitude, gate_type).slice(2, 0, nv * 2, 2);
             auto beta = data({1, tokens, nv * 2}, 154, gate_amplitude, gate_type).slice(2, 0, nv * 2, 2);
             auto initial_conv = data({1, 3, channels}, 155, .3f), initial_state = data({1, nv, 128, 128}, 156, .17f);
@@ -172,11 +173,11 @@ int main() try {
                 state[k].copy_(initial_state);
             };
             const auto check = [&](const Tensor& actual, const Tensor& expected, bool position_major = false) {
-                if (actual.scalar_type() == ::tyloi::kUInt8) {
+                if (actual.scalar_type() == tyloi::tensor::kUInt8) {
                     auto reference = ::tyloi::cuda::empty(
                         {int64_t(position_major ? tyloi::cuda::gguf::interleaved_activation_bytes(tokens, nv * 128)
                                                 : tokens * tyloi::cuda::gguf::q8_row_bytes(nv * 128))},
-                        expected.options().dtype(::tyloi::kUInt8));
+                        expected.options().dtype(tyloi::tensor::kUInt8));
                     if (position_major)
                         tyloi::cuda::gguf::quantize_input_interleaved(expected.data_ptr(), output_half, tokens,
                                                                       nv * 128, reference.data_ptr(), nullptr, stream);
@@ -251,7 +252,7 @@ int main() try {
                 gdn_replay_window_cuda(qkv, gate, alpha, beta, replay_conv, replay_state, weight, bias, a, norm, nk, nv,
                                        1e-6, eps, silu, output_half, transposed, false, tiled, true, true);
             auto quantized = ::tyloi::cuda::empty({int64_t(tokens * tyloi::cuda::gguf::q8_row_bytes(nv * 128))},
-                                                  initial_state.options().dtype(::tyloi::kUInt8));
+                                                  initial_state.options().dtype(tyloi::tensor::kUInt8));
             if (output_half)
                 tyloi::cuda::gguf::quantize_input_f16(read[0].data_ptr(), tokens, nv * 128, quantized.data_ptr(),
                                                       stream);
@@ -299,14 +300,15 @@ int main() try {
                                         weight.dim() == 3 ? 0 : 1,
                                         int(transposed),
                                         int(tiled),
-                                        int(qkv.scalar_type() == ::tyloi::kFloat32),
-                                        int(gate_type == ::tyloi::kFloat32),
+                                        int(qkv.scalar_type() == tyloi::tensor::kFloat32),
+                                        int(gate_type == tyloi::tensor::kFloat32),
                                         1e-6f,
                                         recorded[3].data_ptr<float>()};
-            auto host_update = ::tyloi::cuda::empty(
-                {int64_t(sizeof(update_layer))}, initial_state.options().device(::tyloi::kCPU).dtype(::tyloi::kUInt8));
+            auto host_update =
+                ::tyloi::cuda::empty({int64_t(sizeof(update_layer))},
+                                     initial_state.options().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
             std::memcpy(host_update.data_ptr(), &update_layer, sizeof(update_layer));
-            auto update_descriptor = host_update.to(::tyloi::kCUDA);
+            auto update_descriptor = host_update.to(tyloi::tensor::kCUDA);
             const auto commit_prefix = [&](int keep) {
                 auto result =
                     gdn_replay_window_cuda(qkv.narrow(1, 0, keep), gate.narrow(1, 0, keep), alpha.narrow(1, 0, keep),
@@ -411,10 +413,10 @@ int main() try {
             constexpr int nk = 2, nv = 6, channels = (2 * nk + nv) * 128, width = nv * 128;
             const int rows = batch * tokens;
             const bool position_major = rows <= 8;
-            auto qkv = data({batch, tokens, channels + 17}, 211, .3f, tyloi::kFloat16).narrow(2, 0, channels);
-            auto gate = data({batch, tokens, width + 5}, 212, 2.f, tyloi::kFloat16).narrow(2, 0, width);
-            auto alpha = data({batch, tokens, nv * 2}, 213, .8f, tyloi::kFloat16).slice(2, 0, nv * 2, 2);
-            auto beta = data({batch, tokens, nv * 2}, 214, .6f, tyloi::kFloat16).slice(2, 0, nv * 2, 2);
+            auto qkv = data({batch, tokens, channels + 17}, 211, .3f, tyloi::tensor::kFloat16).narrow(2, 0, channels);
+            auto gate = data({batch, tokens, width + 5}, 212, 2.f, tyloi::tensor::kFloat16).narrow(2, 0, width);
+            auto alpha = data({batch, tokens, nv * 2}, 213, .8f, tyloi::tensor::kFloat16).slice(2, 0, nv * 2, 2);
+            auto beta = data({batch, tokens, nv * 2}, 214, .6f, tyloi::tensor::kFloat16).slice(2, 0, nv * 2, 2);
             auto weight = data({4, channels}, 215, .19f), bias = data({nv}, 216, 1.3f);
             auto a = data({nv}, 217, .3f), norm = data({128}, 218, 1.3f);
             std::vector<Tensor> conv(batch), state(batch), original_conv(batch), original_state(batch);
@@ -467,7 +469,7 @@ int main() try {
                 auto projected = tb::cat(reference, 0);
                 const auto bytes = position_major ? tb::gguf::interleaved_activation_bytes(rows, width)
                                                   : rows * tb::gguf::q8_row_bytes(width);
-                auto expected = tb::empty({int64_t(bytes)}, projected.options().dtype(tyloi::kUInt8));
+                auto expected = tb::empty({int64_t(bytes)}, projected.options().dtype(tyloi::tensor::kUInt8));
                 if (position_major)
                     tb::gguf::quantize_input_interleaved(projected.data_ptr(), true, rows, width, expected.data_ptr(),
                                                          nullptr, stream);
@@ -549,10 +551,10 @@ int main() try {
     {
         constexpr int batch = 3, tokens = 2, nk = 2, nv = 4, channels = (2 * nk + nv) * 128;
         for (bool transposed : {false, true}) {
-            auto qkv = data({batch, tokens, channels + 17}, 301, .4f, tyloi::kFloat16).narrow(-1, 0, channels);
-            auto gate = data({batch, tokens, nv * 128 + 13}, 302, 4, tyloi::kFloat16).narrow(-1, 0, nv * 128);
-            auto alpha = data({batch, tokens, 2 * nv}, 303, 2, tyloi::kFloat16).slice(2, 0, 2 * nv, 2);
-            auto beta = data({batch, tokens, 2 * nv}, 304, 2, tyloi::kFloat16).slice(2, 1, 2 * nv, 2);
+            auto qkv = data({batch, tokens, channels + 17}, 301, .4f, tyloi::tensor::kFloat16).narrow(-1, 0, channels);
+            auto gate = data({batch, tokens, nv * 128 + 13}, 302, 4, tyloi::tensor::kFloat16).narrow(-1, 0, nv * 128);
+            auto alpha = data({batch, tokens, 2 * nv}, 303, 2, tyloi::tensor::kFloat16).slice(2, 0, 2 * nv, 2);
+            auto beta = data({batch, tokens, 2 * nv}, 304, 2, tyloi::tensor::kFloat16).slice(2, 1, 2 * nv, 2);
             auto conv = data({batch, 3, channels}, 305, .3f), state = data({batch, nv, 128, 128}, 306, .17f);
             auto weight = data({4, channels}, 307, .19f), bias = data({nv}, 308, 1.3f);
             auto decay = data({nv}, 309, .3f), norm = data({128}, 310, 1.3f);
@@ -577,7 +579,7 @@ int main() try {
             tyloi::cuda::gguf::quantize_input_interleaved(journal[0].data_ptr(), true, batch * tokens, nv * 128,
                                                           packet.data_ptr(), nullptr, stream);
             exact(quantized[0], packet, "batched verification packed output");
-            auto keep = tb::tensor(std::vector<int64_t>{0, 1, 2}).to(tyloi::kCUDA);
+            auto keep = tb::tensor(std::vector<int64_t>{0, 1, 2}).to(tyloi::tensor::kCUDA);
             if (!try_gdn_replay_updates_cuda(qkv, journal[3], conv, state, conv, state, tokens, transposed, keep))
                 throw std::runtime_error("batched GDN journal replay unavailable");
             for (int slot = 0; slot < batch; ++slot) {

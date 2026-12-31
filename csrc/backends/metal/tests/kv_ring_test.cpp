@@ -10,10 +10,10 @@
 
 namespace {
 using namespace tyloi;
-const Device device{DeviceType::metal};
+const tyloi::tensor::Device device{tyloi::tensor::DeviceType::metal};
 
 void append(bool grow) {
-    auto cache = state::allocate_kv(1, 2, 5, 1, true, device, kFloat32);
+    auto cache = state::allocate_kv(1, 2, 5, 1, true, device, tyloi::tensor::kFloat32);
     state::RingKvAppend unchanged;
     const auto original_key = cache.physical_key, original_value = cache.physical_value;
     unchanged.preserve(cache, 5);
@@ -23,11 +23,11 @@ void append(bool grow) {
 
     constexpr std::array<std::int64_t, 4> shape{1, 2, 1, 1};
     auto write = [&](int row) {
-        const auto values = ops::cast(ops::full(shape, row, device), kFloat32);
+        const auto values = ops::cast(ops::full(shape, row, device), tyloi::tensor::kFloat32);
         cache.physical_key = ops::update_slice(cache.physical_key, values, 2, row % cache.physical_key.size(2));
         cache.physical_value =
-            ops::update_slice(cache.physical_value, ops::cast(ops::full(shape, -row, device), kFloat32), 2,
-                              row % cache.physical_value.size(2));
+            ops::update_slice(cache.physical_value, ops::cast(ops::full(shape, -row, device), tyloi::tensor::kFloat32),
+                              2, row % cache.physical_value.size(2));
     };
     for (int row = 12; row < 16; ++row)
         write(row);

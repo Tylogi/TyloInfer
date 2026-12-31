@@ -100,11 +100,10 @@ weights, setup, and request parameters.
 The HIP worker compiles the CUDA model graph and kernels through ROCm/HIP on
 Linux. Dense Qwen3.5–3.8 models (BF16 and quantized `S4` tiers) are validated
 end to end on MI300X.
-Known gaps: multi-tile MFMA attention fails above 32 query tokens, so set
-`TYLOINFER_DISABLE_MMA_ATTENTION=1` to route prefill through the flash FMA path;
-quantized GEMM uses a scalar dot-product fallback ahead of native MFMA ports;
-and several families (DeepSeek V4, GLM DSA sparse, MiniCPM-o 4.5) remain
-stubbed.
+Known gaps: multi-tile MFMA attention remains limited above 32 query tokens, so
+that path is outside the validated support matrix; quantized GEMM uses a scalar
+dot-product fallback ahead of native MFMA ports; and several families (DeepSeek
+V4, GLM DSA sparse, MiniCPM-o 4.5) remain stubbed.
 
 MiniCPM-o setup and modality details are in the
 [MiniCPM-o 4.5 runtime guide](minicpmo45.md).

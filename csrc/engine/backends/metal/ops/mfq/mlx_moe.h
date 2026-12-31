@@ -15,10 +15,12 @@
 #include <mlx/mlx.h>
 
 namespace tyloi {
+namespace tensor {
 struct TensorStorage;
 }
+} // namespace tyloi
 
-namespace tyloi::source {
+namespace tyloi::weights {
 class Source;
 }
 
@@ -177,7 +179,7 @@ class MlxMfeWeight {
     int neuron_len() const noexcept;
     int projections() const noexcept;
     std::size_t packed_nbytes() const noexcept;
-    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const;
     static std::size_t packed_copy_count() noexcept;
     static std::size_t indirect_dispatch_count() noexcept;
     static std::size_t uncached_packed_bytes() noexcept;

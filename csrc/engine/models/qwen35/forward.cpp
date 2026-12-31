@@ -21,14 +21,14 @@
 namespace tyloi::models::qwen35 {
 namespace {
 
-Tensor normalize_ids(Tensor ids, Device primary) {
+tensor::Tensor normalize_ids(tensor::Tensor ids, tensor::Device primary) {
     if (!(ids.dim() == 1 || ids.dim() == 2))
         throw std::runtime_error("token IDs must have shape [tokens] or [batch,tokens]");
     if (ids.dim() == 1)
         ids = ops::unsqueeze(ids, 0);
     if (!(ids.size(0) > 0 && ids.size(1) > 0))
         throw std::runtime_error("token IDs must not be empty");
-    return ops::contiguous(ops::copy(ops::cast(ids, kInt64), primary));
+    return ops::contiguous(ops::copy(ops::cast(ids, tensor::kInt64), primary));
 }
 
 const ops::RopeTable& rope_for(const Model& model, const Layer& layer) {
@@ -48,14 +48,14 @@ models::AttentionStep layer_step(const Layer& layer, const models::AttentionStep
     return local;
 }
 
-void prepare_linear_state(const models::LinearAttention& attention, LinearState& state, const Tensor& input,
+void prepare_linear_state(const models::LinearAttention& attention, LinearState& state, const tensor::Tensor& input,
                           bool transposed) {
     if (state.mixer.defined())
         return;
     const weights::Resident resident;
     const auto batch = input.size(0);
     const auto width = 2 * attention.key_heads * attention.key_dim + attention.value_heads * attention.value_dim;
-    const auto options = input.options().dtype(kFloat32);
+    const auto options = input.options().dtype(tensor::kFloat32);
     state.mixer.view() = {ops::zeros({batch, attention.conv_kernel - 1, width}, options),
                           ops::zeros({batch, attention.value_heads, attention.value_dim, attention.value_dim}, options),
                           !input.device().is_cpu() && transposed};
@@ -69,7 +69,7 @@ void clear_linear_speculative(LinearState& state) noexcept {
 struct PreparedRow {
     State* state = nullptr;
     models::Input input;
-    Tensor embeddings;
+    tensor::Tensor embeddings;
     models::AttentionStep step;
     std::int64_t batch = 0;
     std::int64_t tokens = 0;
@@ -85,9 +85,9 @@ PreparedRow prepare_row(const Model& model, ForwardRow row, const models::Forwar
     auto input = std::move(row.input);
     if (input.suffix)
         throw std::runtime_error("Qwen3.5 does not support speculative suffix forwarding");
-    const Device primary{model.device.type, options.primary};
+    const tensor::Device primary{model.device.type, options.primary};
     const auto [B, T] = input.shape();
-    auto ids = input.ids && input.ids.defined() ? normalize_ids(input.ids, primary) : Tensor{};
+    auto ids = input.ids && input.ids.defined() ? normalize_ids(input.ids, primary) : tensor::Tensor{};
     auto embeddings =
         input.embeddings && input.embeddings.defined() ? input.embeddings : model.embedding(ids, options.primary);
     if (!(embeddings.dim() == 3 && embeddings.size(0) == B && embeddings.size(1) == T &&
@@ -121,7 +121,7 @@ PreparedRow prepare_row(const Model& model, ForwardRow row, const models::Forwar
     if (input.lengths)
         if (!(input.lengths.dim() == 1 && input.lengths.size(0) == B))
             throw std::runtime_error("sequence lengths must have shape [batch]");
-    auto physical = input.cache_positions ? ops::copy(ops::cast(input.cache_positions, kInt64), primary)
+    auto physical = input.cache_positions ? ops::copy(ops::cast(input.cache_positions, tensor::kInt64), primary)
                                           : ops::arange(state.cache_pos, state.cache_pos + T, primary);
     physical = ops::contiguous(physical);
     if (!((physical.dim() == 1 && physical.numel() == T) ||
@@ -130,23 +130,26 @@ PreparedRow prepare_row(const Model& model, ForwardRow row, const models::Forwar
     const bool has_mrope = model.rope.sections && model.rope.sections.numel() > 0;
     auto semantic =
         input.positions
-            ? ops::copy(ops::cast(input.positions, kInt64), primary)
+            ? ops::copy(ops::cast(input.positions, tensor::kInt64), primary)
             : (state.decode_position_delta == 0 ? physical : ops::add(physical, state.decode_position_delta));
     semantic = ops::contiguous(semantic);
     const auto rank = semantic.dim();
     if (!(Config::valid_positions(rank, rank > 1 ? semantic.size(0) : 0, semantic.size(-1), B, T, has_mrope)))
         throw std::runtime_error(
             "position_ids must have shape [tokens], [batch,tokens], or configured grid-MRoPE [3,tokens]");
-    Tensor lengths;
+    tensor::Tensor lengths;
     if (input.lengths)
-        lengths = ops::contiguous(ops::copy(ops::cast(input.lengths, kInt64), primary));
+        lengths = ops::contiguous(ops::copy(ops::cast(input.lengths, tensor::kInt64), primary));
     else if (state.cache_pos > 0 && T == 1) {
         const std::array<std::int64_t, 1> shape{B};
         lengths = ops::full(shape, state.cache_pos + 1, primary);
     }
-    models::AttentionStep step{
-        semantic,        lengths,         has_mrope || input.positions || input.cache_positions ? physical : Tensor{},
-        state.cache_pos, input.kv_length, input.attention_parts};
+    models::AttentionStep step{semantic,
+                               lengths,
+                               has_mrope || input.positions || input.cache_positions ? physical : tensor::Tensor{},
+                               state.cache_pos,
+                               input.kv_length,
+                               input.attention_parts};
     step.bidirectional_prefix = input.bidirectional_prefix;
     step.sequential_kv = !input.positions && !input.cache_positions && state.decode_position_delta == 0;
     if (capture)
@@ -172,7 +175,7 @@ static std::vector<models::LinearView> linear_views(std::span<State* const> stat
     return views;
 }
 
-std::array<Tensor, 2> prepare_ffn(const Linear& layer, const AttentionResult& attention) {
+std::array<tensor::Tensor, 2> prepare_ffn(const Linear& layer, const AttentionResult& attention) {
     return ops::recurrent_norm(attention.residual, attention.output, layer.ffn_norm, layer.attention.rms_norm_eps,
                                layer.attention.norm_weight_offset);
 }
@@ -181,7 +184,7 @@ std::array<Tensor, 2> prepare_ffn(const Linear& layer, const AttentionResult& at
 
 static models::AttentionRow full_attention_row(const models::FullAttention& attention, LayerState& state,
                                                models::AttentionStep step, const models::ForwardOptions& options,
-                                               Device device, std::int64_t batch, std::int64_t tokens) {
+                                               tensor::Device device, std::int64_t batch, std::int64_t tokens) {
     auto* cache = std::get_if<tyloi::state::KvView>(&state);
     if (!cache)
         throw std::runtime_error("Qwen3.5 full layer state kind mismatch");
@@ -189,16 +192,16 @@ static models::AttentionRow full_attention_row(const models::FullAttention& atte
         const auto capacity = kv_capacity_for(
             attention.sliding, attention.sliding ? attention.attention_window : attention.max_position_embeddings,
             step.cache_position + tokens, options.kv_capacity);
-        *cache = tyloi::state::allocate_kv(batch, attention.kv_heads, capacity, attention.attention_head_dim,
-                                           attention.sliding, device, attention.official_bf16 ? kBFloat16 : kFloat16,
-                                           attention.kv_quantization);
+        *cache = tyloi::state::allocate_kv(
+            batch, attention.kv_heads, capacity, attention.attention_head_dim, attention.sliding, device,
+            attention.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16, attention.kv_quantization);
     }
     cache->quantization = attention.kv_quantization;
     step.contiguous_tail &= !cache->paged() && !cache->quantization.enabled();
     return {std::move(step), *cache};
 }
 
-static AttentionResult forward_attention(const Layer& layer, LayerState& state, Tensor input,
+static AttentionResult forward_attention(const Layer& layer, LayerState& state, tensor::Tensor input,
                                          const ::tyloi::models::AttentionStep& step, std::int64_t confirmed_prefix,
                                          const tyloi::ops::RopeTable& rope, const models::ForwardOptions& options,
                                          bool transposed, bool scaled_readout = true,
@@ -239,7 +242,7 @@ static AttentionResult forward_attention(const Layer& layer, LayerState& state, 
     const auto captured = confirmed_prefix > 0 ? &linear_state->projected : nullptr;
     try {
         const auto view = linear_state->mixer.decode_view();
-        const auto ffn_norm = scaled_readout ? linear->ffn_norm : Tensor{};
+        const auto ffn_norm = scaled_readout ? linear->ffn_norm : tensor::Tensor{};
         return projected ? attention.forward_gated(input, view, std::move(*projected), captured)
                          : attention.forward(input, view, captured, ffn_norm);
     } catch (...) {
@@ -251,7 +254,8 @@ static AttentionResult forward_attention(const Layer& layer, LayerState& state, 
     }
 }
 
-static Tensor finish_layer(const Layer& layer, AttentionResult attention, const models::ForwardOptions& options) {
+static tensor::Tensor finish_layer(const Layer& layer, AttentionResult attention,
+                                   const models::ForwardOptions& options) {
     ops::DeviceScope scope(layer.device);
     const auto* full = std::get_if<Full>(&layer.weights);
     if (full != nullptr) {
@@ -273,14 +277,14 @@ static Tensor finish_layer(const Layer& layer, AttentionResult attention, const 
                                        options.serial_experts);
 }
 
-static ops::TwoStreamMix begin_loop_ffn(const Layer& layer, const LoopConfig& config, Tensor& streams,
-                                        const Tensor& hidden, LayerState& state, const PreparedRow& row,
+static ops::TwoStreamMix begin_loop_ffn(const Layer& layer, const LoopConfig& config, tensor::Tensor& streams,
+                                        const tensor::Tensor& hidden, LayerState& state, const PreparedRow& row,
                                         const ops::RopeTable& rope, const models::ForwardOptions& options,
                                         const state::Recurrent::State* checkpoint = nullptr) {
     streams = ops::contiguous(streams ? ops::copy(streams, layer.device)
                                       : ops::repeat(ops::unsqueeze(ops::copy(hidden, layer.device), 2), {1, 1, 2, 1}));
     const auto& weights = *layer.loop_mix;
-    const auto route = [&](const Tensor& fn, const Tensor& bias) {
+    const auto route = [&](const tensor::Tensor& fn, const tensor::Tensor& bias) {
         return ops::mix_two_streams(streams, fn, bias, config.pre_scale, config.iterations, config.fixed_identity);
     };
     const auto attention = route(weights.attention, weights.attention_bias);
@@ -291,7 +295,7 @@ static ops::TwoStreamMix begin_loop_ffn(const Layer& layer, const LoopConfig& co
     return route(weights.ffn, weights.ffn_bias);
 }
 
-static Tensor loop_ffn(const Layer& layer, const Config& config, const Tensor& input) {
+static tensor::Tensor loop_ffn(const Layer& layer, const Config& config, const tensor::Tensor& input) {
     return std::visit(
         [&](const auto& weights) {
             if (const auto* dense = std::get_if<models::Mlp>(&weights.ffn); dense && !dense->important_neurons)
@@ -306,13 +310,13 @@ static Tensor loop_ffn(const Layer& layer, const Config& config, const Tensor& i
         layer.weights);
 }
 
-static Tensor end_loop_layer(const LoopConfig& config, std::size_t index, Tensor& streams,
-                             const ops::TwoStreamMix& route, const Tensor& output, bool materialize) {
+static tensor::Tensor end_loop_layer(const LoopConfig& config, std::size_t index, tensor::Tensor& streams,
+                                     const ops::TwoStreamMix& route, const tensor::Tensor& output, bool materialize) {
     streams = ops::merge_two_streams(streams, ops::contiguous(ops::cast(output, streams.scalar_type())), route);
     const bool final_stream = config.layers.physical_layer(index) + 1 == config.mhc_end;
-    Tensor hidden;
+    tensor::Tensor hidden;
     if (materialize || final_stream)
-        hidden = ops::cast(ops::mean(ops::cast(streams, kFloat32), 2), streams.scalar_type());
+        hidden = ops::cast(ops::mean(ops::cast(streams, tensor::kFloat32), 2), streams.scalar_type());
     if (final_stream)
         streams = {};
     return hidden;
@@ -326,7 +330,7 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
                                                  const models::ForwardOptions& options, bool capture,
                                                  std::span<const state::Recurrent::State> checkpoints = {},
                                                  std::int64_t compute = 0) {
-    const Device primary{model.device.type, options.primary};
+    const tensor::Device primary{model.device.type, options.primary};
     std::optional<ops::DeviceScope> scope(std::in_place, primary);
     auto prepared = prepare_row(model, ForwardRow{&selected, std::move(input)}, options, !capture, capture);
     auto& state = *prepared.state;
@@ -340,12 +344,12 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
     prepared.embeddings = {};
     const bool tiled =
         compute > 0 && prepared.tokens > compute && !model.config.loop && !capture && prepared.input.confirmed == 0;
-    auto snapshot = [&](const Tensor& value) {
-        return ops::clone(ops::contiguous(ops::cast(ops::copy(value, primary), kFloat32)));
+    auto snapshot = [&](const tensor::Tensor& value) {
+        return ops::clone(ops::contiguous(ops::cast(ops::copy(value, primary), tensor::kFloat32)));
     };
     if (prepared.input.trace)
         prepared.input.trace->push_back(snapshot(hidden));
-    Tensor loop_streams;
+    tensor::Tensor loop_streams;
     try {
         for (std::size_t index = 0; index < model.layers.size(); ++index) {
             if (model.layer_stream) {
@@ -392,7 +396,7 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
                         }
                     }
                     hidden = map_prefill_rows(
-                        hidden, compute, [&](const Tensor& part, std::int64_t first, std::int64_t last) {
+                        hidden, compute, [&](const tensor::Tensor& part, std::int64_t first, std::int64_t last) {
                             auto step = prefill_row_step(prepared.step, first, last, complete);
                             if (complete > 0)
                                 step.window = &window;
@@ -438,7 +442,7 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
     co_yield std::move(result);
 }
 
-Tensor Model::forward(models::Input input, models::State& value, const models::ForwardOptions& options) const {
+tensor::Tensor Model::forward(models::Input input, models::State& value, const models::ForwardOptions& options) const {
     auto* selected = dynamic_cast<State*>(&value);
     if (!(selected && selected->belongs_to(*this)))
         throw std::runtime_error("Qwen3.5 state belongs to another model");
@@ -488,10 +492,10 @@ StepSequence<models::Prefill> Model::prefill(models::Input input, models::State&
 
 models::Decoded capture_forward(const Model& model, State& state, models::Input input,
                                 const models::ForwardOptions& options) {
-    const Device primary{model.device.type, options.primary};
+    const tensor::Device primary{model.device.type, options.primary};
     const auto [batch, tokens] = input.shape();
-    const auto stable = [primary](const Tensor& tensor) {
-        return tensor.defined() && tensor.device() == primary && tensor.scalar_type() == kInt64 &&
+    const auto stable = [primary](const tensor::Tensor& tensor) {
+        return tensor.defined() && tensor.device() == primary && tensor.scalar_type() == tensor::kInt64 &&
                tensor.is_contiguous();
     };
     if (!(primary.is_cuda() && state.belongs_to(model) && state.cache_pos > 0 && state.batch == 1 && batch == 1 &&
@@ -530,8 +534,8 @@ models::Decoded capture_forward(const Model& model, State& state, models::Input 
     return finish_steps(forward_one(model, state, std::move(input), options, true));
 }
 
-std::vector<Tensor> prepare_linear_decode_rows(const Model& model, std::span<State* const> states) {
-    std::vector<Tensor> addresses(model.layers.size());
+std::vector<tensor::Tensor> prepare_linear_decode_rows(const Model& model, std::span<State* const> states) {
+    std::vector<tensor::Tensor> addresses(model.layers.size());
     if (states.size() < 2)
         return addresses;
     for (std::size_t index = 0; index < model.layers.size(); ++index) {
@@ -547,14 +551,14 @@ std::vector<Tensor> prepare_linear_decode_rows(const Model& model, std::span<Sta
 
 StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std::vector<ForwardRow> rows,
                                                          const models::ForwardOptions& options, bool advance,
-                                                         bool capture, std::span<const Tensor> linear_addresses,
-                                                         Tensor* normalized_batch,
+                                                         bool capture, std::span<const tensor::Tensor> linear_addresses,
+                                                         tensor::Tensor* normalized_batch,
                                                          std::span<const state::Recurrent::State> checkpoints) {
     if (rows.empty())
         throw std::runtime_error("Qwen3.5 packed forward requires at least one row");
     if (!checkpoints.empty() && checkpoints.size() != rows.size() * model.layers.size())
         throw std::invalid_argument("recurrent checkpoint geometry mismatch");
-    const Device primary{model.device.type, options.primary};
+    const tensor::Device primary{model.device.type, options.primary};
     ops::DeviceScope scope(primary);
     std::vector<PreparedRow> prepared;
     try {
@@ -566,19 +570,19 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
             prepared.push_back(std::move(value));
         }
 
-        std::vector<Tensor> hidden;
+        std::vector<tensor::Tensor> hidden;
         hidden.reserve(prepared.size());
         for (auto& row : prepared)
             hidden.push_back(ops::contiguous(ops::copy(row.embeddings, primary)));
-        const auto snapshot = [&](const Tensor& value) {
-            return ops::clone(ops::contiguous(ops::cast(ops::copy(value, primary), kFloat32)));
+        const auto snapshot = [&](const tensor::Tensor& value) {
+            return ops::clone(ops::contiguous(ops::cast(ops::copy(value, primary), tensor::kFloat32)));
         };
         for (std::size_t row_index = 0; row_index < prepared.size(); ++row_index)
             if (prepared[row_index].input.trace)
                 prepared[row_index].input.trace->push_back(snapshot(hidden[row_index]));
 
-        std::vector<Tensor> loop_streams(prepared.size());
-        Tensor packed_loop_streams;
+        std::vector<tensor::Tensor> loop_streams(prepared.size());
+        tensor::Tensor packed_loop_streams;
         std::vector<std::int64_t> offsets(prepared.size() + 1, 0);
         for (std::size_t index = 0; index < prepared.size(); ++index)
             offsets[index + 1] = offsets[index] + prepared[index].tokens;
@@ -600,18 +604,17 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
             for (const auto& row : prepared)
                 ordinary_rows.push_back(row.state);
         }
-        std::vector<Tensor> eager_addresses;
+        std::vector<tensor::Tensor> eager_addresses;
         if (!ordinary_rows.empty() && linear_addresses.empty()) {
             eager_addresses = prepare_linear_decode_rows(model, ordinary_rows);
             linear_addresses = eager_addresses;
         }
-        Tensor packed_hidden;
+        tensor::Tensor packed_hidden;
         models::AttentionRowBatch attention_batch;
         const bool tracing = std::ranges::any_of(prepared, [](const auto& row) { return row.input.trace; });
-        const auto* batch_projection = engine::environment_value("TYLOINFER_BATCH_ATTENTION_PROJECTIONS");
-        const bool packed_verification =
-            prepared.size() > 1 && (!batch_projection || batch_projection[0] != '0') &&
-            std::ranges::any_of(prepared, [](const auto& row) { return row.input.confirmed > 0; });
+        const bool packed_verification = prepared.size() > 1 && std::ranges::any_of(prepared, [](const auto& row) {
+                                             return row.input.confirmed > 0;
+                                         });
         const auto window = prepared.front().tokens;
         const auto lanes = static_cast<std::int64_t>(prepared.size());
         const bool equal_verification = packed_verification && std::ranges::all_of(prepared, [&](const auto& row) {
@@ -624,7 +627,7 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
             eager_addresses = prepare_linear_decode_rows(model, states);
             linear_addresses = eager_addresses;
         }
-        const auto publish_hidden = [&](const Tensor& packed, std::int64_t layer) {
+        const auto publish_hidden = [&](const tensor::Tensor& packed, std::int64_t layer) {
             taps.capture(layer, packed);
             ops::schedule_layer(packed, layer);
             for (std::size_t index = 0; index < prepared.size(); ++index) {
@@ -645,12 +648,12 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
                 const auto& saved = checkpoints[layer_index * prepared.size() + row];
                 return saved.defined() ? &saved : nullptr;
             };
-            const auto attend_rows = [&](Tensor input) -> AttentionResult {
+            const auto attend_rows = [&](tensor::Tensor input) -> AttentionResult {
                 const auto count = static_cast<std::int64_t>(ordinary_rows.size());
                 const auto as_batch = [&] {
                     return ops::reshape(ops::copy(input, layer.device), {count, 1, input.size(-1)});
                 };
-                const auto as_packed = [count](const Tensor& value) {
+                const auto as_packed = [count](const tensor::Tensor& value) {
                     return ops::reshape(value, {1, count, value.size(-1)});
                 };
                 if (const auto* full = std::get_if<Full>(&layer.weights)) {
@@ -675,7 +678,7 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
                 }
                 return {};
             };
-            const auto attend_packed = [&](const Tensor& branch, bool scaled_readout) -> AttentionResult {
+            const auto attend_packed = [&](const tensor::Tensor& branch, bool scaled_readout) -> AttentionResult {
                 const auto packed_input = [&] {
                     return branch ? branch : packed_hidden ? packed_hidden : ops::cat(hidden, 1);
                 };
@@ -726,15 +729,15 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
                                         {},
                                         {},
                                         ops::slice(journal.qkv, 0, lane, lane + 1),
-                                        journal.gate ? ops::slice(journal.gate, 0, lane, lane + 1) : Tensor{},
-                                        journal.beta ? ops::slice(journal.beta, 0, lane, lane + 1) : Tensor{},
+                                        journal.gate ? ops::slice(journal.gate, 0, lane, lane + 1) : tensor::Tensor{},
+                                        journal.beta ? ops::slice(journal.beta, 0, lane, lane + 1) : tensor::Tensor{},
                                         1,
                                         window,
                                         false,
                                         journal.updates
                                             ? ops::reshape(ops::slice(journal.updates, 0, lane, lane + 1),
                                                            {window, linear.value_heads, journal.updates.size(-1)})
-                                            : Tensor{}};
+                                            : tensor::Tensor{}};
                                 }
                                 packed_attention = {
                                     std::move(input),
@@ -764,7 +767,7 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
                     const bool normalized = std::any_of(attended.begin(), attended.end(), [](const auto& attention) {
                         return attention.normalized.defined();
                     });
-                    std::vector<Tensor> residuals, values;
+                    std::vector<tensor::Tensor> residuals, values;
                     residuals.reserve(attended.size());
                     values.reserve(attended.size());
                     for (auto& attention : attended) {
@@ -794,7 +797,7 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
                     const auto input = ops::copy(packed_hidden ? packed_hidden : ops::cat(hidden, 1), layer.device);
                     packed_loop_streams = ops::repeat(ops::unsqueeze(input, 2), {1, 1, 2, 1});
                 }
-                const auto route = [&](const Tensor& fn, const Tensor& bias) {
+                const auto route = [&](const tensor::Tensor& fn, const tensor::Tensor& bias) {
                     return ops::mix_two_streams(packed_loop_streams, fn, bias, config.pre_scale, config.iterations,
                                                 config.fixed_identity);
                 };
@@ -817,7 +820,7 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
             if (layer.loop_mix) {
                 packed_hidden = {};
                 std::vector<ops::TwoStreamMix> routes;
-                std::vector<Tensor> branches;
+                std::vector<tensor::Tensor> branches;
                 routes.reserve(prepared.size());
                 branches.reserve(prepared.size());
                 for (std::size_t index = 0; index < prepared.size(); ++index) {
@@ -845,8 +848,9 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
                 continue;
             }
             const bool scaled_readout = layer.device.is_cuda() && std::holds_alternative<Linear>(layer.weights) &&
-                                        std::all_of(hidden.begin(), hidden.end(),
-                                                    [](const auto& value) { return value.scalar_type() == kFloat16; });
+                                        std::all_of(hidden.begin(), hidden.end(), [](const auto& value) {
+                                            return value.scalar_type() == tensor::kFloat16;
+                                        });
             auto packed_attention = attend_packed({}, scaled_readout);
             auto packed = finish_layer(layer, std::move(packed_attention), options);
             packed_hidden = packed;

@@ -40,10 +40,10 @@ namespace ops = ::tyloi::ops;
 void residual_epilogues(const tyloi::encoding::TqTensor& weight) {
     using namespace tyloi;
     constexpr std::int64_t streams = 4;
-    const auto options = TensorOptions{}.device(weight.device()).dtype(kFloat32);
-    const auto injection = cuda::full({streams, weight.size(1)}, 0.02, options.dtype(kBFloat16));
+    const auto options = tensor::TensorOptions{}.device(weight.device()).dtype(tensor::kFloat32);
+    const auto injection = cuda::full({streams, weight.size(1)}, 0.02, options.dtype(tensor::kBFloat16));
     TqProjectionGroup projection_group({weight});
-    const auto close = [](const DenseTensor& result, const DenseTensor& reference) {
+    const auto close = [](const tensor::DenseTensor& result, const tensor::DenseTensor& reference) {
         check(result.defined() && result.sizes() == reference.sizes(), "TQ fused GR result has the wrong shape");
         auto actual = result.cpu(), expected = reference.cpu();
         for (std::int64_t i = 0; i < actual.numel(); ++i)
@@ -65,7 +65,7 @@ void residual_epilogues(const tyloi::encoding::TqTensor& weight) {
         check(combined.size() == 2, "TQ did not combine down and dense injection");
         close(combined[0], down);
         close(combined[1], try_gr_bf16_injection_cuda(input, injection, streams));
-        check(!cuda::tq::residual_epilogue(weight, input.to(kFloat16), {}, streams, false).defined(),
+        check(!cuda::tq::residual_epilogue(weight, input.to(tensor::kFloat16), {}, streams, false).defined(),
               "TQ fused GR silently changed FP16 intermediate rounding");
     }
 }
@@ -74,24 +74,24 @@ void long_residual_projection(tyloi::cuda::Executor& executor) {
     constexpr std::int64_t rows = 256, width = 4352;
     const auto wire = expert(3, width);
     auto source =
-        std::make_shared<tyloi::TqRows>(wire.size(), [&](std::uint64_t offset, std::byte* target, std::size_t size) {
+        std::make_shared<encoding::TqRows>(wire.size(), [&](std::uint64_t offset, std::byte* target, std::size_t size) {
             check(offset <= wire.size() && size <= wire.size() - offset, "invalid long TQ test read");
             std::memcpy(target, wire.data() + offset, size);
         });
-    const auto table = std::make_shared<tyloi::TqTable>(std::vector<std::shared_ptr<tyloi::TqRows>>{std::move(source)},
-                                                        rows, rows, wire.size());
+    const auto table = std::make_shared<encoding::TqTable>(
+        std::vector<std::shared_ptr<encoding::TqRows>>{std::move(source)}, rows, rows, wire.size());
     TqCache cache(2 << 20, 2 << 20, 0, false, executor.tq());
     const auto id = cache.add(table, rows);
     const std::int64_t first = 0;
     residual_epilogues(cache.get(id, &first, 1, 0).front());
 }
 
-void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Executor& executor) {
+void routed_prefill(const std::shared_ptr<encoding::TqTable>& table, tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     constexpr std::int64_t width = 256, experts = 8, routes = 3;
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat16);
-    const auto close = [](const DenseTensor& result, const DenseTensor& reference) {
-        const auto actual = result.to(kFloat32), expected = reference.to(kFloat32);
+    const auto options = tensor::TensorOptions{}.device(tensor::kCUDA).dtype(tensor::kFloat16);
+    const auto close = [](const tensor::DenseTensor& result, const tensor::DenseTensor& reference) {
+        const auto actual = result.to(tensor::kFloat32), expected = reference.to(tensor::kFloat32);
         const auto error = (actual - expected).abs().max().item<float>();
         const auto scale = expected.abs().max().item<float>();
         check(std::isfinite(error) && error <= std::max(1e-5f, 0.0025f * scale),
@@ -108,7 +108,7 @@ void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
             return value;
         };
         const TqMoeBanks banks{make_bank(0), make_bank(1), make_bank(2), {}};
-        cache->prime_sources(Device(kCUDA, 0), 0, {});
+        cache->prime_sources(tensor::Device(tensor::kCUDA, 0), 0, {});
         for (const auto tokens : {1, 32, 96, 385}) {
             std::vector<std::int64_t> selected(tokens * routes);
             for (int token = 0; token < tokens; ++token) {
@@ -122,12 +122,12 @@ void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
             for (std::size_t i = 0; i < values.size(); ++i)
                 values[i] = .015f * std::sin(float(i) * .017f) + .005f;
             const auto input = cuda::tensor(values).reshape({tokens, width}).to(options);
-            const auto ids = cuda::tensor(selected, options.dtype(kInt64)).reshape({tokens, routes});
-            const auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(kFloat32));
+            const auto ids = cuda::tensor(selected, options.dtype(tensor::kInt64)).reshape({tokens, routes});
+            const auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(tensor::kFloat32));
             std::vector<std::int64_t> unique;
             std::vector<std::vector<std::int64_t>> slots;
             weights::group_routed_experts(selected, experts, unique, &slots);
-            const auto reference_pairs = [&](ScalarType dtype, bool partitioned) {
+            const auto reference_pairs = [&](tensor::ScalarType dtype, bool partitioned) {
                 auto source = input.to(dtype);
                 auto expected = cuda::zeros({tokens, routes, width}, source.options());
                 auto activated = cuda::empty({tokens, routes, width}, source.options());
@@ -143,11 +143,11 @@ void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
                                                 expected.reshape({tokens * routes, width}), blas, .2f);
                     else
                         tq_ops::run_indexed(g, u, d, slots, i, routes, source, activated, expected, .2f,
-                                            dtype == kFloat16 && executor.tq()->get(0)->indexed_mma());
+                                            dtype == tensor::kFloat16 && executor.tq()->get(0)->indexed_mma());
                 }
                 return expected;
             };
-            const auto expected_pairs = reference_pairs(kFloat16, false);
+            const auto expected_pairs = reference_pairs(tensor::kFloat16, false);
             if (tokens <= 32 && permanent_roles == 0) {
                 const auto owners = cache->get(banks.up->source_id, selected.data(), selected.size(), 0);
                 const auto project = executor.projector(cuda::Executor::current_ffn());
@@ -155,12 +155,12 @@ void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
                 for (std::size_t i = 0; i < routed_values.size(); ++i)
                     routed_values[i] = .0125f * std::sin(float(i) * .031f);
                 const auto routed = cuda::tensor(routed_values).reshape({tokens, routes, width}).to(options);
-                for (const auto dtype : {kFloat16, kBFloat16, kFloat32})
+                for (const auto dtype : {tensor::kFloat16, tensor::kBFloat16, tensor::kFloat32})
                     for (const bool route_major : {false, true}) {
                         const auto source = (route_major ? routed : input).to(dtype);
                         auto expected = cuda::empty({tokens, routes, width}, source.options());
                         tq_ops::routed_projection(owners, source, expected);
-                        close(project.run(Tensor(banks.up), source, ids), expected);
+                        close(project.run(tensor::Tensor(banks.up), source, ids), expected);
                     }
             }
             auto expected = cuda::empty({tokens, width}, options);
@@ -172,7 +172,7 @@ void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
                 // The same wave contains >256-token ordinary GEMM, compact
                 // GEMM, and sparse indexed jobs. Owned experts still scatter
                 // to the original router slots when other experts are absent.
-                const auto partial_pairs = reference_pairs(kFloat16, true);
+                const auto partial_pairs = reference_pairs(tensor::kFloat16, true);
                 auto partial = cuda::empty_like(expected);
                 tq_detail::status(mfq_tq_weighted_reduce(partial_pairs.data_ptr(), scores.data_ptr<float>(),
                                                          partial.data_ptr(), tokens, routes, width, 0,
@@ -183,17 +183,17 @@ void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
                 const auto sliced_bank = [&](const std::shared_ptr<const TqBank>& bank) {
                     auto local = std::make_shared<TqBank>(*bank);
                     local->slices = {{0, 2, 7}};
-                    return Tensor(std::move(local));
+                    return tensor::Tensor(std::move(local));
                 };
                 const auto sliced = tq_banks(sliced_bank(banks.gate), sliced_bank(banks.up), sliced_bank(banks.down));
                 const auto project = executor.projector(cuda::Executor::current_ffn());
                 close(project.run(sliced, input, ids, scores, .2f), partial);
-                const auto foreign_ids = cuda::zeros({3, routes}, options.dtype(kInt64));
+                const auto foreign_ids = cuda::zeros({3, routes}, options.dtype(tensor::kInt64));
                 const auto absent = project.run(sliced, input.narrow(0, 0, 3).contiguous(), foreign_ids,
                                                 scores.narrow(0, 0, 3).contiguous(), .2f);
-                check(absent.to(kFloat32).abs().max().item<float>() == 0.f,
+                check(absent.to(tensor::kFloat32).abs().max().item<float>() == 0.f,
                       "TQ sliced projection wrote routes outside its expert ownership");
-                for (const auto dtype : {kBFloat16, kFloat32}) {
+                for (const auto dtype : {tensor::kBFloat16, tensor::kFloat32}) {
                     const auto expected = reference_pairs(dtype, false);
                     const auto actual = tq_ops::prefill_pairs(*executor.tq(), banks, input.to(dtype), ids, unique,
                                                               slots, .2f, false, nullptr);
@@ -207,18 +207,18 @@ void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
             // and wholly permanent banks; permanent roles must not upload.
             const auto context = cuda::default_context(0);
             const auto prior_limit = context->memory_stats().limit;
-            auto backing = cuda::empty({2 << 20}, options.dtype(kUInt8));
+            auto backing = cuda::empty({2 << 20}, options.dtype(tensor::kUInt8));
             executor.drain();
             context->reclaim_idle_memory();
             // Ordinary pool pages remain usable even when no new physical
             // memory is admitted. Hold that existing capacity explicitly,
             // then include the measured remainder in the test's allowance.
-            std::vector<DenseTensor> occupied;
+            std::vector<tensor::DenseTensor> occupied;
             constexpr std::size_t ordinary_allowance = 4 << 20;
             for (int attempt = 0; context->reusable_workspace_bytes() > ordinary_allowance && attempt < 8; ++attempt) {
                 const auto idle = context->reusable_workspace_bytes();
-                occupied.push_back(
-                    cuda::empty({static_cast<std::int64_t>(idle - ordinary_allowance / 2)}, options.dtype(kUInt8)));
+                occupied.push_back(cuda::empty({static_cast<std::int64_t>(idle - ordinary_allowance / 2)},
+                                               options.dtype(tensor::kUInt8)));
                 TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
             }
             const auto reusable = context->reusable_workspace_bytes();
@@ -269,17 +269,17 @@ void routed_prefill(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
 void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     constexpr std::int64_t columns = 2560, hidden = 640, experts = 8, routes = 3;
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat16);
+    const auto options = tensor::TensorOptions{}.device(tensor::kCUDA).dtype(tensor::kFloat16);
     auto cache = std::make_shared<TqCache>(0, 64 << 20, 0, false, executor.tq());
     std::array<std::shared_ptr<TqBank>, 3> projections;
-    std::array<std::vector<DenseTensor>, 3> decoded;
+    std::array<std::vector<tensor::DenseTensor>, 3> decoded;
     for (unsigned role = 0; role < 3; ++role) {
         const auto input = role == 2 ? hidden : columns, output = role == 2 ? columns : hidden;
         std::vector<Bytes> images;
         for (unsigned expert_id = 0; expert_id < experts; ++expert_id) {
             auto wire =
                 role == 2 ? column_expert(expert_id + role, input, output) : expert(expert_id + role, input, output);
-            const TqLayout layout(wire.data(), wire.size());
+            const encoding::TqLayout layout(wire.data(), wire.size());
             std::uint32_t random = 0x1234567u + 101 * expert_id + 8191 * role;
             for (std::size_t i = layout.columns ? layout.packed : layout.scales; i < wire.size(); ++i) {
                 random ^= random << 13;
@@ -288,9 +288,9 @@ void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
                 wire[i] = static_cast<std::uint8_t>(random);
             }
             for (std::size_t row = 0; row < layout.rows; ++row) {
-                auto value = TqLayout::integer(wire.data() + 64 + row * 8, 8);
+                auto value = encoding::TqLayout::integer(wire.data() + 64 + row * 8, 8);
                 value = (value & ~(std::uint64_t{0xffff} << 40)) | ((std::uint64_t{0x3400} + (row % 8) * 0x80) << 40);
-                TqLayout::integer(wire.data() + 64 + row * 8, value, 8);
+                encoding::TqLayout::integer(wire.data() + 64 + row * 8, value, 8);
             }
             images.push_back(std::move(wire));
         }
@@ -306,7 +306,7 @@ void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
             auto dense = cuda::empty({output, input}, options);
             tq_detail::status(
                 mfq_tq_decode_rows(cuda::tq::view(image), 0, output, dense.data_ptr(), mfq_current_cuda_stream()));
-            decoded[role].push_back(dense.transpose(0, 1).contiguous().to(kFloat32));
+            decoded[role].push_back(dense.transpose(0, 1).contiguous().to(tensor::kFloat32));
         }
     }
     const TqMoeBanks banks{projections[0], projections[1], projections[2], {}};
@@ -321,18 +321,19 @@ void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
         for (std::size_t i = 0; i < values.size(); ++i)
             values[i] = .0125f * std::sin(float(i % columns) * .013f + float(i / columns) * .071f);
         const auto input = cuda::tensor(values).reshape({tokens, columns}).to(options);
-        const auto ids = cuda::tensor(selected, options.dtype(kInt64)).reshape({tokens, routes});
+        const auto ids = cuda::tensor(selected, options.dtype(tensor::kInt64)).reshape({tokens, routes});
         const auto rows = weights::group_expert_rows(ids, experts);
         auto expected = cuda::empty({tokens * routes, columns}, options);
         for (const auto& group : rows.groups) {
             const auto gathered =
-                input.index_select(0, rows.indices().inputs.narrow(0, group.begin, group.count)).to(kFloat32);
+                input.index_select(0, rows.indices().inputs.narrow(0, group.begin, group.count)).to(tensor::kFloat32);
             // Independent dense FP32 products; only the representation's
             // decoder is shared. No routed or phase arithmetic enters here.
-            const auto gate = cuda::matmul(gathered, decoded[0][group.expert]).to(kFloat16);
-            const auto up = cuda::matmul(gathered, decoded[1][group.expert]).to(kFloat16);
-            const auto activated = cuda::expert_activation(ops::MlpActivation::silu_gated, gate, up, .2).to(kFloat32);
-            const auto down = cuda::matmul(activated, decoded[2][group.expert]).to(kFloat16);
+            const auto gate = cuda::matmul(gathered, decoded[0][group.expert]).to(tensor::kFloat16);
+            const auto up = cuda::matmul(gathered, decoded[1][group.expert]).to(tensor::kFloat16);
+            const auto activated =
+                cuda::expert_activation(ops::MlpActivation::silu_gated, gate, up, .2).to(tensor::kFloat32);
+            const auto down = cuda::matmul(activated, decoded[2][group.expert]).to(tensor::kFloat16);
             expected.index_copy_(0, rows.indices().slots.narrow(0, group.begin, group.count), down);
         }
         std::vector<std::int64_t> unique;
@@ -340,12 +341,12 @@ void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
         weights::group_routed_experts(selected, experts, unique, &slots);
         const auto context = cuda::default_context(0);
         const auto prior_limit = context->memory_stats().limit;
-        std::vector<DenseTensor> occupied;
-        DenseTensor backing;
+        std::vector<tensor::DenseTensor> occupied;
+        tensor::DenseTensor backing;
         bool borrowed = false;
         try {
             if (tokens == 385) {
-                backing = cuda::empty({8 << 20}, options.dtype(kUInt8));
+                backing = cuda::empty({8 << 20}, options.dtype(tensor::kUInt8));
                 executor.drain();
                 context->reclaim_idle_memory();
                 // The 385-row group declares about 22 MiB of live arithmetic
@@ -356,7 +357,7 @@ void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
                 for (int attempt = 0; context->reusable_workspace_bytes() > allowance && attempt < 8; ++attempt) {
                     occupied.push_back(
                         cuda::empty({static_cast<std::int64_t>(context->reusable_workspace_bytes() - allowance / 2)},
-                                    options.dtype(kUInt8)));
+                                    options.dtype(tensor::kUInt8)));
                     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
                 }
                 const auto reusable = context->reusable_workspace_bytes();
@@ -369,8 +370,8 @@ void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
             cuda::RoutedPrefillStats stats;
             auto actual =
                 tq_ops::prefill_pairs(*executor.tq(), banks, input, ids, unique, slots, .2f, false, nullptr, &stats);
-            const auto result = actual.reshape(expected.sizes()).to(kFloat32).cpu(),
-                       reference = expected.to(kFloat32).cpu();
+            const auto result = actual.reshape(expected.sizes()).to(tensor::kFloat32).cpu(),
+                       reference = expected.to(tensor::kFloat32).cpu();
             float peak = 0, error = 0;
             for (std::int64_t i = 0; i < result.numel(); ++i) {
                 check(std::isfinite(result.data_ptr<float>()[i]), "TQ asymmetric prefill produced nonfinite output");
@@ -400,14 +401,14 @@ void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
     }
 }
 
-void batch_route_observation(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Executor& executor) {
+void batch_route_observation(const std::shared_ptr<encoding::TqTable>& table, tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     constexpr int tokens = 3, routes = 3, width = 256, experts = 8;
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat16);
+    const auto options = tensor::TensorOptions{}.device(tensor::kCUDA).dtype(tensor::kFloat16);
     const std::vector<std::int32_t> selected{0, 1, 0, 3, 1, 2, 7, 3, 0};
-    const auto ids = cuda::tensor(selected, options.dtype(kInt32)).reshape({tokens, routes});
+    const auto ids = cuda::tensor(selected, options.dtype(tensor::kInt32)).reshape({tokens, routes});
     const auto input = cuda::full({tokens, width}, .0125, options);
-    const auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(kFloat32));
+    const auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(tensor::kFloat32));
     for (const bool split : {false, true})
         for (const bool independent : {false, true}) {
             auto mode = cuda::Executor::current_ffn();
@@ -421,16 +422,17 @@ void batch_route_observation(const std::shared_ptr<tyloi::TqTable>& table, tyloi
                 bank->source_id = cache->add(table, width);
                 bank->experts = experts;
                 bank->input = bank->out = width;
-                return Tensor(std::move(bank));
+                return tensor::Tensor(std::move(bank));
             };
             const std::array gate_up{make_bank(), make_bank()};
             const auto down = make_bank();
             const auto activation = split ? ops::MlpActivation::silu_gated : ops::MlpActivation::relu_squared;
             const auto execute = [&](bool prefill) {
-                weights::ExpertBatch batch(std::span{gate_up}.first(split ? 2 : 1), down, Tensor(ids), 0, tokens,
-                                           activation, prefill);
-                const auto result = ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {.activation = activation});
-                return ops::Ffn::combine(result, Tensor(scores), {}).dense();
+                weights::ExpertBatch batch(std::span{gate_up}.first(split ? 2 : 1), down, tensor::Tensor(ids), 0,
+                                           tokens, activation, prefill);
+                const auto result =
+                    ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch, {.activation = activation});
+                return ops::Ffn::combine(result, tensor::Tensor(scores), {}).dense();
             };
             const auto verify = [&](auto work) {
                 const auto request_rows = independent ? std::vector<int>{1, 1, 1} : std::vector<int>{tokens};
@@ -449,7 +451,7 @@ void batch_route_observation(const std::shared_ptr<tyloi::TqTable>& table, tyloi
                 check(heat.scores.size() == experts, "TQ batch route sample was missing or duplicated");
                 for (int expert = 0; expert < experts; ++expert) {
                     const auto count = std::count(selected.begin(), selected.end(), expert);
-                    check(std::abs(heat.scores[expert] - engine::expert_prefill_usage(count, tokens)) < 1e-6f,
+                    check(std::abs(heat.scores[expert] - weights::expert_prefill_usage(count, tokens)) < 1e-6f,
                           "TQ batch route heat differs from its selected expert IDs");
                     if (independent) {
                         const auto with_tail = journal.refill_heat(0, true);

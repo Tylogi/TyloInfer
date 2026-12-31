@@ -46,7 +46,7 @@ struct Residency::Resources {
     };
     std::vector<Group> groups;
     metal::Executor* owner = nullptr;
-    const source::Source* source = nullptr;
+    const weights::Source* source = nullptr;
     bool ready = false;
     std::optional<std::size_t> configured;
     CachePolicy policy;
@@ -93,13 +93,14 @@ void preload_cache(const MetalCachePolicy& cache) {
 void drain_cache(const MetalCachePolicy& cache) {
     visit_cache(cache, [](const auto& value) { value->drain(); });
 }
-void require_metal(Device device) {
-    if (device != Device(DeviceType::metal))
+void require_metal(tensor::Device device) {
+    if (device != tensor::Device(tensor::DeviceType::metal))
         throw std::invalid_argument("Metal cache requires Metal device 0");
 }
 } // namespace
 
-void weights::prepare_experts(std::span<const Tensor> gate_up, const Tensor& down, std::int64_t top_k, double limit) {
+void weights::prepare_experts(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, std::int64_t top_k,
+                              double limit) {
     if ((gate_up.size() != 1 && gate_up.size() != 2) || !down || down.dim() != 3 || top_k <= 0 ||
         !std::isfinite(limit) || limit < 0)
         throw std::invalid_argument("incomplete Metal routed expert bank");
@@ -136,11 +137,11 @@ Residency::Residency() : data_(std::make_unique<Resources>()) {}
 void Residency::register_dense(const std::shared_ptr<DenseProjections>&) {}
 bool Residency::has_dense_projections() const noexcept { return false; }
 bool Residency::has_borrowed_dense() const noexcept { return false; }
-std::size_t Residency::borrowed_dense_bytes(Device, std::uint64_t) const noexcept { return 0; }
+std::size_t Residency::borrowed_dense_bytes(tensor::Device, std::uint64_t) const noexcept { return 0; }
 std::uint64_t Residency::dense_bytes_borrowed() const noexcept { return 0; }
-void Residency::borrow_dense(Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&,
+void Residency::borrow_dense(tensor::Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&,
                              const std::filesystem::path&) {}
-void Residency::restore_dense(Device, std::size_t, std::uint64_t) {}
+void Residency::restore_dense(tensor::Device, std::size_t, std::uint64_t) {}
 Residency::~Residency() {
     try {
         retire();
@@ -234,7 +235,7 @@ ExpertActivitySnapshot Residency::expert_activity() const {
 bool Residency::needs_finalize() const { return false; }
 void Residency::finalize(std::size_t, std::size_t) {}
 Residency::PrefillBudget Residency::prefill_budget(bool) const { return {}; }
-Residency::PrefillReservation::PrefillReservation(Residency&, Device, std::size_t) {}
+Residency::PrefillReservation::PrefillReservation(Residency&, tensor::Device, std::size_t) {}
 Residency::PrefillReservation::~PrefillReservation() = default;
 
 void Residency::resize(std::size_t bytes) {
@@ -327,12 +328,12 @@ std::size_t Residency::reserve(std::size_t bytes) {
         return 0;
     // This is a free host memory target. Even a few bytes of session
     // metadata would otherwise switch a full GGUF bank to streaming.
-    if (sample_host_memory().headroom() >= bytes)
+    if (memory::sample_host_memory().headroom() >= bytes)
         return 0;
-    reclaim_host(bytes);
+    memory::reclaim_host(bytes);
     if (data_->groups.empty())
         return 0;
-    const auto available = sample_host_memory().headroom();
+    const auto available = memory::sample_host_memory().headroom();
     return available >= bytes ? 0 : data_->shrink_experts(*this, bytes - available);
 }
 std::size_t Residency::reclaim_host_duplicates(std::size_t) { return 0; }
@@ -350,7 +351,7 @@ void Residency::release_workspace(std::size_t bytes, const char*) {
     if (bytes == std::numeric_limits<std::size_t>::max())
         return;
     // Explicit device pressure can exist despite ample host headroom.
-    reclaim_host(bytes);
+    memory::reclaim_host(bytes);
     data_->shrink_experts(*this, bytes);
 }
 void Residency::clear_workspace() noexcept {}
@@ -362,19 +363,19 @@ void Residency::drain() const {
     mlx::core::synchronize();
 }
 void Residency::finish_exchange() const { drain(); }
-void Residency::admit_routes(Device, bool) {}
+void Residency::admit_routes(tensor::Device, bool) {}
 void Residency::finish_route_admission() const {}
-void Residency::schedule_route_admission(Device) {}
+void Residency::schedule_route_admission(tensor::Device) {}
 void Residency::retire_prefill() { drain(); }
 void Residency::discard_prefill() {}
 void Residency::settle() { drain(); }
 void Residency::request(bool) { drain(); }
 std::size_t Residency::storage_workspace_reserve() const { return 0; }
 bool Residency::lend_decode_storage(std::size_t) { return false; }
-void Residency::prepare(Stage, Device device, const source::Source*, std::optional<std::size_t>) {
+void Residency::prepare(Stage, tensor::Device device, const weights::Source*, std::optional<std::size_t>) {
     require_metal(device);
 }
-void Residency::trace(const char*, bool wait, const source::Source*) {
+void Residency::trace(const char*, bool wait, const weights::Source*) {
     if (wait)
         drain();
 }
@@ -407,27 +408,27 @@ void KvRegion::reset() { impl_.reset(); }
 void KvRegion::advance(std::int64_t) {}
 void KvRegion::protect(std::int64_t) {}
 std::size_t KvRegion::bytes() const { return 0; }
-bool Residency::supports_graph_residency_restore(Device) const { return false; }
-bool Residency::reserve_graph_residency(Device device, std::size_t, std::size_t) {
+bool Residency::supports_graph_residency_restore(tensor::Device) const { return false; }
+bool Residency::reserve_graph_residency(tensor::Device device, std::size_t, std::size_t) {
     require_metal(device);
     return false;
 }
 struct Residency::PinnedRecovery::Impl {};
-Residency::PinnedRecovery::PinnedRecovery(Residency&, Device) {}
+Residency::PinnedRecovery::PinnedRecovery(Residency&, tensor::Device) {}
 Residency::PinnedRecovery::~PinnedRecovery() = default;
 std::size_t Residency::reclaim_host_pinning(std::size_t) { return 0; }
 
-void Residency::reserve_host_pinning(Device, std::size_t pending) {
+void Residency::reserve_host_pinning(tensor::Device, std::size_t pending) {
     if (pending)
         throw std::invalid_argument("Metal Graph storage does not use CUDA host pinning");
 }
-bool Residency::restore_graph_residency(Device device, std::size_t) {
+bool Residency::restore_graph_residency(tensor::Device device, std::size_t) {
     require_metal(device);
     return false;
 }
 void Residency::prepare_kv() {}
-KvRegion Residency::lend_kv(const Tensor&, std::int64_t, std::size_t, bool, std::int64_t) { return {}; }
-KvRegion Residency::lend_kv(const Tensor&) { return {}; }
+KvRegion Residency::lend_kv(const tensor::Tensor&, std::int64_t, std::size_t, bool, std::int64_t) { return {}; }
+KvRegion Residency::lend_kv(const tensor::Tensor&) { return {}; }
 void Residency::commit_kv() {}
 void Residency::protect_kv(std::int64_t) {}
 Residency::KvMetrics Residency::kv_metrics() const { return {}; }
@@ -453,12 +454,12 @@ bool Loan::resume() { return false; }
 void Loan::transfer_to_current(bool) {}
 void Loan::set_route_hint(const std::shared_ptr<RoutedWeightPool>&, std::shared_ptr<const PrefillRouteJournal>) {}
 void Loan::finish() {}
-void Loan::finish(Tensor& output) {
-    Tensor* slot = &output;
-    finish(std::span<Tensor* const>(&slot, 1));
+void Loan::finish(tensor::Tensor& output) {
+    tensor::Tensor* slot = &output;
+    finish(std::span<tensor::Tensor* const>(&slot, 1));
 }
-void Loan::finish(std::span<Tensor* const> outputs) { detach(outputs); }
-void Loan::detach(std::span<Tensor* const> outputs) {
+void Loan::finish(std::span<tensor::Tensor* const> outputs) { detach(outputs); }
+void Loan::detach(std::span<tensor::Tensor* const> outputs) {
     for (std::size_t i = 0; i < outputs.size(); ++i) {
         if (!outputs[i])
             throw std::invalid_argument("loan output slot is null");
@@ -489,7 +490,7 @@ struct Residency::Warmup::Impl {
 Residency::Warmup::Warmup(Residency& cache, bool) : impl_(std::make_unique<Impl>(Impl{cache})) {}
 Residency::Warmup::~Warmup() = default;
 void Residency::Warmup::drain() { impl_->cache.drain(); }
-void Residency::Warmup::release(Device device, bool) {
+void Residency::Warmup::release(tensor::Device device, bool) {
     require_metal(device);
     drain();
 }
@@ -499,8 +500,9 @@ Residency::Priority::Priority(Residency&, int, int) : impl_(std::make_unique<Imp
 Residency::Priority::~Priority() = default;
 void Residency::Priority::finish() {}
 
-Tensor Residency::experts(const source::Source& source, const std::string& name, int layer, const std::string&) {
-    const auto& record = require_tensor(source, name);
+tensor::Tensor Residency::experts(const weights::Source& source, const std::string& name, int layer,
+                                  const std::string&) {
+    const auto& record = weights::require_tensor(source, name);
     using metal::ExpertRole;
     ExpertRole kind = ExpertRole::gate;
     std::string prefix;
@@ -550,8 +552,8 @@ Tensor Residency::experts(const source::Source& source, const std::string& name,
             if (combined && (source.find_tensor(base + ".mlp.experts.gate.weight") ||
                              source.find_tensor(base + ".mlp.experts.up.weight")))
                 throw std::invalid_argument("ambiguous Metal expert Gate/Up banks: " + base);
-            const auto& up = combined ? tensor : require_tensor(source, base + ".mlp.experts.up.weight");
-            const auto& down = require_tensor(source, base + ".mlp.experts.down.weight");
+            const auto& up = combined ? tensor : weights::require_tensor(source, base + ".mlp.experts.up.weight");
+            const auto& down = weights::require_tensor(source, base + ".mlp.experts.down.weight");
             if (classify(up.dtype) != format || classify(down.dtype) != format)
                 throw std::invalid_argument("Metal expert banks use incompatible formats: " + base);
             prefixes[*format].push_back(base);
@@ -650,14 +652,14 @@ Tensor Residency::experts(const source::Source& source, const std::string& name,
     }
     std::vector<std::int64_t> shape;
     if (record.dtype == "TQ")
-        shape = tq_shape(source, name);
+        shape = weights::tq_shape(source, name);
     else if (record.shape)
         shape = *record.shape;
     else if (record.dtype == "MLX-AFFINE") {
         const auto header = source.read(name, 0, 8);
-        const auto bytes = MlxAffineLayout::prefix_size(header.data(), header.size());
+        const auto bytes = encoding::MlxAffineLayout::prefix_size(header.data(), header.size());
         const auto full = source.read(name, 0, bytes);
-        shape = MlxAffineLayout::parse(full.data(), full.size()).shape;
+        shape = encoding::MlxAffineLayout::parse(full.data(), full.size()).shape;
     }
     if (shape.size() != 3)
         throw std::invalid_argument("Metal expert bank requires rank-3 geometry: " + name);

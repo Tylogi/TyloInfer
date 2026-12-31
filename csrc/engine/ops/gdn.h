@@ -17,8 +17,8 @@ class GdnCore;
 
 /** Immutable projection and recurrence weights for a gated delta network. */
 struct GdnWeights {
-    std::vector<Tensor> input_projection;
-    Tensor output, conv, dt_bias, a_log, norm;
+    std::vector<tensor::Tensor> input_projection;
+    tensor::Tensor output, conv, dt_bias, a_log, norm;
     std::size_t qkv_count = 1;
     bool tiled_heads = false;
     ProjectionOverride projection;
@@ -42,8 +42,8 @@ class Gdn {
         State& operator=(State&&) noexcept;
         State(const State&) = delete;
         State& operator=(const State&) = delete;
-        Tensor conv, recurrent, saved_conv, saved_state;
-        std::vector<Tensor> saved_prefix_conv, saved_prefix_state;
+        tensor::Tensor conv, recurrent, saved_conv, saved_state;
+        std::vector<tensor::Tensor> saved_prefix_conv, saved_prefix_state;
         std::int64_t saved_prefix_position = -1;
 
       private:
@@ -54,7 +54,7 @@ class Gdn {
     };
 
     struct VerificationRecord {
-        Tensor qkv, updates;
+        tensor::Tensor qkv, updates;
         int key_heads = 0;
         bool transposed = false, tiled_heads = false;
     };
@@ -73,7 +73,7 @@ class Gdn {
 
     /** Freeze numerical policy for the supplied weights, recurrence geometry and execution target. */
     Gdn(GdnWeights weights, std::int64_t key_heads, std::int64_t value_heads, std::int64_t width, std::int64_t kernel,
-        double eps, bool silu_gate, Device target);
+        double eps, bool silu_gate, tensor::Device target);
     ~Gdn();
     Gdn(Gdn&&) noexcept;
     Gdn& operator=(Gdn&&) noexcept;
@@ -98,81 +98,86 @@ class Gdn {
     /** Estimate recurrent backing and persistent workspace. */
     std::size_t request_cache_growth_bytes(const State&) const;
     /** Restore recurrent values into compatible request storage. */
-    void restore_session(State&, const Tensor& convolution, const Tensor& recurrent, bool retain_storage = false) const;
+    void restore_session(State&, const tensor::Tensor& convolution, const tensor::Tensor& recurrent,
+                         bool retain_storage = false) const;
     /** Return the logical recurrent matrix view. */
-    Tensor recurrent_state(const State&) const;
+    tensor::Tensor recurrent_state(const State&) const;
     /** Return stable recurrent slots required by graph capture. */
-    std::vector<Tensor*> graph_state(State&) const;
-    std::array<Tensor*, 2> graph_state_view(State&) const;
+    std::vector<tensor::Tensor*> graph_state(State&) const;
+    std::array<tensor::Tensor*, 2> graph_state_view(State&) const;
     /** Enumerate request-owned recurrent and private workspace handles. */
-    std::vector<Tensor> storage(const State&) const;
+    std::vector<tensor::Tensor> storage(const State&) const;
     /** Project input rows using the configured grouped policy. */
-    std::vector<Tensor> project_inputs(const Tensor&) const;
+    std::vector<tensor::Tensor> project_inputs(const tensor::Tensor&) const;
     /** Project a recurrent output into the model width. */
-    Tensor project_output(const Tensor&) const;
+    tensor::Tensor project_output(const tensor::Tensor&) const;
     /** Prepare stable addresses for independent request rows when supported. */
     using IndependentRows = std::vector<std::pair<const Gdn*, State*>>;
-    static std::vector<Tensor> prepare_independent_layers(std::span<const IndependentRows> layers);
+    static std::vector<tensor::Tensor> prepare_independent_layers(std::span<const IndependentRows> layers);
     /** Run one independent batch using prepared state addresses and project its output. */
-    Tensor forward_independent_batch(State&, const Tensor&, const std::vector<Tensor>&, const Tensor&) const;
+    tensor::Tensor forward_independent_batch(State&, const tensor::Tensor&, const std::vector<tensor::Tensor>&,
+                                             const tensor::Tensor&) const;
     struct GraphRow {
         State* state;
-        std::span<const Tensor> convolution, recurrent;
+        std::span<const tensor::Tensor> convolution, recurrent;
         std::int64_t confirmed;
     };
     /** Prepare request and checkpoint addresses for a uniform verification window. */
-    Tensor prepare_graph_addresses(std::span<const GraphRow>, std::int64_t width) const;
+    tensor::Tensor prepare_graph_addresses(std::span<const GraphRow>, std::int64_t width) const;
     /** Execute independent windows with optional fused output preparation. */
-    Tensor forward_graph_batch(std::span<const GraphRow>, const Tensor&, const std::vector<Tensor>& projections,
-                               const Tensor& addresses, bool project_output = false) const;
+    tensor::Tensor forward_graph_batch(std::span<const GraphRow>, const tensor::Tensor&,
+                                       const std::vector<tensor::Tensor>& projections, const tensor::Tensor& addresses,
+                                       bool project_output = false) const;
     /** Execute a graph window and update its supplied checkpoints. */
-    Tensor forward_graph(State&, const Tensor&, std::int64_t confirmed, std::vector<Tensor>& checkpoint_conv,
-                         std::vector<Tensor>& checkpoint_state, const std::vector<Tensor>& projections = {},
-                         bool project_output = true) const;
+    tensor::Tensor forward_graph(State&, const tensor::Tensor&, std::int64_t confirmed,
+                                 std::vector<tensor::Tensor>& checkpoint_conv,
+                                 std::vector<tensor::Tensor>& checkpoint_state,
+                                 const std::vector<tensor::Tensor>& projections = {}, bool project_output = true) const;
     bool records_verification(const State&, std::int64_t width) const;
-    Tensor verify_readonly(const State&, const Tensor&, VerificationRecord&) const;
-    Tensor verify_readonly(const State&, const Tensor&, VerificationRecord&, const std::vector<Tensor>& projections,
-                           bool project_output) const;
-    Tensor verify_readonly_batch(std::span<State* const>, const Tensor&, std::span<VerificationRecord>,
-                                 const std::vector<Tensor>& projections, const Tensor& addresses,
-                                 bool project_output = true) const;
+    tensor::Tensor verify_readonly(const State&, const tensor::Tensor&, VerificationRecord&) const;
+    tensor::Tensor verify_readonly(const State&, const tensor::Tensor&, VerificationRecord&,
+                                   const std::vector<tensor::Tensor>& projections, bool project_output) const;
+    tensor::Tensor verify_readonly_batch(std::span<State* const>, const tensor::Tensor&, std::span<VerificationRecord>,
+                                         const std::vector<tensor::Tensor>& projections,
+                                         const tensor::Tensor& addresses, bool project_output = true) const;
     void bind_verification_commit(State&, std::shared_ptr<VerificationCommit>, std::int64_t position,
                                   std::int64_t tokens) const;
     /** Bind graph checkpoints for speculative rollback. */
-    void bind_graph_checkpoint(State&, const std::vector<Tensor>& conv, const std::vector<Tensor>& recurrent,
-                               std::int64_t position) const;
+    void bind_graph_checkpoint(State&, const std::vector<tensor::Tensor>& conv,
+                               const std::vector<tensor::Tensor>& recurrent, std::int64_t position) const;
     /** Execute a request sequence and maintain speculative checkpoints. */
-    Tensor forward(State&, const Tensor&, bool cache, std::int64_t confirmed = 0,
-                   std::int64_t cache_position = -1) const;
+    tensor::Tensor forward(State&, const tensor::Tensor&, bool cache, std::int64_t confirmed = 0,
+                           std::int64_t cache_position = -1) const;
     /** Execute a bounded sequence chunk with optional precomputed projections. */
-    Tensor forward_chunk(State&, const Tensor&, bool cache, std::vector<Tensor> projections = {},
-                         bool project_output = true, Tensor checkpoint_conv = {}, Tensor checkpoint_state = {},
-                         bool* snapshot_written = nullptr) const;
+    tensor::Tensor forward_chunk(State&, const tensor::Tensor&, bool cache,
+                                 std::vector<tensor::Tensor> projections = {}, bool project_output = true,
+                                 tensor::Tensor checkpoint_conv = {}, tensor::Tensor checkpoint_state = {},
+                                 bool* snapshot_written = nullptr) const;
     struct RequestRow {
         State* state;
-        Tensor input;
-        std::vector<Tensor> projections;
+        tensor::Tensor input;
+        std::vector<tensor::Tensor> projections;
         std::int64_t confirmed = 0, position = -1;
     };
     /** Execute independent request states with shared projections and recurrence weights. */
-    std::vector<Tensor> forward_batch(std::span<const RequestRow>, bool project_output = true) const;
+    std::vector<tensor::Tensor> forward_batch(std::span<const RequestRow>, bool project_output = true) const;
     struct TreeRow {
         State* state;
-        Tensor input;
-        std::vector<Tensor> projections;
+        tensor::Tensor input;
+        std::vector<tensor::Tensor> projections;
         std::span<const int> parents;
     };
     bool supports_tree() const noexcept;
     /** Verify independent trees without changing their committed recurrent states. */
-    std::vector<Tensor> forward_tree_batch(std::span<const TreeRow>, bool project_output = true,
-                                           std::span<const Tensor> packed_projections = {},
-                                           Tensor* packed_output = nullptr) const;
+    std::vector<tensor::Tensor> forward_tree_batch(std::span<const TreeRow>, bool project_output = true,
+                                                   std::span<const tensor::Tensor> packed_projections = {},
+                                                   tensor::Tensor* packed_output = nullptr) const;
     /** Commit the root-to-node path, or discard the transaction with node -1. */
     void resolve_tree(State&, int node) const;
 
   private:
-    Tensor forward_sequence(State&, const Tensor&, std::int64_t confirmed, std::int64_t position,
-                            std::vector<Tensor> projections, bool project_output) const;
+    tensor::Tensor forward_sequence(State&, const tensor::Tensor&, std::int64_t confirmed, std::int64_t position,
+                                    std::vector<tensor::Tensor> projections, bool project_output) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

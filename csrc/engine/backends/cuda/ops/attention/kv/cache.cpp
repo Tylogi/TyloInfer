@@ -1,7 +1,6 @@
 #include "cache.h"
 #include "engine/tensor/indexing.h"
 
-#include "engine/backends/cuda/ops/attention/kv/launch.h"
 #include "engine/backends/cuda/ops/attention/kv/paged.h"
 #include "engine/backends/cuda/executor/executor.h"
 
@@ -9,20 +8,21 @@
 #include <optional>
 #include <utility>
 
-using ::tyloi::indexing::Slice;
+using tyloi::tensor::Slice;
 
 namespace tyloi::cuda {
 
-std::pair<tyloi::DenseTensor, tyloi::DenseTensor> ops::append_kv(tyloi::state::KvView cache, tyloi::DenseTensor key,
-                                                                 tyloi::DenseTensor value, tyloi::DenseTensor positions,
-                                                                 int64_t start_pos, bool contiguous_prefill_prefix) {
-    ::tyloi::DenseTensor kk(key), vv(value), pos(positions);
+std::pair<tensor::DenseTensor, tensor::DenseTensor> ops::append_kv(tyloi::state::KvView cache, tensor::DenseTensor key,
+                                                                   tensor::DenseTensor value,
+                                                                   tensor::DenseTensor positions, int64_t start_pos,
+                                                                   bool contiguous_prefill_prefix) {
+    tensor::DenseTensor kk(key), vv(value), pos(positions);
     const auto end_pos = start_pos + kk.size(2);
     const bool aten_write = Executor::current().attention_options().write_aten;
     std::optional<MfqCudaGuard> guard;
     if (key.is_cuda())
         guard.emplace(key.device().index);
-    ::tyloi::DenseTensor k = dense_kv_buffer(cache.physical_key), v = dense_kv_buffer(cache.physical_value);
+    tensor::DenseTensor k = dense_kv_buffer(cache.physical_key), v = dense_kv_buffer(cache.physical_value);
     const auto k_chunk_ptrs = dense_kv_buffer(cache.key_chunk_ptrs);
     const auto v_chunk_ptrs = dense_kv_buffer(cache.value_chunk_ptrs);
     const auto page_table = dense_kv_buffer(cache.page_table);
@@ -61,7 +61,7 @@ std::pair<tyloi::DenseTensor, tyloi::DenseTensor> ops::append_kv(tyloi::state::K
         // prefix, including a final one-token chunk. Decode reads pages
         // directly and does not materialize a contiguous prefix.
         if (contiguous_prefill_prefix && start_pos > 0) {
-            auto options = ::tyloi::TensorOptions().device(kh.device()).dtype(kh.scalar_type());
+            auto options = tensor::TensorOptions().device(kh.device()).dtype(kh.scalar_type());
             auto prefix_k = ::tyloi::cuda::empty({paged_batch, paged_heads, end_pos, paged_head_dim}, options);
             auto prefix_v = ::tyloi::cuda::empty({paged_batch, paged_heads, end_pos, paged_head_dim}, options);
             paged_kv_cache_gather_cuda(k_chunk_ptrs, v_chunk_ptrs, page_table, prefix_k, prefix_v, page_size,
@@ -88,7 +88,7 @@ std::pair<tyloi::DenseTensor, tyloi::DenseTensor> ops::append_kv(tyloi::state::K
             auto write_pos = pos.dim() == 1 ? pos : pos.narrow(0, batch, 1).reshape({-1});
             if (!k.is_cuda() || aten_write) {
                 auto slots = ring ? ::tyloi::cuda::remainder(write_pos, k.size(2)) : write_pos;
-                slots = slots.to(::tyloi::kInt64).contiguous();
+                slots = slots.to(tensor::kInt64).contiguous();
                 cache_k.index_copy_(2, slots, source_k);
                 cache_v.index_copy_(2, slots, source_v);
             } else {

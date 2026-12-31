@@ -66,33 +66,32 @@ std::size_t resident_reservation(const std::vector<Layer>& layers) {
         }
     return total;
 }
-const StringMetadata& metadata(const tyloi::source::Source& source) {
-    return source.metadata();
+const StringMetadata& metadata(const tyloi::weights::Source& source) { return source.metadata(); }
+const std::string& dtype(const tyloi::weights::Source& source, const std::string& name) {
+    return tyloi::weights::require_tensor(source, name).dtype;
 }
-const std::string& dtype(const tyloi::source::Source& source, const std::string& name) {
-    return tyloi::require_tensor(source, name).dtype;
+std::uint64_t extent(const tyloi::weights::Source& source, const std::string& name) {
+    return tyloi::weights::require_tensor(source, name).nbytes;
 }
-std::uint64_t extent(const tyloi::source::Source& source, const std::string& name) {
-    return tyloi::require_tensor(source, name).nbytes;
-}
-std::vector<std::int64_t> shape(const tyloi::source::Source& source, const std::string& name, tyloi::Metadata& shapes) {
-    const auto& tensor = tyloi::require_tensor(source, name);
+std::vector<std::int64_t> shape(const tyloi::weights::Source& source, const std::string& name,
+                                tyloi::weights::Metadata& shapes) {
+    const auto& tensor = tyloi::weights::require_tensor(source, name);
     if (tensor.shape)
         return *tensor.shape;
     if (shapes.is_null()) {
         const auto found = source.metadata().find("tensor_shapes");
         if (found == source.metadata().end())
             throw std::runtime_error("missing tensor shape: " + name);
-        shapes = tyloi::Metadata::parse(found->second);
+        shapes = tyloi::weights::Metadata::parse(found->second);
     }
     if (!shapes.contains(name))
         throw std::runtime_error("missing tensor shape: " + name);
     return shapes.at(name).get<std::vector<std::int64_t>>();
 }
-void prepared(const tyloi::source::Source&, const std::string&) {}
+void prepared(const tyloi::weights::Source&, const std::string&) {}
 
-std::optional<Projection::Rotation> rotation(const tyloi::source::Source& source, const tyloi::Metadata& layouts,
-                                             const std::string& name) {
+std::optional<Projection::Rotation> rotation(const tyloi::weights::Source& source,
+                                             const tyloi::weights::Metadata& layouts, const std::string& name) {
     if (const auto* transforms = source.hadamard_transforms()) {
         const auto found = transforms->find(name);
         if (found == transforms->end())
@@ -111,7 +110,7 @@ std::optional<Projection::Rotation> rotation(const tyloi::source::Source& source
     return Projection::Rotation{entry.at("block_size").get<std::int64_t>(),
                                 entry.at("signs").get<std::vector<float>>()};
 }
-bool normalized_rotations(const tyloi::source::Source& source) { return source.hadamard_transforms() != nullptr; }
+bool normalized_rotations(const tyloi::weights::Source& source) { return source.hadamard_transforms() != nullptr; }
 } // namespace gguf_cache_detail
 using gguf_cache_detail::describe;
 using gguf_cache_detail::Layer;
@@ -244,7 +243,7 @@ struct MlxGgufExpertCache::Impl {
         return weight;
     }
     std::size_t layer_bytes(std::size_t index) const {
-        std::vector<std::shared_ptr<tyloi::TensorStorage>> storage;
+        std::vector<std::shared_ptr<tensor::TensorStorage>> storage;
         if (weights[index])
             for (const auto& weight : *weights[index]) {
                 const auto buffers = weight.backings();
@@ -256,7 +255,7 @@ struct MlxGgufExpertCache::Impl {
                     const auto buffers = tyloi::metal::tensor(plane).backings();
                     storage.insert(storage.end(), buffers.begin(), buffers.end());
                 }
-        return tyloi::backing_bytes(storage);
+        return tensor::backing_bytes(storage);
     }
     void release_layer(std::size_t index) {
         drain();
@@ -316,12 +315,12 @@ struct MlxGgufExpertCache::Impl {
                 return weight;
             };
             auto loaded = std::array{load(0), load(1), load(2)};
-            std::vector<std::shared_ptr<tyloi::TensorStorage>> storage;
+            std::vector<std::shared_ptr<tensor::TensorStorage>> storage;
             for (const auto& weight : loaded) {
                 auto backing = weight.backings();
                 storage.insert(storage.end(), backing.begin(), backing.end());
             }
-            const auto bytes = tyloi::backing_bytes(storage);
+            const auto bytes = tensor::backing_bytes(storage);
             if (resident_bytes > limit || bytes > limit - resident_bytes)
                 throw std::runtime_error("resident GGUF layout exceeds the routed cache budget");
             resident_bytes += bytes;
@@ -345,7 +344,7 @@ struct MlxGgufExpertCache::Impl {
                 return weight;
             };
             auto loaded = std::array{load(0), load(1), load(2)};
-            std::vector<std::shared_ptr<tyloi::TensorStorage>> storage;
+            std::vector<std::shared_ptr<tensor::TensorStorage>> storage;
             for (const auto& weight : loaded) {
                 auto backing = weight.backings();
                 storage.insert(storage.end(), backing.begin(), backing.end());
@@ -363,7 +362,7 @@ MlxGgufExpertCache::Plan& MlxGgufExpertCache::Plan::operator=(Plan&&) noexcept =
 MlxGgufExpertCache::Plan::~Plan() = default;
 std::size_t MlxGgufExpertCache::Plan::minimum() const noexcept { return impl_->segments.minimum(); }
 std::size_t MlxGgufExpertCache::Plan::capacity() const noexcept { return impl_->resident_capacity; }
-MlxGgufExpertCache::Plan MlxGgufExpertCache::plan(const tyloi::source::Source& source,
+MlxGgufExpertCache::Plan MlxGgufExpertCache::plan(const tyloi::weights::Source& source,
                                                   const std::vector<std::string>& prefixes) {
     auto description = describe(source, prefixes);
     auto segments = MlxExpertSegmentCache::plan(source, std::move(description.segments));
@@ -373,7 +372,7 @@ MlxGgufExpertCache::Plan MlxGgufExpertCache::plan(const tyloi::source::Source& s
 MlxGgufExpertCache::MlxGgufExpertCache(Plan plan, std::size_t budget, int workers)
     : impl_(std::make_shared<Impl>(std::move(plan.impl_->layers), std::move(plan.impl_->segments),
                                    plan.impl_->resident_capacity, budget, workers)) {}
-MlxGgufExpertCache::MlxGgufExpertCache(const tyloi::source::Source& source, const std::vector<std::string>& prefixes,
+MlxGgufExpertCache::MlxGgufExpertCache(const tyloi::weights::Source& source, const std::vector<std::string>& prefixes,
                                        std::size_t budget, int workers)
     : MlxGgufExpertCache(plan(source, prefixes), budget, workers) {}
 

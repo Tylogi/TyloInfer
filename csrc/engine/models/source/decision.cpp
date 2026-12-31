@@ -10,7 +10,7 @@
 namespace tyloi::models {
 namespace {
 
-using Json = tyloi::Metadata;
+using Json = tyloi::weights::Metadata;
 constexpr std::size_t code_count = 255;
 
 double temperature(double value) {
@@ -35,7 +35,8 @@ DecisionSpec trained_spec(const std::vector<std::byte>& bytes) {
     const auto* begin = reinterpret_cast<const char*>(bytes.data());
     const auto config = Json::parse({begin, bytes.size()});
     if (!config.is_object() || !config.contains("format_version") || !config["format_version"].is_number_integer() ||
-        config["format_version"].get<std::int64_t>() != 1 || config.value("format_id", std::string{}) != "d3-code-readout-v1" ||
+        config["format_version"].get<std::int64_t>() != 1 ||
+        config.value("format_id", std::string{}) != "d3-code-readout-v1" ||
         config.value("prompt", std::string("d3")) != "d3" || config.value("pooling", std::string("last")) != "last")
         throw std::invalid_argument("unsupported decision model contract");
 
@@ -144,15 +145,17 @@ DecisionMatrix read_decision_matrix(const ModelSource& source, std::int64_t hidd
     const auto document = Json::parse({header, static_cast<std::size_t>(header_size)});
     const auto& weight = document.at("weight");
     const auto& shape = weight.at("shape");
-    if (!shape.is_array() || shape.elements().size() != 2 || !shape.at(0).is_number_integer() || !shape.at(1).is_number_integer() ||
-        shape.at(0).get<std::size_t>() != code_count || shape.at(1).get<std::int64_t>() != hidden)
+    if (!shape.is_array() || shape.elements().size() != 2 || !shape.at(0).is_number_integer() ||
+        !shape.at(1).is_number_integer() || shape.at(0).get<std::size_t>() != code_count ||
+        shape.at(1).get<std::int64_t>() != hidden)
         throw std::invalid_argument("decision readout must have shape [255, hidden_size]");
     const auto dtype = weight.at("dtype").get<std::string>();
     if (dtype != "F16" && dtype != "BF16" && dtype != "F32")
         throw std::invalid_argument("unsupported decision readout dtype");
     const std::size_t element = dtype == "F32" ? 4 : 2;
     const auto& range = weight.at("data_offsets");
-    if (!range.is_array() || range.elements().size() != 2 || !range.at(0).is_number_integer() || !range.at(1).is_number_integer())
+    if (!range.is_array() || range.elements().size() != 2 || !range.at(0).is_number_integer() ||
+        !range.at(1).is_number_integer())
         throw std::invalid_argument("decision readout tensor range is invalid");
     const auto begin = range.at(0).get<std::uint64_t>(), end = range.at(1).get<std::uint64_t>();
     const auto payload = 8 + header_size;
@@ -168,7 +171,7 @@ DecisionMatrix read_decision_matrix(const ModelSource& source, std::int64_t hidd
         if ((bits & exponent) == exponent)
             throw std::invalid_argument("decision readout contains nonfinite weights");
     }
-    const auto kind = dtype == "F32" ? kFloat32 : dtype == "BF16" ? kBFloat16 : kFloat16;
+    const auto kind = dtype == "F32" ? tensor::kFloat32 : dtype == "BF16" ? tensor::kBFloat16 : tensor::kFloat16;
     return {std::move(bytes), static_cast<std::size_t>(payload + begin), kind};
 }
 

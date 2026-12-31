@@ -4,7 +4,6 @@
 
 #include "engine/error.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/tensor/encoding/quant/nint_tensor.h"
@@ -44,17 +43,14 @@
 #include "engine/backends/cuda/ops/rope/tail.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
 #include "engine/backends/cuda/ops/attention/gdn/replay.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include <stdexcept>
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <iostream>
@@ -62,14 +58,14 @@
 
 namespace tyloi::ops {
 
-Tensor Ffn::prepare_router(const Tensor& weights) { return weights; }
-Tensor Ffn::router(const Tensor& input, const Tensor& weights) {
-    auto value = cast(input, kFloat32);
+tensor::Tensor Ffn::prepare_router(const tensor::Tensor& weights) { return weights; }
+tensor::Tensor Ffn::router(const tensor::Tensor& input, const tensor::Tensor& weights) {
+    auto value = cast(input, tensor::kFloat32);
     return weights.is_encoded() ? ops::project(value, weights) : matmul(value, transpose(weights, 0, 1));
 }
-void schedule_layer(const Tensor&, std::size_t) {}
-void schedule(const Tensor&) {}
-std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executor, Device target) {
+void schedule_layer(const tensor::Tensor&, std::size_t) {}
+void schedule(const tensor::Tensor&) {}
+std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executor, tensor::Device target) {
     if (!executor)
         return cuda::Executor::current().enter(cuda::FfnMode{});
     if (!target.is_cuda() || target.index < 0)
@@ -81,40 +77,40 @@ std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executo
 }
 
 namespace {
-const DenseTensor& dense(const Tensor& value) {
-    const auto* result = value.representation<DenseTensor>();
+const tensor::DenseTensor& dense(const tensor::Tensor& value) {
+    const auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-DenseTensor& dense(Tensor& value) {
-    auto* result = value.representation<DenseTensor>();
+tensor::DenseTensor& dense(tensor::Tensor& value) {
+    auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
-std::vector<Tensor> owners(std::vector<DenseTensor> values) {
-    std::vector<Tensor> result;
+tensor::Tensor owner(tensor::DenseTensor value) { return std::make_shared<tensor::DenseTensor>(std::move(value)); }
+std::vector<tensor::Tensor> owners(std::vector<tensor::DenseTensor> values) {
+    std::vector<tensor::Tensor> result;
     result.reserve(values.size());
     for (auto& value : values)
         result.push_back(owner(std::move(value)));
     return result;
 }
-void device(Device value) {
+void device(tensor::Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
     if (value.is_cuda())
         (void)cuda::Executor::current();
 }
-void input(const Tensor& value_tensor) {
+void input(const tensor::Tensor& value_tensor) {
     const auto& value = dense(value_tensor);
     if (!value.defined())
         throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
-void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
+void compatible(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
     const auto& left = ::tyloi::ops::dense(left_tensor);
     const auto& right = ::tyloi::ops::dense(right_tensor);
     input(left);
@@ -122,18 +118,18 @@ void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
     if (left.device() != right.device())
         throw std::invalid_argument("tensor devices do not match");
 }
-void residual_inputs(const Tensor& residual, const Tensor& value) {
+void residual_inputs(const tensor::Tensor& residual, const tensor::Tensor& value) {
     compatible(residual, value);
     if (residual.dim() != 3 || value.dim() != 3 || residual.size(0) != value.size(0) ||
         residual.size(1) != value.size(1) || residual.size(2) != value.size(2))
         throw std::invalid_argument("residual inputs must have matching [batch,tokens,width] shapes");
 }
-void require_cuda(const Tensor& value_tensor) {
+void require_cuda(const tensor::Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     if (!value.device().is_cuda())
         throw std::invalid_argument("operation requires a CUDA tensor");
 }
-bool encoded(std::initializer_list<const Tensor> values) {
+bool encoded(std::initializer_list<const tensor::Tensor> values) {
     for (const auto& value : values)
         if (value.defined() && value.is_encoded())
             return true;
@@ -172,15 +168,15 @@ AttentionResult attention(const AttentionInput& request, const state::KvView& kv
     return cuda::ops::attention(request, kv, config);
 }
 
-std::int64_t attention_parts(std::int64_t planned_len, Device target) {
+std::int64_t attention_parts(std::int64_t planned_len, tensor::Device target) {
     device(target);
     if (!target.is_cuda())
         throw std::invalid_argument("attention parts require a CUDA device");
     return cuda::ops::attention_parts(planned_len);
 }
 
-Tensor attention(const Tensor& query_tensor, const Tensor& key_tensor, const Tensor& value_tensor, const Tensor& mask,
-                 double scale) {
+tensor::Tensor attention(const tensor::Tensor& query_tensor, const tensor::Tensor& key_tensor,
+                         const tensor::Tensor& value_tensor, const tensor::Tensor& mask, double scale) {
     const auto& query = dense(query_tensor);
     const auto& key = dense(key_tensor);
     const auto& value = dense(value_tensor);
@@ -202,8 +198,9 @@ Tensor attention(const Tensor& query_tensor, const Tensor& key_tensor, const Ten
     return owner(cuda::ops::vision_attention(query, key, value, mask ? &dense(mask) : nullptr, scale));
 }
 
-Tensor sparse_attention(const Tensor& query_tensor, const Tensor& cache_tensor, const Tensor& indices_tensor,
-                        const Tensor& mask_tensor, const Tensor& sinks_tensor, double scale_value) {
+tensor::Tensor sparse_attention(const tensor::Tensor& query_tensor, const tensor::Tensor& cache_tensor,
+                                const tensor::Tensor& indices_tensor, const tensor::Tensor& mask_tensor,
+                                const tensor::Tensor& sinks_tensor, double scale_value) {
     const auto& query = dense(query_tensor);
     const auto& cache = dense(cache_tensor);
     const auto& indices = dense(indices_tensor);
@@ -221,8 +218,8 @@ Tensor sparse_attention(const Tensor& query_tensor, const Tensor& cache_tensor, 
     return owner(cuda::ops::sparse_attention(query, cache, indices, mask, sinks, scale_value));
 }
 
-Tensor mla_attention(const Tensor& query, const Tensor& cache, const Tensor& lengths, const Tensor& indices,
-                     std::int64_t length, std::int64_t planned, double scale) {
+tensor::Tensor mla_attention(const tensor::Tensor& query, const tensor::Tensor& cache, const tensor::Tensor& lengths,
+                             const tensor::Tensor& indices, std::int64_t length, std::int64_t planned, double scale) {
     compatible(query, cache);
     require_cuda(query);
     if (query.dim() != 4 || cache.dim() != 4 || query.size(0) != cache.size(0) || cache.size(1) != 1 ||
@@ -239,12 +236,12 @@ Tensor mla_attention(const Tensor& query, const Tensor& cache, const Tensor& len
         if (indices.dim() != 3 || indices.size(0) != query.size(0) || indices.size(1) != query.size(2))
             throw std::invalid_argument("MLA indices must have shape [batch,tokens,selected]");
     }
-    return owner(cuda::ops::mla_attention(dense(query), dense(cache), lengths ? dense(lengths) : DenseTensor{},
-                                          indices ? dense(indices) : DenseTensor{}, length, planned, scale));
+    return owner(cuda::ops::mla_attention(dense(query), dense(cache), lengths ? dense(lengths) : tensor::DenseTensor{},
+                                          indices ? dense(indices) : tensor::DenseTensor{}, length, planned, scale));
 }
 
-Tensor norm_rope_kv(const AttentionInput& request, const state::KvView& kv, const RopeTable& table,
-                    const Tensor& q_norm, const Tensor& k_norm, double eps, double offset) {
+tensor::Tensor norm_rope_kv(const AttentionInput& request, const state::KvView& kv, const RopeTable& table,
+                            const tensor::Tensor& q_norm, const tensor::Tensor& k_norm, double eps, double offset) {
     if (!request.query.is_cuda())
         return {};
     if (encoded({request.query,
@@ -271,9 +268,9 @@ Tensor norm_rope_kv(const AttentionInput& request, const state::KvView& kv, cons
                  request.attention_mask}))
         return {};
     auto result = cuda::ops::norm_rope_kv(request, kv, table, dense(q_norm), dense(k_norm), eps, offset);
-    return result ? owner(std::move(*result)) : Tensor{};
+    return result ? owner(std::move(*result)) : tensor::Tensor{};
 }
-Tensor rope_kv(const AttentionInput& request, const state::KvView& kv, const RopeTable& table) {
+tensor::Tensor rope_kv(const AttentionInput& request, const state::KvView& kv, const RopeTable& table) {
     if (!request.query.is_cuda())
         return {};
     if (encoded({request.query,
@@ -298,12 +295,13 @@ Tensor rope_kv(const AttentionInput& request, const state::KvView& kv, const Rop
                  request.attention_mask}))
         return {};
     auto result = cuda::ops::rope_kv(request, kv, table);
-    return result ? owner(std::move(*result)) : Tensor{};
+    return result ? owner(std::move(*result)) : tensor::Tensor{};
 }
 
-std::pair<Tensor, Tensor> append_kv(state::KvView kv, const Tensor& key_tensor, const Tensor& value_tensor,
-                                    const Tensor& positions_tensor, std::int64_t start,
-                                    bool contiguous_prefill_prefix) {
+std::pair<tensor::Tensor, tensor::Tensor> append_kv(state::KvView kv, const tensor::Tensor& key_tensor,
+                                                    const tensor::Tensor& value_tensor,
+                                                    const tensor::Tensor& positions_tensor, std::int64_t start,
+                                                    bool contiguous_prefill_prefix) {
     const auto& key = dense(key_tensor);
     const auto& value = dense(value_tensor);
     const auto& positions = dense(positions_tensor);
@@ -322,7 +320,8 @@ std::pair<Tensor, Tensor> append_kv(state::KvView kv, const Tensor& key_tensor, 
     return {owner(std::move(result.first)), owner(std::move(result.second))};
 }
 
-Tensor add_residual(const Tensor& residual_tensor, const Tensor& value_tensor, ResidualMode mode) {
+tensor::Tensor add_residual(const tensor::Tensor& residual_tensor, const tensor::Tensor& value_tensor,
+                            ResidualMode mode) {
     const auto& residual = ::tyloi::ops::dense(residual_tensor);
     const auto& value = ::tyloi::ops::dense(value_tensor);
     compatible(residual, value);
@@ -330,8 +329,8 @@ Tensor add_residual(const Tensor& residual_tensor, const Tensor& value_tensor, R
     return owner(cuda::ops::add_residual(residual, value, mode == ResidualMode::configured));
 }
 
-std::array<Tensor, 2> residual_norm(const Tensor& residual, const Tensor& value, const Tensor& weight, double eps,
-                                    double offset, bool bf16) {
+std::array<tensor::Tensor, 2> residual_norm(const tensor::Tensor& residual, const tensor::Tensor& value,
+                                            const tensor::Tensor& weight, double eps, double offset, bool bf16) {
     residual_inputs(residual, value);
     compatible(residual, weight);
     if (weight.numel() != residual.size(2))
@@ -339,8 +338,8 @@ std::array<Tensor, 2> residual_norm(const Tensor& residual, const Tensor& value,
     auto result = cuda::ops::residual_norm(dense(residual), dense(value), weight, eps, offset, bf16);
     return {owner(std::move(result[0])), owner(std::move(result[1]))};
 }
-std::array<Tensor, 2> recurrent_norm(const Tensor& residual, const Tensor& value, const Tensor& weight, double eps,
-                                     double offset) {
+std::array<tensor::Tensor, 2> recurrent_norm(const tensor::Tensor& residual, const tensor::Tensor& value,
+                                             const tensor::Tensor& weight, double eps, double offset) {
     residual_inputs(residual, value);
     compatible(residual, weight);
     if (weight.numel() != residual.size(2))
@@ -348,18 +347,18 @@ std::array<Tensor, 2> recurrent_norm(const Tensor& residual, const Tensor& value
     auto result = cuda::ops::recurrent_norm(dense(residual), dense(value), weight, eps, offset);
     return {owner(std::move(result[0])), owner(std::move(result[1]))};
 }
-Tensor residual_add(const Tensor& residual, const Tensor& value) {
+tensor::Tensor residual_add(const tensor::Tensor& residual, const tensor::Tensor& value) {
     residual_inputs(residual, value);
     return owner(cuda::ops::residual_add(dense(residual), dense(value)));
 }
-Tensor recurrent_add(const Tensor& residual, const Tensor& value) {
+tensor::Tensor recurrent_add(const tensor::Tensor& residual, const tensor::Tensor& value) {
     residual_inputs(residual, value);
     return owner(cuda::ops::recurrent_add(dense(residual), dense(value)));
 }
-std::optional<ResidualNorms> residual_norms(const Tensor& residual_tensor, const Tensor& attention_tensor,
-                                            const Tensor& attention_weight_tensor, const Tensor& dense_weight_tensor,
-                                            const Tensor& router_weight_tensor, const Tensor& expert_weight_tensor,
-                                            double eps) {
+std::optional<ResidualNorms>
+residual_norms(const tensor::Tensor& residual_tensor, const tensor::Tensor& attention_tensor,
+               const tensor::Tensor& attention_weight_tensor, const tensor::Tensor& dense_weight_tensor,
+               const tensor::Tensor& router_weight_tensor, const tensor::Tensor& expert_weight_tensor, double eps) {
     if (!residual_tensor.is_cuda() || encoded({residual_tensor, attention_tensor, attention_weight_tensor,
                                                dense_weight_tensor, router_weight_tensor, expert_weight_tensor}))
         return std::nullopt;
@@ -372,9 +371,10 @@ std::optional<ResidualNorms> residual_norms(const Tensor& residual_tensor, const
     return cuda::ops::residual_norms(residual, attention, attention_weight, dense_weight, router_weight, expert_weight,
                                      eps);
 }
-Tensor merge_norms(const Tensor& dense_tensor, const Tensor& experts_tensor, const Tensor& residual_tensor,
-                   const Tensor& dense_weight_tensor, const Tensor& expert_weight_tensor,
-                   const Tensor& output_weight_tensor, const Tensor& scale_tensor, double eps) {
+tensor::Tensor merge_norms(const tensor::Tensor& dense_tensor, const tensor::Tensor& experts_tensor,
+                           const tensor::Tensor& residual_tensor, const tensor::Tensor& dense_weight_tensor,
+                           const tensor::Tensor& expert_weight_tensor, const tensor::Tensor& output_weight_tensor,
+                           const tensor::Tensor& scale_tensor, double eps) {
     const auto& dense = ::tyloi::ops::dense(dense_tensor);
     const auto& experts = ::tyloi::ops::dense(experts_tensor);
     const auto& residual = ::tyloi::ops::dense(residual_tensor);
@@ -382,14 +382,15 @@ Tensor merge_norms(const Tensor& dense_tensor, const Tensor& experts_tensor, con
     const auto& expert_weight = ::tyloi::ops::dense(expert_weight_tensor);
     const auto& output_weight = ::tyloi::ops::dense(output_weight_tensor);
     const auto& scale = ::tyloi::ops::dense(scale_tensor);
-    for (const DenseTensor* value : std::initializer_list<const DenseTensor*>{&experts, &residual, &dense_weight,
-                                                                              &expert_weight, &output_weight, &scale})
+    for (const tensor::DenseTensor* value : std::initializer_list<const tensor::DenseTensor*>{
+             &experts, &residual, &dense_weight, &expert_weight, &output_weight, &scale})
         compatible(dense, *value);
     require_cuda(dense);
     return owner(
         cuda::ops::merge_norms(dense, experts, residual, dense_weight, expert_weight, output_weight, scale, eps));
 }
-SelectedExperts topk(const Tensor& logits_tensor, std::int64_t count, const MoeRouting& routing, const Tensor& bias) {
+SelectedExperts topk(const tensor::Tensor& logits_tensor, std::int64_t count, const MoeRouting& routing,
+                     const tensor::Tensor& bias) {
     const auto& logits = ::tyloi::ops::dense(logits_tensor);
     input(logits);
     require_cuda(logits);
@@ -398,7 +399,8 @@ SelectedExperts topk(const Tensor& logits_tensor, std::int64_t count, const MoeR
         compatible(logits, bias);
     return cuda::ops::topk(logits, count, routing, selection_bias);
 }
-void expert_scale(Tensor& weights_tensor, const Tensor& ids_tensor, const Tensor& scales_tensor) {
+void expert_scale(tensor::Tensor& weights_tensor, const tensor::Tensor& ids_tensor,
+                  const tensor::Tensor& scales_tensor) {
     auto& weights = dense(weights_tensor);
     const auto& ids = dense(ids_tensor);
     const auto& scales = dense(scales_tensor);
@@ -407,15 +409,15 @@ void expert_scale(Tensor& weights_tensor, const Tensor& ids_tensor, const Tensor
     require_cuda(weights);
     cuda::ops::expert_scale(weights, ids, scales);
 }
-Tensor weighted_reduce(const Tensor& pairs_tensor, const Tensor& weights_tensor) {
+tensor::Tensor weighted_reduce(const tensor::Tensor& pairs_tensor, const tensor::Tensor& weights_tensor) {
     const auto& pairs = ::tyloi::ops::dense(pairs_tensor);
     const auto& weights = ::tyloi::ops::dense(weights_tensor);
     compatible(pairs, weights);
     require_cuda(pairs);
     return owner(cuda::ops::weighted_reduce(pairs, weights));
 }
-RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tensor, weights::ExpertBatch& batch,
-                          const ExpertSpec& spec) {
+RoutedExperts Ffn::routed(const tensor::Tensor& input_tensor, const tensor::Tensor& weights_tensor,
+                          weights::ExpertBatch& batch, const ExpertSpec& spec) {
     if (!batch.impl_)
         throw std::invalid_argument("expert batch has been moved");
     auto& b = *batch.impl_;
@@ -427,10 +429,10 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
     compatible(input_tensor, weights_tensor);
     compatible(input_tensor, b.ids);
     require_cuda(input_tensor);
-    if (x.dim() != 2 || x.scalar_type() != kFloat16 || !x.is_contiguous() || ids.dim() != 2 ||
-        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) || ids.size(0) != x.size(0) || ids.size(1) <= 0 ||
-        weights.sizes() != ids.sizes() || weights.scalar_type() != kFloat32 || !ids.is_contiguous() ||
-        !weights.is_contiguous() || x.size(0) <= 0 || x.size(1) <= 0 ||
+    if (x.dim() != 2 || x.scalar_type() != tensor::kFloat16 || !x.is_contiguous() || ids.dim() != 2 ||
+        (ids.scalar_type() != tensor::kInt32 && ids.scalar_type() != tensor::kInt64) || ids.size(0) != x.size(0) ||
+        ids.size(1) <= 0 || weights.sizes() != ids.sizes() || weights.scalar_type() != tensor::kFloat32 ||
+        !ids.is_contiguous() || !weights.is_contiguous() || x.size(0) <= 0 || x.size(1) <= 0 ||
         (spec.activation == MlpActivation::relu_squared) != b.ungated)
         throw std::invalid_argument("routed expert input geometry mismatch");
     const auto& gate_bank = b.gate_up_weights;
@@ -462,7 +464,7 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
     if ((b.indexed_images || b.ungated) && !b.route.prefill) {
         auto pairs = routed_graph_pairs(
             gate_bank, down, ids, x,
-            [&](const DenseTensor& left, const DenseTensor& right) {
+            [&](const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
                 const auto width = down.size(2);
                 if (b.ungated)
                     return cuda::expert_activation(spec.activation, {}, left, 0,
@@ -484,7 +486,7 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
     }
     b.ready();
     auto routed_input = x;
-    DenseTensor result;
+    tensor::DenseTensor result;
     bool reduced = false;
     if (b.tq.gate || b.tq.up || b.tq.down) {
         if (!b.tq.up || !b.tq.down || (!b.ungated && !b.tq.gate) || (b.ungated && b.tq.gate))
@@ -515,12 +517,12 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
             (!b.dense_down || (b.ungated && !b.dense_up) || (!b.ungated && !b.dense_gate && !b.dense_gate_up)))
             throw std::runtime_error("dense routed MoE requires compatible Gate, Up and Down banks");
         const auto& rows = b.indexed_rows;
-        DenseTensor pairs;
+        tensor::DenseTensor pairs;
         if (rows && rows->tokens > 32 && !b.ungated && !mode.batch_serial) {
             pairs = profiler.measure("moe.prefill", [&] {
                 return cuda::project_prefill_experts(
                     gate_bank, down, *rows, x,
-                    [&](const DenseTensor& left, const DenseTensor& right) {
+                    [&](const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
                         const auto width = down.size(2);
                         return cuda::expert_activation(spec.activation,
                                                        right.defined() ? left : left.narrow(-1, 0, width),
@@ -532,11 +534,11 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
             });
         }
         if (!pairs.defined()) {
-            const auto selected = [&](const Tensor& bank, const DenseTensor& input) {
+            const auto selected = [&](const tensor::Tensor& bank, const tensor::DenseTensor& input) {
                 return rows ? project.run(bank, input, *rows) : ::dense_routed_projection(bank.dense(), input, ids);
             };
-            DenseTensor up_value;
-            DenseTensor gate_value;
+            tensor::DenseTensor up_value;
+            tensor::DenseTensor gate_value;
             if (!b.split && !b.ungated) {
                 auto gate_up = profiler.measure(rows ? "moe.gguf_gate_up" : "moe.dense_gate_up",
                                                 [&] { return selected(gate, x); });
@@ -565,8 +567,8 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
     return {owner(std::move(result)), reduced};
 }
 
-Tensor Ffn::combine(const RoutedExperts& experts, const Tensor& weights_tensor, const Tensor& shared_tensor,
-                    const Tensor& shared_logits_tensor) {
+tensor::Tensor Ffn::combine(const RoutedExperts& experts, const tensor::Tensor& weights_tensor,
+                            const tensor::Tensor& shared_tensor, const tensor::Tensor& shared_logits_tensor) {
     const auto& values = ::tyloi::ops::dense(experts.values);
     const auto& weights = ::tyloi::ops::dense(weights_tensor);
     const auto* shared = shared_tensor.defined() ? &::tyloi::ops::dense(shared_tensor) : nullptr;
@@ -577,10 +579,10 @@ Tensor Ffn::combine(const RoutedExperts& experts, const Tensor& weights_tensor, 
     if (shared_logits_tensor.defined())
         compatible(experts.values, shared_logits_tensor);
     require_cuda(experts.values);
-    if (weights.dim() != 2 || weights.scalar_type() != kFloat32 || !weights.is_contiguous() ||
-        (shared && (shared->dim() != 2 || shared->scalar_type() != kFloat16 || !shared->is_contiguous())) ||
+    if (weights.dim() != 2 || weights.scalar_type() != tensor::kFloat32 || !weights.is_contiguous() ||
+        (shared && (shared->dim() != 2 || shared->scalar_type() != tensor::kFloat16 || !shared->is_contiguous())) ||
         (logits && (!shared || logits->dim() != 2 || logits->size(0) != shared->size(0) || logits->size(1) != 1 ||
-                    logits->scalar_type() != kFloat32 || !logits->is_contiguous())) ||
+                    logits->scalar_type() != tensor::kFloat32 || !logits->is_contiguous())) ||
         (experts.reduced ? values.dim() != 2 || (shared && values.sizes() != shared->sizes())
                          : values.dim() != 3 || values.size(1) != weights.size(1) ||
                                (shared && (values.size(0) != shared->size(0) || values.size(2) != shared->size(1)))) ||
@@ -614,14 +616,14 @@ Tensor Ffn::combine(const RoutedExperts& experts, const Tensor& weights_tensor, 
     }));
 }
 
-RoutedGeglu routed_geglu(const Tensor& value_tensor, const Tensor& ids_tensor, const Tensor& gate_up,
-                         const Tensor& down, bool trace) {
+RoutedGeglu routed_geglu(const tensor::Tensor& value_tensor, const tensor::Tensor& ids_tensor,
+                         const tensor::Tensor& gate_up, const tensor::Tensor& down, bool trace) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     const auto& ids = ::tyloi::ops::dense(ids_tensor);
     compatible(value, ids);
     if (!gate_up.defined() || !down.defined() || gate_up.dim() != 3 || down.dim() != 3 || value.dim() != 2 ||
-        ids.dim() != 2 || value.size(0) != ids.size(0) || value.scalar_type() != kFloat16 ||
-        ids.scalar_type() != kInt32 || value.size(0) <= 0 || value.size(1) <= 0 || ids.size(1) <= 0 ||
+        ids.dim() != 2 || value.size(0) != ids.size(0) || value.scalar_type() != tensor::kFloat16 ||
+        ids.scalar_type() != tensor::kInt32 || value.size(0) <= 0 || value.size(1) <= 0 || ids.size(1) <= 0 ||
         gate_up.size(0) <= 0 || gate_up.size(1) <= 0 || down.size(1) <= 0 || gate_up.size(0) != down.size(0) ||
         gate_up.size(2) != value.size(-1) || gate_up.size(1) % 2 != 0 || gate_up.size(1) / 2 != down.size(2))
         throw std::invalid_argument("routed GEGLU input, routes, and expert banks are incompatible");
@@ -629,7 +631,7 @@ RoutedGeglu routed_geglu(const Tensor& value_tensor, const Tensor& ids_tensor, c
     return cuda::ops::routed_geglu(value, ids, gate_up, down, trace);
 }
 
-Tensor depthwise_conv2d(const Tensor& input, const Tensor& weight) {
+tensor::Tensor depthwise_conv2d(const tensor::Tensor& input, const tensor::Tensor& weight) {
     compatible(input, weight);
     require_cuda(input);
     if (input.dim() != 4 || weight.dim() != 4 || input.size(1) != weight.size(0) || weight.size(1) != 1 ||
@@ -639,14 +641,15 @@ Tensor depthwise_conv2d(const Tensor& input, const Tensor& weight) {
     return owner(cuda::conv2d(dense(input), dense(weight), {}, unit, pad, unit, input.size(1)));
 }
 
-Tensor axial_rope(const Tensor& value_tensor, const std::vector<std::int32_t>& positions, double theta) {
+tensor::Tensor axial_rope(const tensor::Tensor& value_tensor, const std::vector<std::int32_t>& positions,
+                          double theta) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
     require_cuda(value);
     return owner(cuda::ops::axial_rope(value, positions, theta));
 }
-Tensor segmented_attention(const Tensor& query_tensor, const Tensor& key_tensor, const Tensor& value_tensor,
-                           const std::vector<std::int32_t>& lengths) {
+tensor::Tensor segmented_attention(const tensor::Tensor& query_tensor, const tensor::Tensor& key_tensor,
+                                   const tensor::Tensor& value_tensor, const std::vector<std::int32_t>& lengths) {
     const auto& query = ::tyloi::ops::dense(query_tensor);
     const auto& key = ::tyloi::ops::dense(key_tensor);
     const auto& value = ::tyloi::ops::dense(value_tensor);
@@ -657,37 +660,40 @@ Tensor segmented_attention(const Tensor& query_tensor, const Tensor& key_tensor,
                                                 cuda::Executor::current().attention_options().kernels.mma_prefill));
 }
 
-Tensor low_rank(const Tensor& value_tensor, const Tensor& output_a, const Tensor& output_b, std::int64_t groups,
-                bool groupwise, bool profile) {
+tensor::Tensor low_rank(const tensor::Tensor& value_tensor, const tensor::Tensor& output_a,
+                        const tensor::Tensor& output_b, std::int64_t groups, bool groupwise, bool profile) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
     return owner(cuda::ops::low_rank(value, output_a, output_b, groups, groupwise, profile));
 }
-Tensor Ffn::dense(const Tensor& value_tensor, std::span<const Tensor> gate_up, const ::tyloi::Tensor& down,
-                  MlpActivation activation, double swiglu_limit) {
+tensor::Tensor Ffn::dense(const tensor::Tensor& value_tensor, std::span<const tensor::Tensor> gate_up,
+                          const tensor::Tensor& down, MlpActivation activation, double swiglu_limit) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
     return owner(cuda::ops::mlp(value, gate_up, down, activation, swiglu_limit));
 }
-std::optional<Tensor> Ffn::normalized(const Tensor&, const Tensor&, double, double, std::span<const Tensor>,
-                                      const Tensor&, MlpActivation, double) {
+std::optional<tensor::Tensor> Ffn::normalized(const tensor::Tensor&, const tensor::Tensor&, double, double,
+                                              std::span<const tensor::Tensor>, const tensor::Tensor&, MlpActivation,
+                                              double) {
     return std::nullopt;
 }
 
-Tensor Ffn::bf16(const Tensor& value, std::span<const Tensor> gate_up, const Tensor& down, MlpActivation activation,
-                 double swiglu_limit) {
+tensor::Tensor Ffn::bf16(const tensor::Tensor& value, std::span<const tensor::Tensor> gate_up,
+                         const tensor::Tensor& down, MlpActivation activation, double swiglu_limit) {
     input(value);
     return owner(cuda::ops::bf16_mlp(::tyloi::ops::dense(value), gate_up, down, activation, swiglu_limit));
 }
-Tensor Ffn::additive(const Tensor& value, std::span<const Tensor> gate_up, const Tensor& down, MlpActivation activation,
-                     double limit, std::span<const Tensor> extra_gate_up, const Tensor& extra_down,
-                     MlpActivation extra_activation, double extra_limit) {
+tensor::Tensor Ffn::additive(const tensor::Tensor& value, std::span<const tensor::Tensor> gate_up,
+                             const tensor::Tensor& down, MlpActivation activation, double limit,
+                             std::span<const tensor::Tensor> extra_gate_up, const tensor::Tensor& extra_down,
+                             MlpActivation extra_activation, double extra_limit) {
     input(value);
     return owner(cuda::ops::additive_mlp(::tyloi::ops::dense(value), gate_up, down, activation, limit, extra_gate_up,
                                          extra_down, extra_activation, extra_limit));
 }
-std::optional<Tensor> Ffn::residual(const Tensor& value, const Tensor& residual, std::span<const Tensor> gate_up,
-                                    const Tensor& down, MlpActivation activation, double swiglu_limit, bool recurrent) {
+std::optional<tensor::Tensor> Ffn::residual(const tensor::Tensor& value, const tensor::Tensor& residual,
+                                            std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                                            MlpActivation activation, double swiglu_limit, bool recurrent) {
     compatible(value, residual);
     if (value.dim() != 2 || ::tyloi::ops::dense(value).sizes() != ::tyloi::ops::dense(residual).sizes())
         throw std::invalid_argument("fused MLP residual inputs must have matching [rows,width] shapes");
@@ -697,12 +703,13 @@ std::optional<Tensor> Ffn::residual(const Tensor& value, const Tensor& residual,
         return std::nullopt;
     return owner(std::move(*result));
 }
-std::optional<Tensor> Ffn::residual_rms(const Tensor& residual, const Tensor& value, const Tensor& norm, double eps,
-                                        double offset, std::span<const Tensor> gate_up, const Tensor& down,
-                                        MlpActivation activation, double limit) {
-    const auto* r = residual.representation<DenseTensor>();
-    const auto* v = value.representation<DenseTensor>();
-    const auto* w = norm.representation<DenseTensor>();
+std::optional<tensor::Tensor> Ffn::residual_rms(const tensor::Tensor& residual, const tensor::Tensor& value,
+                                                const tensor::Tensor& norm, double eps, double offset,
+                                                std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                                                MlpActivation activation, double limit) {
+    const auto* r = residual.representation<tensor::DenseTensor>();
+    const auto* v = value.representation<tensor::DenseTensor>();
+    const auto* w = norm.representation<tensor::DenseTensor>();
     if (!r || !v || !w)
         return std::nullopt;
     auto result = cuda::ops::mlp_residual_rms(*r, *v, *w, eps, offset, gate_up, down, activation, limit);
@@ -710,8 +717,8 @@ std::optional<Tensor> Ffn::residual_rms(const Tensor& residual, const Tensor& va
         return std::nullopt;
     return owner(std::move(*result));
 }
-std::array<Tensor, 2> linear_gates(const Tensor& alpha, const Tensor& beta, const Tensor& dt_bias,
-                                   const Tensor& a_log) {
+std::array<tensor::Tensor, 2> linear_gates(const tensor::Tensor& alpha, const tensor::Tensor& beta,
+                                           const tensor::Tensor& dt_bias, const tensor::Tensor& a_log) {
     compatible(alpha, beta);
     compatible(alpha, dt_bias);
     compatible(alpha, a_log);
@@ -723,15 +730,17 @@ std::array<Tensor, 2> linear_gates(const Tensor& alpha, const Tensor& beta, cons
         auto result = linear_gate_beta_cuda(a, b, dense(dt_bias), dense(a_log));
         return {owner(result[0]), owner(result[1])};
     }
-    auto gate = cuda::softplus(a.to(kFloat32) + dense(dt_bias).to(kFloat32).reshape({1, 1, a.size(2)})) *
-                (-cuda::exp(dense(a_log).to(kFloat32))).reshape({1, 1, a.size(2)});
+    auto gate =
+        cuda::softplus(a.to(tensor::kFloat32) + dense(dt_bias).to(tensor::kFloat32).reshape({1, 1, a.size(2)})) *
+        (-cuda::exp(dense(a_log).to(tensor::kFloat32))).reshape({1, 1, a.size(2)});
     return {owner(gate.transpose(1, 2).contiguous()),
-            owner(cuda::sigmoid(b.to(kFloat32)).transpose(1, 2).contiguous())};
+            owner(cuda::sigmoid(b.to(tensor::kFloat32)).transpose(1, 2).contiguous())};
 }
 
-std::array<Tensor, 3> linear_conv(Tensor& convolution, const Tensor& qkv_or_qk, const Tensor& value,
-                                  const Tensor& weight, const Tensor& bias, std::int64_t nk, std::int64_t nv,
-                                  std::int64_t dk, std::int64_t dv, double eps, bool replay) {
+std::array<tensor::Tensor, 3> linear_conv(tensor::Tensor& convolution, const tensor::Tensor& qkv_or_qk,
+                                          const tensor::Tensor& value, const tensor::Tensor& weight,
+                                          const tensor::Tensor& bias, std::int64_t nk, std::int64_t nv, std::int64_t dk,
+                                          std::int64_t dv, double eps, bool replay) {
     compatible(convolution, qkv_or_qk);
     compatible(convolution, weight);
     if (value.defined())
@@ -758,12 +767,13 @@ std::array<Tensor, 3> linear_conv(Tensor& convolution, const Tensor& qkv_or_qk, 
     if (!valid_weight || (bias.defined() && bias.numel() != 0 && (bias.dim() != 1 || bias.size(0) != channels)))
         throw std::invalid_argument("linear convolution weight or bias geometry mismatch");
     if (state.is_cuda() &&
-        (!state.is_contiguous() || state.scalar_type() != kFloat32 || !w.is_contiguous() ||
-         w.scalar_type() != kFloat32 ||
-         (bias.defined() && (!dense(bias).is_contiguous() || dense(bias).scalar_type() != kFloat32))))
+        (!state.is_contiguous() || state.scalar_type() != tensor::kFloat32 || !w.is_contiguous() ||
+         w.scalar_type() != tensor::kFloat32 ||
+         (bias.defined() && (!dense(bias).is_contiguous() || dense(bias).scalar_type() != tensor::kFloat32))))
         throw std::invalid_argument("CUDA linear convolution state, weight and bias must be contiguous float32");
-    auto empty_bias =
-        bias.defined() ? dense(bias) : cuda::empty({0}, TensorOptions().device(state.device()).dtype(kFloat32));
+    auto empty_bias = bias.defined()
+                          ? dense(bias)
+                          : cuda::empty({0}, tensor::TensorOptions().device(state.device()).dtype(tensor::kFloat32));
     if (!replay && state.is_cuda() && value.defined() &&
         (T == 1 || (T >= 256 && cuda::Executor::current().mode().linear.fused_conv))) {
         auto result = T == 1 ? linear_conv_qkv_decode_cuda(state, x.contiguous(), dense(value).contiguous(), w,
@@ -774,8 +784,9 @@ std::array<Tensor, 3> linear_conv(Tensor& convolution, const Tensor& qkv_or_qk, 
             state.copy_(result[3]);
         return {owner(result[0]), owner(result[1]), owner(result[2])};
     }
-    auto qkv = value.defined() ? cuda::cat({x.to(kFloat32), dense(value).to(kFloat32)}, -1) : x.to(kFloat32);
-    DenseTensor conv;
+    auto qkv = value.defined() ? cuda::cat({x.to(tensor::kFloat32), dense(value).to(tensor::kFloat32)}, -1)
+                               : x.to(tensor::kFloat32);
+    tensor::DenseTensor conv;
     if (!replay && state.is_cuda() && T == 1)
         conv = ssm_conv_silu_decode_cuda(state, qkv, w, empty_bias);
     else {
@@ -784,14 +795,14 @@ std::array<Tensor, 3> linear_conv(Tensor& convolution, const Tensor& qkv_or_qk, 
         if (state.is_cuda())
             conv = ssm_conv_silu_cuda(conv_input, w, empty_bias, T);
         else {
-            auto wf = w.to(kFloat32);
+            auto wf = w.to(tensor::kFloat32);
             if (wf.dim() == 3)
                 wf = wf.squeeze(1);
             if (wf.size(0) != channels && wf.size(1) == channels)
                 wf = wf.transpose(0, 1).contiguous();
             conv = (conv_input.unfold(1, kernel, 1) * wf.reshape({1, 1, channels, kernel})).sum(-1);
             if (bias.defined() && bias.numel() != 0)
-                conv = conv + dense(bias).to(kFloat32).reshape({1, 1, channels});
+                conv = conv + dense(bias).to(tensor::kFloat32).reshape({1, 1, channels});
             conv = cuda::silu(conv);
         }
     }
@@ -811,8 +822,9 @@ std::array<Tensor, 3> linear_conv(Tensor& convolution, const Tensor& qkv_or_qk, 
     return {owner(q), owner(k), owner(v)};
 }
 
-Tensor linear_recur(const Tensor& query, const Tensor& key, const Tensor& value, const Tensor& gate, const Tensor& beta,
-                    Tensor& recurrent, bool transposed, bool tiled) {
+tensor::Tensor linear_recur(const tensor::Tensor& query, const tensor::Tensor& key, const tensor::Tensor& value,
+                            const tensor::Tensor& gate, const tensor::Tensor& beta, tensor::Tensor& recurrent,
+                            bool transposed, bool tiled) {
     compatible(query, key);
     compatible(query, value);
     compatible(query, gate);
@@ -829,7 +841,7 @@ Tensor linear_recur(const Tensor& query, const Tensor& key, const Tensor& value,
         state.size(2) != (transposed ? v.size(3) : q.size(3)) || state.size(3) != (transposed ? q.size(3) : v.size(3)))
         throw std::invalid_argument("linear recurrence geometry mismatch");
     if (q.is_cuda()) {
-        std::vector<DenseTensor> result;
+        std::vector<tensor::DenseTensor> result;
         if (transposed)
             result =
                 tiled ? gdn_inplace_transposed_tiled_cuda(q.contiguous(), k.contiguous(), v.contiguous(), g, b, state)
@@ -846,7 +858,7 @@ Tensor linear_recur(const Tensor& query, const Tensor& key, const Tensor& value,
         k = tiled ? k.repeat({1, repeat, 1, 1}) : k.repeat_interleave(repeat, 1);
     }
     auto r = transposed ? state.transpose(-1, -2) : state;
-    std::vector<DenseTensor> outputs;
+    std::vector<tensor::DenseTensor> outputs;
     for (std::int64_t t = 0; t < v.size(2); ++t) {
         auto qt = q.select(2, t), kt = k.select(2, t), vt = v.select(2, t);
         r = r * cuda::exp(g.select(2, t)).reshape({v.size(0), v.size(1), 1, 1});
@@ -860,24 +872,20 @@ Tensor linear_recur(const Tensor& query, const Tensor& key, const Tensor& value,
     return owner(cuda::stack(outputs, 2));
 }
 
-Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows, std::int64_t nk, std::int64_t nv,
-                                  std::int64_t width, std::int64_t taps) {
-    if (rows.size() < 2 || !cuda::options::gdn_independent_batch() || !cuda::options::batch_attention_projections() ||
-        (width != 32 && width != 64 && width != 128) || nk <= 0 || nv <= 0 || nv % nk ||
+tensor::Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows, std::int64_t nk, std::int64_t nv,
+                                          std::int64_t width, std::int64_t taps) {
+    if (rows.size() < 2 || (width != 32 && width != 64 && width != 128) || nk <= 0 || nv <= 0 || nv % nk ||
         nk > (std::numeric_limits<int>::max() / width - nv) / 2 || taps < 2 || taps > std::numeric_limits<int>::max() ||
         rows.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() / nv / 4) || rows.size() > 65535 ||
         !rows.front().recurrent)
         return {};
-    const auto inplace = cuda::options::gdn_inplace_state();
-    if (inplace && !*inplace)
-        return {};
     const auto device = rows.front().recurrent.device();
     if (!device.is_cuda() || cuda::Executor::current().mmq().mode != KlMmqMode::Default)
         return {};
-    const auto valid = [&](const Tensor& tensor, std::span<const std::int64_t> shape) {
-        const auto* value = tensor.representation<DenseTensor>();
-        return value && value->defined() && value->device() == device && value->scalar_type() == kFloat32 &&
-               value->is_contiguous() && value->sizes() == IntArrayRef(shape);
+    const auto valid = [&](const tensor::Tensor& tensor, std::span<const std::int64_t> shape) {
+        const auto* value = tensor.representation<tensor::DenseTensor>();
+        return value && value->defined() && value->device() == device && value->scalar_type() == tensor::kFloat32 &&
+               value->is_contiguous() && value->sizes() == tensor::IntArrayRef(shape);
     };
     const std::array conv_shape{std::int64_t{1}, taps - 1, (2 * nk + nv) * width};
     const std::array state_shape{std::int64_t{1}, nv, width, width};
@@ -887,7 +895,7 @@ Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows, st
             !valid(row.recurrent, state_shape))
             return {};
     const bool counters = gdn_decode_tiles(device.index, static_cast<std::int64_t>(rows.size()), nv) > 1;
-    std::vector<std::array<const DenseTensor*, 3>> addresses;
+    std::vector<std::array<const tensor::DenseTensor*, 3>> addresses;
     addresses.reserve(rows.size());
     for (const auto& row : rows) {
         if (counters && !valid(row.decode_workspace, scratch_shape)) {
@@ -900,21 +908,22 @@ Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows, st
     return owner(gdn_decode_state_addresses(addresses, device));
 }
 
-std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate, const Tensor& alpha,
-                                          const Tensor& beta, Tensor& convolution, Tensor& recurrent,
-                                          Tensor& decode_workspace, const Tensor& conv_weight, const Tensor& dt_bias,
-                                          const Tensor& a_log, const Tensor& norm, const Tensor& out_weight,
-                                          std::int64_t nk, std::int64_t nv, std::int64_t width, double eps,
-                                          bool transposed, bool tiled, bool verify, const Tensor& addresses,
-                                          bool project_output) {
-    const std::array<const Tensor*, 10> tensors{&qkv,       &gate,        &alpha,   &beta,  &convolution,
-                                                &recurrent, &conv_weight, &dt_bias, &a_log, &norm};
+std::optional<LinearDecode> linear_decode(const tensor::Tensor& qkv, const tensor::Tensor& gate,
+                                          const tensor::Tensor& alpha, const tensor::Tensor& beta,
+                                          tensor::Tensor& convolution, tensor::Tensor& recurrent,
+                                          tensor::Tensor& decode_workspace, const tensor::Tensor& conv_weight,
+                                          const tensor::Tensor& dt_bias, const tensor::Tensor& a_log,
+                                          const tensor::Tensor& norm, const tensor::Tensor& out_weight, std::int64_t nk,
+                                          std::int64_t nv, std::int64_t width, double eps, bool transposed, bool tiled,
+                                          bool verify, const tensor::Tensor& addresses, bool project_output) {
+    const std::array<const tensor::Tensor*, 10> tensors{&qkv,       &gate,        &alpha,   &beta,  &convolution,
+                                                        &recurrent, &conv_weight, &dt_bias, &a_log, &norm};
     for (const auto* tensor : tensors)
-        if (!tensor->defined() || !tensor->representation<DenseTensor>() || tensor->is_encoded())
+        if (!tensor->defined() || !tensor->representation<tensor::DenseTensor>() || tensor->is_encoded())
             return std::nullopt;
-    const auto* out = out_weight.representation<GgmlQuantizedTensor>();
+    const auto* out = out_weight.representation<encoding::GgmlQuantizedTensor>();
     const auto& x = dense(qkv);
-    if (!x.is_cuda() || !out_weight.defined() || out_weight.representation<ShardedTensor>() ||
+    if (!x.is_cuda() || !out_weight.defined() || out_weight.representation<weights::ShardedTensor>() ||
         cuda::Executor::current().mmq().mode != KlMmqMode::Default || (width != 32 && width != 64 && width != 128) ||
         nk <= 0 || nv <= 0 || nv % nk || nk > (std::numeric_limits<int>::max() / width - nv) / 2 ||
         !std::isfinite(eps) || eps <= 0 || x.dim() != 3 || x.size(0) <= 0 ||
@@ -933,16 +942,16 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     const auto batch = x.size(0), tokens = x.size(1), channels = (2 * nk + nv) * width;
     const bool independent = addresses.defined();
     const auto state_batch = independent ? 1 : batch;
-    if (independent && (!addresses.representation<DenseTensor>() || addresses.device() != x.device() ||
-                        addresses.scalar_type() != kInt64 || addresses.dim() != 2 || addresses.size(0) != batch ||
-                        addresses.size(1) != 3))
+    if (independent && (!addresses.representation<tensor::DenseTensor>() || addresses.device() != x.device() ||
+                        addresses.scalar_type() != tensor::kInt64 || addresses.dim() != 2 ||
+                        addresses.size(0) != batch || addresses.size(1) != 3))
         return std::nullopt;
-    const auto real = [&](const DenseTensor& t) {
-        return t.is_cuda() && t.device() == x.device() && t.is_contiguous() && t.scalar_type() == kFloat32;
+    const auto real = [&](const tensor::DenseTensor& t) {
+        return t.is_cuda() && t.device() == x.device() && t.is_contiguous() && t.scalar_type() == tensor::kFloat32;
     };
     if (x.size(2) != channels || x.stride(2) != 1 || (verify ? x.stride(1) < channels : x.stride(0) < channels) ||
-        (x.scalar_type() != kFloat16 && x.scalar_type() != kFloat32) || !real(conv) || !real(state) || !real(weight) ||
-        !real(dt) || !real(log) || !real(scale) || conv.dim() != 3 || conv.size(1) < 1 ||
+        (x.scalar_type() != tensor::kFloat16 && x.scalar_type() != tensor::kFloat32) || !real(conv) || !real(state) ||
+        !real(weight) || !real(dt) || !real(log) || !real(scale) || conv.dim() != 3 || conv.size(1) < 1 ||
         conv.sizes().vec() != std::vector<std::int64_t>({state_batch, conv.size(1), channels}) ||
         state.sizes().vec() != std::vector<std::int64_t>({state_batch, nv, width, width}) || dt.numel() != nv ||
         log.numel() != nv || scale.numel() != width)
@@ -961,23 +970,18 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         a.sizes().vec() != std::vector<std::int64_t>({batch, tokens, nv}) || b.sizes() != a.sizes() ||
         z.stride(2) != 1 || (verify ? z.stride(1) <= 0 : z.stride(0) < nv * width) || a.stride(1) <= 0 ||
         a.stride(2) <= 0 || b.stride(1) <= 0 || b.stride(2) <= 0 || z.scalar_type() != a.scalar_type() ||
-        a.scalar_type() != b.scalar_type() || (a.scalar_type() != kFloat16 && a.scalar_type() != kFloat32))
+        a.scalar_type() != b.scalar_type() ||
+        (a.scalar_type() != tensor::kFloat16 && a.scalar_type() != tensor::kFloat32))
         return std::nullopt;
     const bool quantized = project_output && out && !cuda::gguf::original_input(*out);
     const bool position_major = verify && quantized && cuda::gguf::position_major_q8(*out, batch * tokens);
     const int tiles = verify ? 0 : gdn_decode_tiles(x.get_device(), batch, nv);
-    DenseTensor workspace;
+    tensor::DenseTensor workspace;
     if (!independent && tiles > 1) {
         const std::array shape{batch, nv, width + 1};
         if (decode_workspace && real(dense(decode_workspace)) &&
-            dense(decode_workspace).sizes() == IntArrayRef(shape)) {
+            dense(decode_workspace).sizes() == tensor::IntArrayRef(shape)) {
             workspace = dense(decode_workspace);
-            if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                static std::atomic<bool> reported{};
-                if (!reported.exchange(true))
-                    std::fprintf(stderr, "native_gdn_decode_workspace actual_match=1 reuse=1 bytes=%zu\n",
-                                 workspace.nbytes());
-            }
         } else {
             cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
             const auto stream = cuda::current_stream(x.get_device()).stream();
@@ -989,68 +993,64 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
             }
         }
     }
-    auto result = verify ? gdn_verify_window_cuda(x, z, a, b, conv, state, weight, dt, log, scale, nk, nv, eps, eps,
-                                                  true, false, transposed, tiled, quantized, position_major,
-                                                  independent ? dense(addresses) : DenseTensor{}, independent)
-                         : gdn_decode_core_cuda(x, z, a, b, conv, state, weight, dt, log, scale, nk, nv, width, eps,
-                                                eps, true, false, transposed, workspace, true,
-                                                independent ? dense(addresses) : DenseTensor{}, tiled, quantized);
-    Tensor output = quantized ? owner(cuda::gguf::project_q8(*out, result[0], batch * tokens, kFloat32, position_major))
-                              : owner(std::move(result[0]));
+    auto result = verify
+                      ? gdn_verify_window_cuda(x, z, a, b, conv, state, weight, dt, log, scale, nk, nv, eps, eps, true,
+                                               false, transposed, tiled, quantized, position_major,
+                                               independent ? dense(addresses) : tensor::DenseTensor{}, independent)
+                      : gdn_decode_core_cuda(x, z, a, b, conv, state, weight, dt, log, scale, nk, nv, width, eps, eps,
+                                             true, false, transposed, workspace, true,
+                                             independent ? dense(addresses) : tensor::DenseTensor{}, tiled, quantized);
+    tensor::Tensor output =
+        quantized ? owner(cuda::gguf::project_q8(*out, result[0], batch * tokens, tensor::kFloat32, position_major))
+                  : owner(std::move(result[0]));
     if (project_output && !quantized)
         output = project(output, out_weight);
     if (!independent && result[1].data_ptr() != conv.data_ptr())
         conv.copy_(result[1]);
-    if (independent && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-        static thread_local std::pair<std::int64_t, std::int64_t> last_reported{};
-        const auto shape = std::pair{batch, tokens};
-        if (std::exchange(last_reported, shape) != shape)
-            std::fprintf(stderr, "native_gdn_independent_decode actual_match=1 rows=%lld tokens=%lld tiles=%d\n",
-                         static_cast<long long>(batch), static_cast<long long>(tokens), tiles);
-    }
-    return LinearDecode{std::move(output), verify ? owner(std::move(result[3])) : Tensor{},
-                        verify && !independent ? owner(std::move(result[2])) : Tensor{}};
+    return LinearDecode{std::move(output), verify ? owner(std::move(result[3])) : tensor::Tensor{},
+                        verify && !independent ? owner(std::move(result[2])) : tensor::Tensor{}};
 }
 
-void linear_replay(Tensor& convolution, Tensor& recurrent, const Tensor& qkv, const Tensor& updates,
-                   std::int64_t retained, bool transposed) {
+void linear_replay(tensor::Tensor& convolution, tensor::Tensor& recurrent, const tensor::Tensor& qkv,
+                   const tensor::Tensor& updates, std::int64_t retained, bool transposed) {
     auto& conv = dense(convolution);
     auto& state = dense(recurrent);
     if (!try_gdn_replay_updates_cuda(dense(qkv), dense(updates), conv, state, conv, state, retained, transposed))
         throw std::invalid_argument("invalid linear-attention recorded replay");
 }
 
-bool linear_replay_prefix(Tensor&, Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
-                          const Tensor&, std::int64_t, std::int64_t, std::int64_t, std::int64_t, double, std::int64_t,
-                          bool, bool) {
+bool linear_replay_prefix(tensor::Tensor&, tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                          const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                          std::int64_t, std::int64_t, std::int64_t, std::int64_t, double, std::int64_t, bool, bool) {
     return false;
 }
 
-void prepare_linear_kernels(const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&, std::int64_t,
-                            std::int64_t, std::int64_t, double, bool) {}
+void prepare_linear_kernels(const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                            const tensor::Tensor&, std::int64_t, std::int64_t, std::int64_t, double, bool) {}
 
-Tensor materialize(const ScaledProjection& product) {
+tensor::Tensor materialize(const ScaledProjection& product) {
     return owner(cuda::gguf::gguf_prefill_materialize(
         {dense(product.values), dense(product.row_exponents), dense(product.column_exponents)}));
 }
 
-static cuda::gguf::GgufPrefillProduct prefill_product(const Tensor& weight, const DenseTensor& input,
-                                                      const DenseTensor& input_exponents = {}) {
+static cuda::gguf::GgufPrefillProduct prefill_product(const tensor::Tensor& weight, const tensor::DenseTensor& input,
+                                                      const tensor::DenseTensor& input_exponents = {}) {
     try {
-        if (const auto* ggml = weight.representation<GgmlQuantizedTensor>())
+        if (const auto* ggml = weight.representation<encoding::GgmlQuantizedTensor>())
             return cuda::gguf::gguf_prefill_product(*ggml, input, input_exponents);
         if (const auto* tq = weight.representation<encoding::TqTensor>())
             return cuda::tq::prefill_product(*tq, input, input_exponents);
         return {};
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         return {};
     }
 }
 
-std::vector<Tensor> project_scaled_prefix(const DenseTensor& input, std::span<const Tensor> weights,
-                                          const ProjectionOverride& projection, ScaledProjection& scaled) {
+std::vector<tensor::Tensor> project_scaled_prefix(const tensor::DenseTensor& input,
+                                                  std::span<const tensor::Tensor> weights,
+                                                  const ProjectionOverride& projection, ScaledProjection& scaled) {
     scaled = {};
-    if (weights.size() < 2 || !input.is_cuda() || !input.is_contiguous() || input.scalar_type() != kFloat32 ||
+    if (weights.size() < 2 || !input.is_cuda() || !input.is_contiguous() || input.scalar_type() != tensor::kFloat32 ||
         cuda::Executor::current().mmq().mode != KlMmqMode::Default || cuda::DecodeWindow::recording() ||
         cuda::GraphAllocationPlan::warming())
         return {};
@@ -1064,7 +1064,7 @@ std::vector<Tensor> project_scaled_prefix(const DenseTensor& input, std::span<co
         if (!result.empty())
             return result;
     }
-    Tensor first;
+    tensor::Tensor first;
     if (projection.function)
         first = projection.function(input, weights.front());
     if (!first) {
@@ -1082,21 +1082,24 @@ std::vector<Tensor> project_scaled_prefix(const DenseTensor& input, std::span<co
     return result;
 }
 
-std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, const Tensor& gate,
-                                                    const ScaledProjection& scaled_gate, const Tensor& linear_norm,
-                                                    const Tensor& out_weight, const Tensor& residual,
-                                                    const Tensor& ffn_norm, double eps, double offset) {
+std::optional<std::array<tensor::Tensor, 2>>
+linear_readout(const tensor::Tensor& attended, const tensor::Tensor& gate, const ScaledProjection& scaled_gate,
+               const tensor::Tensor& linear_norm, const tensor::Tensor& out_weight, const tensor::Tensor& residual,
+               const tensor::Tensor& ffn_norm, double eps, double offset) {
     if (!residual.is_cuda() || !residual.is_contiguous() || residual.dim() != 3 || !out_weight ||
         out_weight.dim() != 2 || out_weight.device() != residual.device() ||
-        !(out_weight.representation<GgmlQuantizedTensor>() || out_weight.representation<encoding::TqTensor>() ||
-          out_weight.representation<NintTensor>() || out_weight.representation<NvqTensor>()) ||
-        residual.scalar_type() != kFloat16 || residual.size(1) < 512 || out_weight.size(0) != residual.size(2) ||
-        !ffn_norm.defined() || ffn_norm.dim() < 1 || !ffn_norm.is_contiguous() ||
-        ffn_norm.device() != residual.device() || ffn_norm.scalar_type() != kFloat32 ||
-        ffn_norm.numel() != residual.size(2) || ffn_norm.size(-1) != residual.size(2) || !std::isfinite(float(eps)) ||
-        float(eps) <= 0 || !std::isfinite(float(offset)))
+        !(out_weight.representation<encoding::GgmlQuantizedTensor>() ||
+          out_weight.representation<encoding::TqTensor>() || out_weight.representation<encoding::NintTensor>() ||
+          out_weight.representation<encoding::NvqTensor>()) ||
+        residual.scalar_type() != tensor::kFloat16 || residual.size(1) < 512 ||
+        out_weight.size(0) != residual.size(2) || !ffn_norm.defined() || ffn_norm.dim() < 1 ||
+        !ffn_norm.is_contiguous() || ffn_norm.device() != residual.device() ||
+        ffn_norm.scalar_type() != tensor::kFloat32 || ffn_norm.numel() != residual.size(2) ||
+        ffn_norm.size(-1) != residual.size(2) || !std::isfinite(float(eps)) || float(eps) <= 0 ||
+        !std::isfinite(float(offset)))
         return std::nullopt;
-    if (const auto* ggml = out_weight.representation<GgmlQuantizedTensor>(); ggml && cuda::gguf::original_input(*ggml))
+    if (const auto* ggml = out_weight.representation<encoding::GgmlQuantizedTensor>();
+        ggml && cuda::gguf::original_input(*ggml))
         return std::nullopt;
     auto& executor = cuda::Executor::current();
     if (executor.mmq().mode != KlMmqMode::Default || executor.options().dense.fp32_residual)
@@ -1117,8 +1120,8 @@ std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, cons
                                                      dense(scaled_gate.column_exponents)}
                     : cuda::gguf::GgufPrefillProduct{};
     try {
-        const auto [packed, exponents] =
-            cuda::gguf::pack_rms_gated_input(y, gate ? dense(gate) : DenseTensor{}, norm, eps, true, gate_product);
+        const auto [packed, exponents] = cuda::gguf::pack_rms_gated_input(y, gate ? dense(gate) : tensor::DenseTensor{},
+                                                                          norm, eps, true, gate_product);
         if (!packed.defined())
             return std::nullopt;
         auto product = prefill_product(out_weight, packed, exponents);
@@ -1127,20 +1130,21 @@ std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, cons
         assert(product.values.size(0) == packed.size(0) && product.values.size(1) == skip.size(-1));
         auto pair =
             cuda::gguf::gguf_prefill_acc_rms(product, skip.reshape({-1, skip.size(-1)}), dense(ffn_norm), eps, offset);
-        return std::array<Tensor, 2>{owner(pair[0].reshape(skip.sizes())), owner(pair[1].reshape(skip.sizes()))};
-    } catch (const ResourceExhausted&) {
+        return std::array<tensor::Tensor, 2>{owner(pair[0].reshape(skip.sizes())),
+                                             owner(pair[1].reshape(skip.sizes()))};
+    } catch (const engine::ResourceExhausted&) {
         return std::nullopt;
     }
 }
 
-std::vector<Tensor> project_group_rms(const Tensor& input, const Tensor& norm, std::span<const Tensor> group,
-                                      double eps, double offset, Tensor& normalized,
-                                      std::span<ScaledProjection> scaled) {
+std::vector<tensor::Tensor> project_group_rms(const tensor::Tensor& input, const tensor::Tensor& norm,
+                                              std::span<const tensor::Tensor> group, double eps, double offset,
+                                              tensor::Tensor& normalized, std::span<ScaledProjection> scaled) {
     for (auto& product : scaled)
         product = {};
     if (!input.defined() || !norm.defined() || !input.is_cuda() || input.dim() < 1 ||
-        !input.representation<DenseTensor>() || !norm.representation<DenseTensor>() || input.is_encoded() ||
-        norm.is_encoded() || input.size(-1) <= 0 || group.empty() ||
+        !input.representation<tensor::DenseTensor>() || !norm.representation<tensor::DenseTensor>() ||
+        input.is_encoded() || norm.is_encoded() || input.size(-1) <= 0 || group.empty() ||
         cuda::Executor::current().mmq().mode != KlMmqMode::Default)
         return {};
     const auto& x = dense(input);
@@ -1150,9 +1154,9 @@ std::vector<Tensor> project_group_rms(const Tensor& input, const Tensor& norm, s
     if (!x.is_contiguous() || scale.dim() < 1 || scale.size(-1) != width || !std::isfinite(float(eps)) ||
         float(eps) <= 0 || !std::isfinite(float(offset)) || (rows > 32 && rows < 512))
         return {};
-    std::vector<GgmlQuantizedTensor> short_weights;
+    std::vector<encoding::GgmlQuantizedTensor> short_weights;
     for (const auto& weight : group) {
-        if (const auto* gguf = weight.representation<GgmlQuantizedTensor>()) {
+        if (const auto* gguf = weight.representation<encoding::GgmlQuantizedTensor>()) {
             if (gguf->neuron_len != width || gguf->packed.device() != x.device() || cuda::gguf::original_input(*gguf))
                 return {};
             if (rows <= 32)
@@ -1160,11 +1164,11 @@ std::vector<Tensor> project_group_rms(const Tensor& input, const Tensor& norm, s
             continue;
         }
         if (rows <= 32 || !weight || weight.dim() != 2 || weight.size(1) != width || weight.device() != x.device() ||
-            !(weight.representation<encoding::TqTensor>() || weight.representation<NintTensor>() ||
-              weight.representation<NvqTensor>()))
+            !(weight.representation<encoding::TqTensor>() || weight.representation<encoding::NintTensor>() ||
+              weight.representation<encoding::NvqTensor>()))
             return {};
     }
-    DenseTensor value;
+    tensor::DenseTensor value;
     if (rows <= 32) {
         auto prepared = cuda::gguf::prepare_rms_input(short_weights, x, scale, eps, offset, value);
         if (prepared.shape.empty())
@@ -1184,19 +1188,19 @@ std::vector<Tensor> project_group_rms(const Tensor& input, const Tensor& norm, s
     std::unique_ptr<cuda::gguf::GgufPrefillInputScope> scope;
     try {
         scope = cuda::gguf::GgufPrefillInputScope::prepare_rms(x.reshape({rows, width}), scale, eps, offset, value);
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         return {};
     }
     if (!scope)
         return {};
-    assert(value.scalar_type() == kFloat32);
+    assert(value.scalar_type() == tensor::kFloat32);
     auto shape = x.sizes().vec();
     std::size_t prefix = 0;
     auto& executor = cuda::Executor::current();
     if (!scaled.empty() && executor.mode().linear.fused_conv) {
         const auto limit = std::min({scaled.size(), group.size(), std::size_t{2}});
         for (; prefix < limit; ++prefix) {
-            if (prefix == 1 && (x.scalar_type() != kFloat16 || executor.fp32_residual()))
+            if (prefix == 1 && (x.scalar_type() != tensor::kFloat16 || executor.fp32_residual()))
                 break;
             auto product = prefill_product(group[prefix], value);
             if (!product.defined())
@@ -1205,7 +1209,7 @@ std::vector<Tensor> project_group_rms(const Tensor& input, const Tensor& norm, s
                               owner(std::move(product.column_exponents))};
         }
     }
-    std::vector<Tensor> result(group.size());
+    std::vector<tensor::Tensor> result(group.size());
     auto projector = executor.projector(cuda::Executor::current_ffn());
     for (auto index = prefix; index < group.size(); ++index) {
         auto out = projector.run(group[index], value);
@@ -1216,14 +1220,16 @@ std::vector<Tensor> project_group_rms(const Tensor& input, const Tensor& norm, s
     return result;
 }
 
-std::optional<std::vector<Tensor>> linear_shared(const Tensor& input_tensor, std::span<const Tensor> qkv,
-                                                 const Tensor& z, std::span<const Tensor> ab) {
+std::optional<std::vector<tensor::Tensor>> linear_shared(const tensor::Tensor& input_tensor,
+                                                         std::span<const tensor::Tensor> qkv, const tensor::Tensor& z,
+                                                         std::span<const tensor::Tensor> ab) {
     const auto& value = dense(input_tensor);
     input(value);
     if (!value.is_cuda() || !cuda::Executor::current().mode().linear.shared_input || qkv.size() != 2)
         return std::nullopt;
-    std::vector<Tensor> projections{qkv[0], qkv[1], z};
-    if (ab.size() == 2 && ab[0].representation<ShardedTensor>() && ab[1].representation<ShardedTensor>()) {
+    std::vector<tensor::Tensor> projections{qkv[0], qkv[1], z};
+    if (ab.size() == 2 && ab[0].representation<weights::ShardedTensor>() &&
+        ab[1].representation<weights::ShardedTensor>()) {
         projections.push_back(ab[0]);
         projections.push_back(ab[1]);
     }
@@ -1234,11 +1240,12 @@ std::optional<std::vector<Tensor>> linear_shared(const Tensor& input_tensor, std
     });
 }
 
-Tensor silu_project(const Tensor& input_tensor, const Tensor& gate_tensor, const Tensor& weight) {
+tensor::Tensor silu_project(const tensor::Tensor& input_tensor, const tensor::Tensor& gate_tensor,
+                            const tensor::Tensor& weight) {
     compatible(input_tensor, gate_tensor);
     const auto& value = dense(input_tensor);
     const auto& gate = dense(gate_tensor);
-    if (const auto* w = weight.representation<DenseTensor>(); w && !w->is_encoded()) {
+    if (const auto* w = weight.representation<tensor::DenseTensor>(); w && !w->is_encoded()) {
         compatible(input_tensor, weight);
         if (value.dim() == 0 || value.sizes() != gate.sizes() || w->dim() != 2 || value.size(-1) != w->size(1))
             throw std::invalid_argument("dense gated projection geometry mismatch");
@@ -1251,7 +1258,8 @@ Tensor silu_project(const Tensor& input_tensor, const Tensor& gate_tensor, const
                      .projector(cuda::Executor::current_ffn())
                      .gated(weight, value, gate, InputGateMode::Silu));
 }
-Tensor sigmoid_project(const Tensor& value_tensor, const Tensor& gate_tensor, const ::tyloi::Tensor& weight) {
+tensor::Tensor sigmoid_project(const tensor::Tensor& value_tensor, const tensor::Tensor& gate_tensor,
+                               const tensor::Tensor& weight) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     const auto& gate = ::tyloi::ops::dense(gate_tensor);
     compatible(value, gate);

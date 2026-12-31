@@ -17,8 +17,8 @@
 namespace tyloi::metal::ops {
 namespace {
 
-const mlx::core::array& input(const Tensor& value) {
-    if (!value.defined() || value.device() != Device{DeviceType::metal, 0} || value.is_encoded()) {
+const mlx::core::array& input(const tensor::Tensor& value) {
+    if (!value.defined() || value.device() != tensor::Device{tensor::DeviceType::metal, 0} || value.is_encoded()) {
         throw std::invalid_argument("expected a defined, unencoded Metal 0 tensor");
     }
     return metal::as_array(value);
@@ -38,12 +38,13 @@ int dimension(std::int64_t dim, std::size_t rank) {
 mlx::core::Stream gpu_stream() { return mlx::core::default_stream(mlx::core::Device::gpu); }
 
 mlx::core::array arithmetic_scalar(const mlx::core::array& value, double number);
-void write_result(Tensor& value, mlx::core::array result);
+void write_result(tensor::Tensor& value, mlx::core::array result);
 
-mlx::core::Shape checked_shape(std::span<const std::int64_t> shape, const TensorOptions& options) {
-    if (!options.has_device() || options.target_device() != Device{DeviceType::metal, 0} || options.pinned())
+mlx::core::Shape checked_shape(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
+    if (!options.has_device() || options.target_device() != tensor::Device{tensor::DeviceType::metal, 0} ||
+        options.pinned())
         throw std::invalid_argument("Metal allocation requires unpinned Metal 0 options");
-    if (shape.size() > kMaximumTensorRank)
+    if (shape.size() > tensor::kMaximumTensorRank)
         throw std::invalid_argument("tensor rank exceeds maximum");
     mlx::core::Shape result;
     result.reserve(shape.size());
@@ -53,7 +54,7 @@ mlx::core::Shape checked_shape(std::span<const std::int64_t> shape, const Tensor
         result.push_back(static_cast<int>(extent));
     }
     (void)metal::dtype(options.scalar_type());
-    (void)make_contiguous_view(nullptr, shape, options.scalar_type(), options.target_device()).nbytes();
+    (void)tensor::make_contiguous_view(nullptr, shape, options.scalar_type(), options.target_device()).nbytes();
     return result;
 }
 
@@ -148,7 +149,7 @@ kernel void tylo_zero_bytes(device uchar* destination [[buffer(0)]],
     bool zero_;
 };
 
-void write(Tensor& destination, const Tensor* source) {
+void write(tensor::Tensor& destination, const tensor::Tensor* source) {
     const auto& target = input(destination);
     if (!destination.is_contiguous())
         throw std::invalid_argument("Metal buffer write requires contiguous destination");
@@ -170,26 +171,35 @@ void write(Tensor& destination, const Tensor* source) {
 
 } // namespace
 
-Tensor empty(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::Tensor empty(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
     (void)checked_shape(shape, options);
     return metal::allocate(shape, options.scalar_type());
 }
 
-template <class T> Tensor tensor_values(std::span<const T> values, Device target, ScalarType type) {
-    if (target != Device{DeviceType::metal, 0})
+template <class T>
+tensor::Tensor tensor_values(std::span<const T> values, tensor::Device target, tensor::ScalarType type) {
+    if (target != tensor::Device{tensor::DeviceType::metal, 0})
         throw std::invalid_argument("expected Metal 0 target");
     if (values.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         throw std::overflow_error("Metal tensor extent exceeds int32 limit");
     const std::int64_t shape[]{static_cast<std::int64_t>(values.size())};
     return metal::copy_from_host(values.data(), shape, type);
 }
-Tensor tensor(std::span<const float> values, Device target) { return tensor_values(values, target, kFloat32); }
-Tensor tensor(std::span<const std::int32_t> values, Device target) { return tensor_values(values, target, kInt32); }
-Tensor tensor(std::span<const std::int64_t> values, Device target) { return tensor_values(values, target, kInt64); }
-Tensor tensor(std::span<const std::uint8_t> values, Device target) { return tensor_values(values, target, kUInt8); }
+tensor::Tensor tensor(std::span<const float> values, tensor::Device target) {
+    return tensor_values(values, target, tensor::kFloat32);
+}
+tensor::Tensor tensor(std::span<const std::int32_t> values, tensor::Device target) {
+    return tensor_values(values, target, tensor::kInt32);
+}
+tensor::Tensor tensor(std::span<const std::int64_t> values, tensor::Device target) {
+    return tensor_values(values, target, tensor::kInt64);
+}
+tensor::Tensor tensor(std::span<const std::uint8_t> values, tensor::Device target) {
+    return tensor_values(values, target, tensor::kUInt8);
+}
 
-Tensor arange(std::int64_t first, std::int64_t last, Device target) {
-    if (target != Device{DeviceType::metal, 0})
+tensor::Tensor arange(std::int64_t first, std::int64_t last, tensor::Device target) {
+    if (target != tensor::Device{tensor::DeviceType::metal, 0})
         throw std::invalid_argument("expected Metal 0 target");
     const auto count = last > first ? static_cast<__int128>(last) - first : 0;
     if (count > std::numeric_limits<int>::max())
@@ -199,22 +209,22 @@ Tensor arange(std::int64_t first, std::int64_t last, Device target) {
     return metal::tensor(mlx::core::add(offsets, mlx::core::array(first, mlx::core::int64), stream));
 }
 
-Tensor full(std::span<const std::int64_t> shape, std::int64_t value, Device target) {
-    auto sizes = checked_shape(shape, TensorOptions().dtype(kInt64).device(target));
+tensor::Tensor full(std::span<const std::int64_t> shape, std::int64_t value, tensor::Device target) {
+    auto sizes = checked_shape(shape, tensor::TensorOptions().dtype(tensor::kInt64).device(target));
     return metal::tensor(
         mlx::core::full(std::move(sizes), mlx::core::array(value, mlx::core::int64), mlx::core::int64, gpu_stream()));
 }
 
-Tensor zeros(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::Tensor zeros(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
     (void)checked_shape(shape, options);
     auto result = metal::allocate(shape, options.scalar_type());
     fill(result, 0);
     return result;
 }
 
-void copy_into(Tensor destination, const Tensor& source) {
-    if (source.device() == Device{DeviceType::cpu, 0}) {
-        auto staging = metal::copy(source, Device{DeviceType::metal, 0});
+void copy_into(tensor::Tensor destination, const tensor::Tensor& source) {
+    if (source.device() == tensor::Device{tensor::DeviceType::cpu, 0}) {
+        auto staging = metal::copy(source, tensor::Device{tensor::DeviceType::metal, 0});
         write(destination, &staging);
     } else {
         write(destination, &source);
@@ -222,7 +232,7 @@ void copy_into(Tensor destination, const Tensor& source) {
     metal::submit_write({input(destination)});
 }
 
-void fill(Tensor& value, double number) {
+void fill(tensor::Tensor& value, double number) {
     if (number == 0) {
         write(value, nullptr);
         return;
@@ -233,14 +243,14 @@ void fill(Tensor& value, double number) {
     write_result(value, std::move(result));
 }
 
-Tensor copy(const Tensor& value, Device target) { return metal::copy(value, target); }
+tensor::Tensor copy(const tensor::Tensor& value, tensor::Device target) { return metal::copy(value, target); }
 
-Tensor clone(const Tensor& value) {
+tensor::Tensor clone(const tensor::Tensor& value) {
     const auto& source = input(value);
     return metal::tensor(metal::detached_copy(source));
 }
 
-Tensor cast(const Tensor& value, ScalarType type) {
+tensor::Tensor cast(const tensor::Tensor& value, tensor::ScalarType type) {
     const auto& source = input(value);
     if (value.scalar_type() == type)
         return value;
@@ -248,9 +258,9 @@ Tensor cast(const Tensor& value, ScalarType type) {
     return metal::tensor(mlx::core::astype(source, target));
 }
 
-Tensor reshape(const Tensor& value, std::span<const std::int64_t> shape) {
+tensor::Tensor reshape(const tensor::Tensor& value, std::span<const std::int64_t> shape) {
     const auto& source = input(value);
-    if (shape.size() > kMaximumTensorRank)
+    if (shape.size() > tensor::kMaximumTensorRank)
         throw std::invalid_argument("tensor rank exceeds maximum");
     mlx::core::Shape target;
     target.reserve(shape.size());
@@ -264,14 +274,15 @@ Tensor reshape(const Tensor& value, std::span<const std::int64_t> shape) {
     return metal::tensor(mlx::core::reshape(source, target));
 }
 
-Tensor transpose(const Tensor& value, std::int64_t first, std::int64_t second) {
+tensor::Tensor transpose(const tensor::Tensor& value, std::int64_t first, std::int64_t second) {
     const auto& source = input(value);
     const auto a = dimension(first, source.ndim());
     const auto b = dimension(second, source.ndim());
     return metal::tensor(mlx::core::swapaxes(source, a, b));
 }
 
-Tensor slice(const Tensor& value, std::int64_t dim, std::int64_t start, std::int64_t end, std::int64_t step) {
+tensor::Tensor slice(const tensor::Tensor& value, std::int64_t dim, std::int64_t start, std::int64_t end,
+                     std::int64_t step) {
     const auto& source = input(value);
     if (step <= 0 || step > std::numeric_limits<int>::max())
         throw std::invalid_argument("Metal slice requires a positive int32 step");
@@ -289,14 +300,15 @@ Tensor slice(const Tensor& value, std::int64_t dim, std::int64_t start, std::int
     return metal::tensor(mlx::core::slice(source, starts, stops, strides));
 }
 
-Tensor contiguous(const Tensor& value) {
+tensor::Tensor contiguous(const tensor::Tensor& value) {
     const auto& source = input(value);
     if (value.is_contiguous())
         return value;
     return metal::tensor(mlx::core::contiguous(source));
 }
 
-Tensor update_slice(const Tensor& destination, const Tensor& source, std::int64_t dim, std::int64_t start) {
+tensor::Tensor update_slice(const tensor::Tensor& destination, const tensor::Tensor& source, std::int64_t dim,
+                            std::int64_t start) {
     const auto& target = input(destination);
     const auto& values = input(source);
     if (target.ndim() != values.ndim() || target.dtype() != values.dtype())
@@ -316,7 +328,7 @@ Tensor update_slice(const Tensor& destination, const Tensor& source, std::int64_
     return metal::tensor(mlx::core::slice_update(target, values, begin, end, gpu_stream()));
 }
 
-Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
+tensor::Tensor cat(std::span<const tensor::Tensor> values, std::int64_t dim) {
     if (values.empty())
         throw std::invalid_argument("Metal cat requires at least one tensor");
     const auto& first = input(values.front());
@@ -339,7 +351,7 @@ Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
     return metal::tensor(mlx::core::concatenate(std::move(arrays), axis, gpu_stream()));
 }
 
-Tensor index_select(const Tensor& value, std::int64_t dim, const Tensor& indices) {
+tensor::Tensor index_select(const tensor::Tensor& value, std::int64_t dim, const tensor::Tensor& indices) {
     const auto& source = input(value);
     const auto& selected = input(indices);
     const auto axis = dimension(dim, source.ndim());
@@ -348,7 +360,7 @@ Tensor index_select(const Tensor& value, std::int64_t dim, const Tensor& indices
     return metal::tensor(mlx::core::take(source, selected, axis, gpu_stream()));
 }
 
-void index_copy(Tensor& value, std::int64_t dim, const Tensor& indices, const Tensor& source) {
+void index_copy(tensor::Tensor& value, std::int64_t dim, const tensor::Tensor& indices, const tensor::Tensor& source) {
     const auto& target = input(value);
     const auto& selected = input(indices);
     const auto& updates = input(source);
@@ -372,32 +384,32 @@ void index_copy(Tensor& value, std::int64_t dim, const Tensor& indices, const Te
     write_result(value, std::move(result));
 }
 
-Tensor add(const Tensor& left, const Tensor& right) {
+tensor::Tensor add(const tensor::Tensor& left, const tensor::Tensor& right) {
     return metal::tensor(mlx::core::add(input(left), input(right), gpu_stream()));
 }
-Tensor multiply(const Tensor& left, const Tensor& right) {
+tensor::Tensor multiply(const tensor::Tensor& left, const tensor::Tensor& right) {
     return metal::tensor(mlx::core::multiply(input(left), input(right), gpu_stream()));
 }
-Tensor matmul(const Tensor& left, const Tensor& right) {
+tensor::Tensor matmul(const tensor::Tensor& left, const tensor::Tensor& right) {
     return metal::tensor(mlx::core::matmul(input(left), input(right), gpu_stream()));
 }
-Tensor add(const Tensor& value, std::int64_t offset) {
+tensor::Tensor add(const tensor::Tensor& value, std::int64_t offset) {
     const auto& x = input(value);
     return metal::tensor(mlx::core::astype(mlx::core::add(x, mlx::core::array(offset, mlx::core::int64), gpu_stream()),
                                            x.dtype(), gpu_stream()));
 }
 // MLX scalar arithmetic uses FP32; results retain the activation dtype.
-Tensor divide(const Tensor& value, double number) {
+tensor::Tensor divide(const tensor::Tensor& value, double number) {
     const auto& x = input(value);
     return metal::tensor(mlx::core::astype(
         mlx::core::divide(x, mlx::core::array(static_cast<float>(number)), gpu_stream()), x.dtype(), gpu_stream()));
 }
-Tensor scale(const Tensor& value, double number) {
+tensor::Tensor scale(const tensor::Tensor& value, double number) {
     const auto& x = input(value);
     return metal::tensor(mlx::core::astype(
         mlx::core::multiply(x, mlx::core::array(static_cast<float>(number)), gpu_stream()), x.dtype(), gpu_stream()));
 }
-Tensor softcap(const Tensor& value, double number) {
+tensor::Tensor softcap(const tensor::Tensor& value, double number) {
     const auto& x = input(value);
     if (!(number > 0))
         return value;
@@ -408,7 +420,7 @@ Tensor softcap(const Tensor& value, double number) {
         mlx::core::astype(mlx::core::multiply(capped, mlx::core::array(static_cast<float>(number)), gpu_stream()),
                           x.dtype(), gpu_stream()));
 }
-Tensor gelu(const Tensor& value, bool approximate) {
+tensor::Tensor gelu(const tensor::Tensor& value, bool approximate) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     const auto xf = mlx::core::astype(x, mlx::core::float32, stream);
@@ -430,47 +442,49 @@ Tensor gelu(const Tensor& value, bool approximate) {
                                               mlx::core::add(mlx::core::array(1.0f), factor, stream), stream),
                           x.dtype(), stream));
 }
-Tensor silu(const Tensor& value) {
+tensor::Tensor silu(const tensor::Tensor& value) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     return metal::tensor(
         mlx::core::astype(mlx::core::multiply(x, mlx::core::sigmoid(x, stream), stream), x.dtype(), stream));
 }
-Tensor relu_squared(const Tensor& value) {
+tensor::Tensor relu_squared(const tensor::Tensor& value) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     return metal::tensor(mlx::core::astype(
         mlx::core::square(mlx::core::maximum(x, mlx::core::array(0), stream), stream), x.dtype(), stream));
 }
-Tensor abs(const Tensor& value) {
+tensor::Tensor abs(const tensor::Tensor& value) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     return metal::tensor(mlx::core::astype(mlx::core::abs(x, stream), x.dtype(), stream));
 }
-Tensor square(const Tensor& value) {
+tensor::Tensor square(const tensor::Tensor& value) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     return metal::tensor(mlx::core::astype(mlx::core::square(x, stream), x.dtype(), stream));
 }
-Tensor exp(const Tensor& value) {
+tensor::Tensor exp(const tensor::Tensor& value) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     return metal::tensor(mlx::core::astype(mlx::core::exp(x, stream), x.dtype(), stream));
 }
-Tensor sqrt(const Tensor& value) {
+tensor::Tensor sqrt(const tensor::Tensor& value) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     return metal::tensor(mlx::core::astype(mlx::core::sqrt(x, stream), x.dtype(), stream));
 }
-Tensor logical_not(const Tensor& value) { return metal::tensor(mlx::core::logical_not(input(value), gpu_stream())); }
-Tensor clamp(const Tensor& value, double minimum, double maximum) {
+tensor::Tensor logical_not(const tensor::Tensor& value) {
+    return metal::tensor(mlx::core::logical_not(input(value), gpu_stream()));
+}
+tensor::Tensor clamp(const tensor::Tensor& value, double minimum, double maximum) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     return metal::tensor(mlx::core::astype(mlx::core::clip(x, mlx::core::array(static_cast<float>(minimum)),
                                                            mlx::core::array(static_cast<float>(maximum)), stream),
                                            x.dtype(), stream));
 }
-Tensor sum(const Tensor& value, std::int64_t dim, bool keepdim) {
+tensor::Tensor sum(const tensor::Tensor& value, std::int64_t dim, bool keepdim) {
     const auto& x = input(value);
     const auto axis = dimension(dim, x.ndim());
     const auto stream = gpu_stream();
@@ -482,7 +496,7 @@ Tensor sum(const Tensor& value, std::int64_t dim, bool keepdim) {
         mlx::core::sum(floating ? x : mlx::core::astype(x, mlx::core::int64, stream), axis, keepdim, stream),
         floating ? x.dtype() : mlx::core::int64, stream));
 }
-Tensor mean(const Tensor& value, std::int64_t dim, bool keepdim) {
+tensor::Tensor mean(const tensor::Tensor& value, std::int64_t dim, bool keepdim) {
     const auto& x = input(value);
     const auto axis = dimension(dim, x.ndim());
     const auto stream = gpu_stream();
@@ -492,11 +506,11 @@ Tensor mean(const Tensor& value, std::int64_t dim, bool keepdim) {
         throw std::invalid_argument("native mean requires a floating dtype");
     return metal::tensor(mlx::core::astype(mlx::core::mean(x, axis, keepdim, stream), x.dtype(), stream));
 }
-Tensor mean_groups(const Tensor& value, std::int64_t groups, ScalarType output_type) {
+tensor::Tensor mean_groups(const tensor::Tensor& value, std::int64_t groups, tensor::ScalarType output_type) {
     const auto& x = input(value);
     if (x.ndim() != 3 || groups <= 0 || x.shape(2) <= 0 || x.shape(2) % groups ||
         (x.dtype() != mlx::core::float16 && x.dtype() != mlx::core::bfloat16 && x.dtype() != mlx::core::float32) ||
-        (output_type != kFloat16 && output_type != kBFloat16 && output_type != kFloat32))
+        (output_type != tensor::kFloat16 && output_type != tensor::kBFloat16 && output_type != tensor::kFloat32))
         throw std::invalid_argument("invalid Metal grouped mean geometry or type");
     const int hidden = int(x.shape(2) / groups);
     const auto rows = x.size() / x.shape(2);
@@ -518,7 +532,7 @@ output[index] = O(total / float(groups));
                                 {{x.shape(0), x.shape(1), hidden}}, {dtype}, {int(rows * hidden), 1, 1}, {256, 1, 1},
                                 {{"O", dtype}}, std::nullopt, false, {})[0]);
 }
-Tensor amax(const Tensor& value, std::int64_t dim, bool keepdim) {
+tensor::Tensor amax(const tensor::Tensor& value, std::int64_t dim, bool keepdim) {
     const auto& x = input(value);
     const auto axis = dimension(dim, x.ndim());
     const auto stream = gpu_stream();
@@ -526,7 +540,7 @@ Tensor amax(const Tensor& value, std::int64_t dim, bool keepdim) {
         throw std::invalid_argument("cannot reduce an empty dimension");
     return metal::tensor(mlx::core::max(x, axis, keepdim, stream));
 }
-Tensor argmax(const Tensor& value, std::int64_t dim, bool keepdim) {
+tensor::Tensor argmax(const tensor::Tensor& value, std::int64_t dim, bool keepdim) {
     const auto& x = input(value);
     const auto axis = dimension(dim, x.ndim());
     const auto stream = gpu_stream();
@@ -534,7 +548,7 @@ Tensor argmax(const Tensor& value, std::int64_t dim, bool keepdim) {
         throw std::invalid_argument("cannot reduce an empty dimension");
     return metal::tensor(mlx::core::astype(mlx::core::argmax(x, axis, keepdim, stream), mlx::core::int64, stream));
 }
-Tensor all(const Tensor& value, std::int64_t dim, bool keepdim) {
+tensor::Tensor all(const tensor::Tensor& value, std::int64_t dim, bool keepdim) {
     const auto& x = input(value);
     const auto axis = dimension(dim, x.ndim());
     const auto stream = gpu_stream();
@@ -542,7 +556,7 @@ Tensor all(const Tensor& value, std::int64_t dim, bool keepdim) {
         throw std::invalid_argument("cannot reduce an empty dimension");
     return metal::tensor(mlx::core::all(x, axis, keepdim, stream));
 }
-Tensor any(const Tensor& value, std::int64_t dim, bool keepdim) {
+tensor::Tensor any(const tensor::Tensor& value, std::int64_t dim, bool keepdim) {
     const auto& x = input(value);
     const auto axis = dimension(dim, x.ndim());
     const auto stream = gpu_stream();
@@ -550,9 +564,9 @@ Tensor any(const Tensor& value, std::int64_t dim, bool keepdim) {
         throw std::invalid_argument("cannot reduce an empty dimension");
     return metal::tensor(mlx::core::any(x, axis, keepdim, stream));
 }
-Tensor expand(const Tensor& value, std::span<const std::int64_t> shape) {
+tensor::Tensor expand(const tensor::Tensor& value, std::span<const std::int64_t> shape) {
     const auto& x = input(value);
-    if (shape.size() < static_cast<std::size_t>(x.ndim()) || shape.size() > kMaximumTensorRank)
+    if (shape.size() < static_cast<std::size_t>(x.ndim()) || shape.size() > tensor::kMaximumTensorRank)
         throw std::invalid_argument("expand rank is incompatible with tensor rank");
     mlx::core::Shape sizes;
     sizes.reserve(shape.size());
@@ -575,14 +589,14 @@ Tensor expand(const Tensor& value, std::span<const std::int64_t> shape) {
     }
     return metal::tensor(mlx::core::broadcast_to(x, sizes, gpu_stream()));
 }
-Tensor unsqueeze(const Tensor& value, std::int64_t dim) {
+tensor::Tensor unsqueeze(const tensor::Tensor& value, std::int64_t dim) {
     const auto& x = input(value);
-    if (static_cast<std::size_t>(x.ndim()) >= kMaximumTensorRank)
+    if (static_cast<std::size_t>(x.ndim()) >= tensor::kMaximumTensorRank)
         throw std::invalid_argument("cannot unsqueeze this tensor");
     const auto axis = dimension(dim, x.ndim() + 1);
     return metal::tensor(mlx::core::expand_dims(x, axis, gpu_stream()));
 }
-Tensor select(const Tensor& value, std::int64_t dim, std::int64_t index) {
+tensor::Tensor select(const tensor::Tensor& value, std::int64_t dim, std::int64_t index) {
     const auto& x = input(value);
     const auto axis = dimension(dim, x.ndim());
     const auto extent = x.shape(axis);
@@ -640,14 +654,15 @@ void index_type(const mlx::core::array& indices) {
         throw std::invalid_argument("Metal indices must be int32 or int64");
 }
 
-void write_result(Tensor& value, mlx::core::array result) {
+void write_result(tensor::Tensor& value, mlx::core::array result) {
     if (!value.is_contiguous())
         throw std::invalid_argument("Metal in-place update requires contiguous destination");
     auto independent = clone(metal::tensor(std::move(result)));
     copy_into(value, independent);
 }
 
-void scatter_impl(Tensor& value, std::int64_t dim, const Tensor& indices, const Tensor& source, bool add) {
+void scatter_impl(tensor::Tensor& value, std::int64_t dim, const tensor::Tensor& indices, const tensor::Tensor& source,
+                  bool add) {
     const auto& target = input(value);
     const auto& selected = input(indices);
     const auto& updates = input(source);
@@ -676,7 +691,7 @@ void scatter_impl(Tensor& value, std::int64_t dim, const Tensor& indices, const 
 }
 } // namespace
 
-Tensor clamp_min(const Tensor& value, double minimum) {
+tensor::Tensor clamp_min(const tensor::Tensor& value, double minimum) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     auto bound = arithmetic_scalar(x, minimum);
@@ -686,7 +701,7 @@ Tensor clamp_min(const Tensor& value, double minimum) {
         mlx::core::where(mlx::core::isnan(x, stream), bound, mlx::core::maximum(x, bound, stream), stream), x.dtype(),
         stream));
 }
-Tensor clamp_max(const Tensor& value, double maximum) {
+tensor::Tensor clamp_max(const tensor::Tensor& value, double maximum) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     auto bound = arithmetic_scalar(x, maximum);
@@ -696,35 +711,35 @@ Tensor clamp_max(const Tensor& value, double maximum) {
         mlx::core::where(mlx::core::isnan(x, stream), bound, mlx::core::minimum(x, bound, stream), stream), x.dtype(),
         stream));
 }
-Tensor remainder(const Tensor& value, double divisor) {
+tensor::Tensor remainder(const tensor::Tensor& value, double divisor) {
     const auto& x = input(value);
     const auto stream = gpu_stream();
     return metal::tensor(
         mlx::core::astype(mlx::core::remainder(x, arithmetic_scalar(x, divisor), stream), x.dtype(), stream));
 }
-Tensor eq(const Tensor& left, const Tensor& right) {
+tensor::Tensor eq(const tensor::Tensor& left, const tensor::Tensor& right) {
     const auto& x = input(left);
     const auto& y = input(right);
     if (x.dtype() != y.dtype())
         throw std::invalid_argument("Metal comparison requires matching dtypes");
     return metal::tensor(mlx::core::equal(x, y, gpu_stream()));
 }
-Tensor ne(const Tensor& left, const Tensor& right) {
+tensor::Tensor ne(const tensor::Tensor& left, const tensor::Tensor& right) {
     const auto& x = input(left);
     const auto& y = input(right);
     if (x.dtype() != y.dtype())
         throw std::invalid_argument("Metal comparison requires matching dtypes");
     return metal::tensor(mlx::core::not_equal(x, y, gpu_stream()));
 }
-Tensor eq(const Tensor& value, double other) {
+tensor::Tensor eq(const tensor::Tensor& value, double other) {
     const auto& x = input(value);
     return metal::tensor(mlx::core::equal(x, arithmetic_scalar(x, other), gpu_stream()));
 }
-Tensor ne(const Tensor& value, double other) {
+tensor::Tensor ne(const tensor::Tensor& value, double other) {
     const auto& x = input(value);
     return metal::tensor(mlx::core::not_equal(x, arithmetic_scalar(x, other), gpu_stream()));
 }
-bool equal(const Tensor& left, const Tensor& right) {
+bool equal(const tensor::Tensor& left, const tensor::Tensor& right) {
     const auto& x = input(left);
     const auto& y = input(right);
     if (x.shape() != y.shape() || x.dtype() != y.dtype())
@@ -735,12 +750,12 @@ bool equal(const Tensor& left, const Tensor& right) {
     metal::eval(result);
     return result.item<bool>();
 }
-Tensor masked_select(const Tensor& value, const Tensor& mask) {
+tensor::Tensor masked_select(const tensor::Tensor& value, const tensor::Tensor& mask) {
     (void)input(value);
     (void)input(mask);
     throw std::invalid_argument("Metal masked_select with dynamic output size is unsupported");
 }
-Tensor gather(const Tensor& value, std::int64_t dim, const Tensor& indices) {
+tensor::Tensor gather(const tensor::Tensor& value, std::int64_t dim, const tensor::Tensor& indices) {
     const auto& x = input(value);
     const auto& selected = input(indices);
     const auto axis = dimension(dim, x.ndim());
@@ -758,9 +773,9 @@ Tensor gather(const Tensor& value, std::int64_t dim, const Tensor& indices) {
     auto region = mlx::core::slice(x, mlx::core::Shape(x.ndim(), 0), end, stream);
     return metal::tensor(mlx::core::take_along_axis(region, selected, axis, stream));
 }
-Tensor repeat(const Tensor& value, std::span<const std::int64_t> repeats) {
+tensor::Tensor repeat(const tensor::Tensor& value, std::span<const std::int64_t> repeats) {
     const auto& x = input(value);
-    if (repeats.size() < static_cast<std::size_t>(x.ndim()) || repeats.size() > kMaximumTensorRank)
+    if (repeats.size() < static_cast<std::size_t>(x.ndim()) || repeats.size() > tensor::kMaximumTensorRank)
         throw std::invalid_argument("invalid Metal repeat rank");
     std::vector<int> counts;
     counts.reserve(repeats.size());
@@ -774,7 +789,7 @@ Tensor repeat(const Tensor& value, std::span<const std::int64_t> repeats) {
     }
     return metal::tensor(mlx::core::tile(x, std::move(counts), gpu_stream()));
 }
-Tensor repeat_interleave(const Tensor& value, std::int64_t repeats, std::int64_t dim) {
+tensor::Tensor repeat_interleave(const tensor::Tensor& value, std::int64_t repeats, std::int64_t dim) {
     const auto& x = input(value);
     const auto axis = dimension(dim, x.ndim());
     if (repeats < 0 || repeats > std::numeric_limits<int>::max() ||
@@ -782,13 +797,13 @@ Tensor repeat_interleave(const Tensor& value, std::int64_t repeats, std::int64_t
         throw std::invalid_argument("invalid Metal repeat extent");
     return metal::tensor(mlx::core::repeat(x, static_cast<int>(repeats), axis, gpu_stream()));
 }
-Tensor tril(const Tensor& value, std::int64_t diagonal) {
+tensor::Tensor tril(const tensor::Tensor& value, std::int64_t diagonal) {
     const auto& x = input(value);
     if (x.ndim() < 2 || diagonal < std::numeric_limits<int>::min() || diagonal > std::numeric_limits<int>::max())
         throw std::invalid_argument("invalid Metal tril geometry");
     return metal::tensor(mlx::core::tril(x, static_cast<int>(diagonal), gpu_stream()));
 }
-Tensor masked_fill(const Tensor& value, const Tensor& mask, double number) {
+tensor::Tensor masked_fill(const tensor::Tensor& value, const tensor::Tensor& mask, double number) {
     const auto& x = input(value);
     const auto& flags = input(mask);
     const auto stream = gpu_stream();
@@ -796,16 +811,16 @@ Tensor masked_fill(const Tensor& value, const Tensor& mask, double number) {
     auto fill = mlx::core::astype(scalar(number), x.dtype(), stream);
     return metal::tensor(mlx::core::where(condition, fill, x, stream));
 }
-void masked_fill_inplace(Tensor& value, const Tensor& mask, double number) {
+void masked_fill_inplace(tensor::Tensor& value, const tensor::Tensor& mask, double number) {
     write_result(value, input(masked_fill(value, mask, number)));
 }
-void scatter_add(Tensor& value, std::int64_t dim, const Tensor& indices, const Tensor& source) {
+void scatter_add(tensor::Tensor& value, std::int64_t dim, const tensor::Tensor& indices, const tensor::Tensor& source) {
     scatter_impl(value, dim, indices, source, true);
 }
-void scatter(Tensor& value, std::int64_t dim, const Tensor& indices, const Tensor& source) {
+void scatter(tensor::Tensor& value, std::int64_t dim, const tensor::Tensor& indices, const tensor::Tensor& source) {
     scatter_impl(value, dim, indices, source, false);
 }
-void index_fill(Tensor& value, std::int64_t dim, const Tensor& indices, double number) {
+void index_fill(tensor::Tensor& value, std::int64_t dim, const tensor::Tensor& indices, double number) {
     const auto& x = input(value);
     const auto& selected = input(indices);
     const auto axis = dimension(dim, x.ndim());
@@ -823,10 +838,13 @@ void index_fill(Tensor& value, std::int64_t dim, const Tensor& indices, double n
     write_result(value, mlx::core::put_along_axis(x, expanded, updates, axis, stream));
 }
 
-Tensor log_negative(const Tensor& value) { return metal::tensor(mlx::core::log(-input(value), gpu_stream())); }
+tensor::Tensor log_negative(const tensor::Tensor& value) {
+    return metal::tensor(mlx::core::log(-input(value), gpu_stream()));
+}
 
-tyloi::ops::TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, const Tensor& bias,
-                                         float pre_scale, int iterations, bool fixed_identity) {
+tyloi::ops::TwoStreamMix mix_two_streams(const tensor::Tensor& streams, const tensor::Tensor& function,
+                                         const tensor::Tensor& bias, float pre_scale, int iterations,
+                                         bool fixed_identity) {
     namespace mx = mlx::core;
     const auto& residual = input(streams);
     const auto& matrix = input(function);
@@ -853,7 +871,7 @@ tyloi::ops::TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& fu
                                          residual, stream),
                               -2, stream) *
                   mx::array(pre_scale, residual.dtype());
-    Tensor combination;
+    tensor::Tensor combination;
     if (!fixed_identity) {
         if (batch > std::numeric_limits<int>::max() / tokens)
             throw std::overflow_error("Metal mHC row count exceeds int32 limit");
@@ -886,7 +904,8 @@ tyloi::ops::TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& fu
     return {metal::tensor(std::move(branch)), metal::tensor(std::move(post)), std::move(combination)};
 }
 
-Tensor merge_two_streams(const Tensor& streams, const Tensor& branch, const tyloi::ops::TwoStreamMix& mix) {
+tensor::Tensor merge_two_streams(const tensor::Tensor& streams, const tensor::Tensor& branch,
+                                 const tyloi::ops::TwoStreamMix& mix) {
     namespace mx = mlx::core;
     const auto& residual = input(streams);
     const auto& update = input(branch);

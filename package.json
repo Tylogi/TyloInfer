@@ -7,38 +7,39 @@
   "files": [],
   "scripts": {
     "dev:server": "node app/server/main.ts",
-    "build:server": "pnpm build:node",
-    "check:server": "pnpm typecheck",
-    "test:server": "node --test app/server/tests/*.test.ts app/inference/tests/*.test.ts packaging/tests/packaging.test.ts",
-    "test:contracts": "vitest run --project contracts",
     "dev:studio": "vite",
-    "build:studio": "vite build",
     "preview:studio": "vite preview",
-    "check:studio": "pnpm typecheck",
-    "test:studio": "vitest run --project web --project ui",
-    "test:e2e:studio": "playwright test",
+    "dev:desktop": "node packaging/stages/build-js.ts desktop && electron dist/desktop/studio/main.mjs --dev",
+    "build": "pnpm build:node && pnpm build:studio && pnpm build:plugins",
+    "build:node": "node packaging/stages/build-js.ts",
+    "build:server": "node packaging/stages/build-js.ts server",
+    "build:studio": "vite build",
+    "build:plugins": "node app/plugins/build.ts",
     "package": "node packaging/build.ts",
     "package:studio": "pnpm run package --app studio",
     "package:agent": "pnpm run package --app agent",
-    "build:plugins": "pnpm build:node && node app/plugins/build.ts",
-    "typecheck:plugins": "pnpm typecheck",
+    "test": "pnpm build:node && pnpm build:plugins && pnpm test:built",
+    "test:built": "pnpm test:lint && pnpm test:server && pnpm test:packaging && pnpm test:contracts && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
+    "test:server": "node --test app/server/tests/*.test.ts app/shared/inference/tests/*.test.ts",
+    "test:packaging": "node --test packaging/tests/packaging.test.ts",
+    "test:contracts": "vitest run --project contracts",
+    "test:studio": "vitest run --project web --project ui",
+    "test:e2e:studio": "playwright test",
     "test:plugins": "pnpm build:plugins && pnpm test:plugins:built",
     "test:plugins:built": "node --test app/plugins/host/tests/*.test.ts packaging/tests/dsh*.test.ts && vitest run --project plugins-client --project dsh-bundle",
-    "build": "pnpm build:studio && pnpm build:plugins",
-    "typecheck": "tsc --noEmit",
-    "test": "pnpm build:plugins && pnpm test:built",
-    "test:lint": "node --test lint/ts/*.test.mts lint/cpp/*.test.mts",
-    "lint:cpp-deps": "node lint/cpp/check.ts --baseline lint/cpp/baseline.json",
-    "test:built": "pnpm test:lint && pnpm test:server && pnpm test:contracts && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
-    "build:node": "node build-node.ts",
     "test:electron": "node --test \"app/desktop/**/*.test.mts\"",
-    "electron:studio": "pnpm build:node && electron dist/desktop/studio/main.mjs --dev",
+    "test:lint": "node --test lint/ts/*.test.mts lint/cpp/*.test.mts",
+    "check": "pnpm format:check && pnpm check:types && pnpm lint && pnpm proto:check",
+    "check:types": "tsc --noEmit",
     "lint": "eslint --max-warnings 0",
     "lint:fix": "eslint --fix",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts,mjs}\"",
-    "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts,mjs}\""
+    "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts,mjs}\"",
+    "proto:gen": "buf lint protocol && node scripts/proto.mjs",
+    "proto:check": "buf lint protocol && node scripts/proto.mjs --check"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
     "@deepseek-ai/dsh": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-app-boot": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-base": "0.2.3-alpha.3",
@@ -46,6 +47,7 @@
     "@deepseek-ai/dsh-web-app": "0.2.3-alpha.3",
     "@deepseek-ai/schemastery": "3.20.0-alpha.2",
     "@fastify/websocket": "^11.3.8",
+    "@grpc/grpc-js": "1.14.3",
     "@phosphor-icons/react": "^2.1.10",
     "@radix-ui/react-dialog": "^1.1.23",
     "@radix-ui/react-tooltip": "^1.2.16",
@@ -64,6 +66,7 @@
     "zustand": "4.5.7"
   },
   "devDependencies": {
+    "@bufbuild/buf": "1.61.0",
     "@deepseek-ai/dsh-api-session-controller": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-client-connection": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-client-store": "0.2.3-alpha.3",
@@ -90,6 +93,7 @@
     "@vitejs/plugin-react": "4.7.0",
     "electron": "45.5.0",
     "electron-builder": "26.18.1",
+    "esbuild": "0.25.12",
     "eslint": "10.17.0",
     "eslint-config-prettier": "10.2.0",
     "eslint-plugin-jsx-a11y-x": "0.2.1",
@@ -98,6 +102,7 @@
     "jsdom": "29.1.1",
     "postcss": "8.5.28",
     "prettier": "3.10.3",
+    "ts-proto": "2.7.7",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0",
     "vite": "6.4.3",
@@ -106,25 +111,9 @@
     "yaml": "2.9.0"
   },
   "engines": {
-    "node": "^24.22.3 || >=26.13.1"
+    "node": ">=24"
   },
   "imports": {
-    "#plugin-host/*": {
-      "types": "./app/plugins/host/*.ts",
-      "default": "./app/plugins/dist/dsh/lib/host/*.js"
-    },
-    "#plugin-inference/*": {
-      "types": "./app/inference/*.ts",
-      "default": "./app/plugins/dist/dsh/inference/*.js"
-    },
-    "#plugin-server/*": {
-      "types": "./app/server/*.ts",
-      "default": "./app/plugins/dist/dsh/server/*.js"
-    },
-    "#plugin-contracts/*": {
-      "types": "./app/contracts/*.ts",
-      "default": "./app/plugins/dist/dsh/contracts/*.js"
-    },
     "#manifest": "./package.json"
   }
 }

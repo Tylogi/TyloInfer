@@ -8,20 +8,17 @@
 #include <cuda_runtime.h>
 #include "raw.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
 #include <cmath>
 #include <algorithm>
 #include <utility>
 #include <vector>
-#include <cstdlib>
 #include <cstdint>
 #include <map>
 #include <mutex>
 #include <tuple>
 #include <type_traits>
-#include "../kernel_dispatch_trace.h"
 
 constexpr int ROPE_BD = 256;
 
@@ -311,17 +308,7 @@ __global__ void rotary_shared_angles_kernel(RotaryNormalizedProjection p, float2
     }
 }
 
-bool fused_rotary_reduction_enabled() {
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_ROTARY_FUSED_REDUCTION");
-    return !option || option[0] != '0';
-}
-
 bool shared_rotary_angles_enabled(const void* function, int threads, int64_t rows) {
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_ROTARY_SHARED_ANGLES");
-    if (option && option[0] == '0')
-        return false;
-    if (option && option[0] == '1')
-        return true;
     if (!function)
         return false;
     // Small windows execute duplicated angles in parallel. Amortize a
@@ -370,16 +357,9 @@ template <class Value> void launch_rotary_normalized(const RotaryNormalizedProje
             p.projected_value, p.float_value, p.value_layout, static_cast<__half*>(p.value_cache), p.rotations,
             p.attention_factor);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream, "rotary_normalized_cached", reinterpret_cast<const void*>(function),
-                "fused_reduction=" + std::to_string(Fused) + " width=" + std::to_string(p.width) +
-                    " attention_factor=" + std::to_string(p.attention_factor));
+
     };
-    if (fused_rotary_reduction_enabled())
-        launch(std::true_type{});
-    else
-        launch(std::false_type{});
+    launch(std::true_type{});
 }
 
 template <class Value>
@@ -390,24 +370,14 @@ void launch_rotary_normalized_grouped(const RotaryNormalizedGroup& group, unsign
         const auto function = rotary_normalized_grouped_kernel<Value, Fused>;
         function<<<rows, threads, 0, stream>>>(group);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream, "rotary_normalized_grouped", reinterpret_cast<const void*>(function),
-                "fused_reduction=" + std::to_string(Fused) + " rows=" + std::to_string(rows) +
-                    " attention_factor=" + std::to_string(group.entries[0].attention_factor));
+
     };
-    if (fused_rotary_reduction_enabled())
-        launch(std::true_type{});
-    else
-        launch(std::false_type{});
+    launch(std::true_type{});
 }
 
 template <class Value> const void* rotary_normalized_function(bool grouped) {
-    if (fused_rotary_reduction_enabled())
-        return grouped ? reinterpret_cast<const void*>(rotary_normalized_grouped_kernel<Value, true>)
-                       : reinterpret_cast<const void*>(rotary_normalized_cached_kernel<Value, true>);
-    return grouped ? reinterpret_cast<const void*>(rotary_normalized_grouped_kernel<Value, false>)
-                   : reinterpret_cast<const void*>(rotary_normalized_cached_kernel<Value, false>);
+    return grouped ? reinterpret_cast<const void*>(rotary_normalized_grouped_kernel<Value, true>)
+                   : reinterpret_cast<const void*>(rotary_normalized_cached_kernel<Value, true>);
 }
 
 template <typename Value>
@@ -668,11 +638,7 @@ void angles(const Projection& p, float2* output, int64_t count, cudaStream_t str
     const auto blocks = unsigned(std::min<int64_t>((count + 31) / 32, 65535));
     rotary_shared_angles_kernel<<<blocks, 32, 0, stream>>>(p, output, count);
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(
-            stream, "rotary_shared_angles", reinterpret_cast<const void*>(rotary_shared_angles_kernel),
-            "tokens=" + std::to_string(p.tokens) + " batches=" + std::to_string(p.batches) +
-                " pairs=" + std::to_string(p.pairs));
+
 }
 
 void normalized(const Projection& p, NumericType type, cudaStream_t stream) {

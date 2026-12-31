@@ -289,12 +289,13 @@ __global__ void advance_history(History histories, const float* input, int chann
     }
 }
 
-bool float_on(const DenseTensor& tensor, const DenseTensor& owner) {
-    return tensor.defined() && tensor.is_cuda() && tensor.is_contiguous() && tensor.scalar_type() == kFloat32 &&
+bool float_on(const tensor::DenseTensor& tensor, const tensor::DenseTensor& owner) {
+    return tensor.defined() && tensor.is_cuda() && tensor.is_contiguous() && tensor.scalar_type() == tensor::kFloat32 &&
            tensor.device() == owner.device();
 }
 
-bool valid_taps(const DenseTensor& input, const DenseTensor& weights, const DenseTensor& dynamic) {
+bool valid_taps(const tensor::DenseTensor& input, const tensor::DenseTensor& weights,
+                const tensor::DenseTensor& dynamic) {
     return float_on(input, input) && float_on(weights, input) && input.dim() == 3 && weights.dim() == 2 &&
            weights.size(1) > 1 && weights.size(1) <= 64 && weights.size(0) == input.size(2) && input.size(0) > 0 &&
            input.size(0) <= 65535 && input.size(1) > 0 && input.size(1) <= 65535 && input.size(2) > 0 &&
@@ -305,7 +306,8 @@ bool valid_taps(const DenseTensor& input, const DenseTensor& weights, const Dens
 }
 } // namespace
 
-DenseTensor residual_depth_mix(const DenseTensor& states, const DenseTensor& queries, float epsilon) {
+tensor::DenseTensor residual_depth_mix(const tensor::DenseTensor& states, const tensor::DenseTensor& queries,
+                                       float epsilon) {
     require(float_on(states, states) && float_on(queries, states) && states.dim() == 3 && queries.dim() == 2 &&
                 states.size(0) > 0 && states.size(0) <= INT_MAX && states.size(1) > 0 && states.size(1) <= 1024 &&
                 states.size(2) > 0 && states.size(2) <= INT_MAX && queries.size(0) > 0 && queries.size(0) <= 65535 &&
@@ -320,8 +322,8 @@ DenseTensor residual_depth_mix(const DenseTensor& states, const DenseTensor& que
     return output;
 }
 
-DenseTensor residual_depth_mix(const std::vector<DenseTensor>& bank, const DenseTensor& hidden,
-                               const DenseTensor& queries, float epsilon) {
+tensor::DenseTensor residual_depth_mix(const std::vector<tensor::DenseTensor>& bank, const tensor::DenseTensor& hidden,
+                                       const tensor::DenseTensor& queries, float epsilon) {
     const auto rows = hidden.size(0) * hidden.size(1), width = hidden.size(2), heads = queries.size(0);
     if (bank.size() >= DepthStateRefs::capacity || !float_on(hidden, hidden) ||
         !std::all_of(bank.begin(), bank.end(),
@@ -351,8 +353,8 @@ DenseTensor residual_depth_mix(const std::vector<DenseTensor>& bank, const Dense
     return output;
 }
 
-DenseTensor normalize_loop_attention_projection(const DenseTensor& input, const DenseTensor& weights, float value,
-                                                bool clip) {
+tensor::DenseTensor normalize_loop_attention_projection(const tensor::DenseTensor& input,
+                                                        const tensor::DenseTensor& weights, float value, bool clip) {
     const auto heads = input.size(-2), width = input.size(-1), rows = input.numel() / width;
     const bool per_head =
         weights.defined() && weights.dim() == 2 && weights.size(0) == heads && weights.size(1) == width;
@@ -367,11 +369,11 @@ DenseTensor normalize_loop_attention_projection(const DenseTensor& input, const 
     return output;
 }
 
-DenseTensor blend_loop_message(const DenseTensor& current, const DenseTensor& message, const DenseTensor& gain,
-                               const DenseTensor& forget) {
-    const auto valid = [&](const DenseTensor& tensor) {
+tensor::DenseTensor blend_loop_message(const tensor::DenseTensor& current, const tensor::DenseTensor& message,
+                                       const tensor::DenseTensor& gain, const tensor::DenseTensor& forget) {
+    const auto valid = [&](const tensor::DenseTensor& tensor) {
         return tensor.dim() == 3 && tensor.sizes() == current.sizes() && tensor.device() == current.device() &&
-               tensor.scalar_type() == kFloat32 && tensor.stride(2) == 1;
+               tensor.scalar_type() == tensor::kFloat32 && tensor.stride(2) == 1;
     };
     if (!current.is_cuda() || !valid(current) || !valid(message) || !valid(gain) || !valid(forget))
         return current * (1.0 - tb::tanh(forget)) + message * tb::tanh(gain);
@@ -381,7 +383,7 @@ DenseTensor blend_loop_message(const DenseTensor& current, const DenseTensor& me
     require(blocks <= INT_MAX && current.size(1) <= INT_MAX && current.size(2) <= INT_MAX, "loop blend grid overflow");
     if (!elements)
         return output;
-    const auto rows = [](const DenseTensor& tensor) {
+    const auto rows = [](const tensor::DenseTensor& tensor) {
         return LoopRows{tensor.data_ptr<float>(), tensor.stride(0), tensor.stride(1)};
     };
     blend_message<<<unsigned(blocks), kMixThreads, 0, mfq_current_cuda_stream()>>>(
@@ -391,8 +393,8 @@ DenseTensor blend_loop_message(const DenseTensor& current, const DenseTensor& me
     return output;
 }
 
-DenseTensor residual_short_convolution(DenseTensor& history, const DenseTensor& input, const DenseTensor& weights,
-                                       const DenseTensor& dynamic) {
+tensor::DenseTensor residual_short_convolution(tensor::DenseTensor& history, const tensor::DenseTensor& input,
+                                               const tensor::DenseTensor& weights, const tensor::DenseTensor& dynamic) {
     require(valid_taps(input, weights, dynamic) && float_on(history, input) && history.dim() == 3 &&
                 history.size(0) == input.size(0) && history.size(1) == weights.size(1) - 1 &&
                 history.size(2) == input.size(2),
@@ -421,8 +423,9 @@ DenseTensor residual_short_convolution(DenseTensor& history, const DenseTensor& 
     return output;
 }
 
-DenseTensor residual_short_convolution(std::span<DenseTensor* const> histories, const DenseTensor& input,
-                                       const DenseTensor& weights, const DenseTensor& dynamic) {
+tensor::DenseTensor residual_short_convolution(std::span<tensor::DenseTensor* const> histories,
+                                               const tensor::DenseTensor& input, const tensor::DenseTensor& weights,
+                                               const tensor::DenseTensor& dynamic) {
     require(valid_taps(input, weights, dynamic) && histories.size() <= max_convolution_rows &&
                 histories.size() == std::size_t(input.size(0)),
             "invalid independent residual convolution geometry");
@@ -459,12 +462,13 @@ DenseTensor residual_short_convolution(std::span<DenseTensor* const> histories, 
     return output;
 }
 
-void retain_convolution_prefix(DenseTensor& history, const DenseTensor& previous, const DenseTensor& inputs,
-                               const DenseTensor& accepted) {
+void retain_convolution_prefix(tensor::DenseTensor& history, const tensor::DenseTensor& previous,
+                               const tensor::DenseTensor& inputs, const tensor::DenseTensor& accepted) {
     require(float_on(previous, history) && float_on(inputs, history) && history.dim() == 3 &&
                 history.sizes() == previous.sizes() && inputs.dim() == 3 && inputs.size(0) == history.size(0) &&
                 inputs.size(1) > 0 && inputs.size(2) == history.size(2) && accepted.device() == history.device() &&
-                accepted.scalar_type() == kInt64 && accepted.is_contiguous() && accepted.numel() == history.size(0),
+                accepted.scalar_type() == tensor::kInt64 && accepted.is_contiguous() &&
+                accepted.numel() == history.size(0),
             "invalid retained convolution prefix");
     const auto channels = history.size(2);
     const auto grid = dim3(unsigned((channels + kMixThreads - 1) / kMixThreads), unsigned(history.size(0)));
@@ -474,9 +478,11 @@ void retain_convolution_prefix(DenseTensor& history, const DenseTensor& previous
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-DenseTensor routed_short_convolution_step(std::span<DenseTensor* const> histories, const DenseTensor& pairs,
-                                          const DenseTensor& coefficients, const DenseTensor& weights,
-                                          const DenseTensor& residual) {
+tensor::DenseTensor routed_short_convolution_step(std::span<tensor::DenseTensor* const> histories,
+                                                  const tensor::DenseTensor& pairs,
+                                                  const tensor::DenseTensor& coefficients,
+                                                  const tensor::DenseTensor& weights,
+                                                  const tensor::DenseTensor& residual) {
     if (!float_on(residual, residual) || !float_on(pairs, residual) || !float_on(coefficients, residual) ||
         !float_on(weights, residual) || residual.dim() != 3 || residual.size(1) != 1 || pairs.dim() != 3 ||
         coefficients.dim() != 2 || weights.dim() != 2 || histories.empty())

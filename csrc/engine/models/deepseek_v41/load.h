@@ -2,8 +2,9 @@
 
 #include <memory>
 #include <string_view>
-
+namespace tyloi::weights {
 struct LayerPlacementConfig;
+}
 namespace tyloi {
 class ModelSource;
 }
@@ -18,6 +19,6 @@ struct Loader;
 namespace tyloi::cuda::deepseek_v41 {
 /** Assemble a DeepSeek V4.1 model from its source and placed weights. */
 void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
-          std::string_view definition, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          std::string_view definition, const tyloi::weights::Loader& weights, weights::LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options);
 } // namespace tyloi::cuda::deepseek_v41

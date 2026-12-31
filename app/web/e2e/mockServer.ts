@@ -1,7 +1,7 @@
 import type { Page, Request } from '@playwright/test';
-import { isRecord } from '../../contracts/api/protocol.ts';
+import { isRecord } from '../../shared/contracts/api/protocol.ts';
 import type { ModelSummary } from '@contracts/api/native';
-import type { ModelDescription } from '../../contracts/api/native.ts';
+import type { ModelDescription } from '../../shared/contracts/api/native.ts';
 
 const createdAt = '2026-09-23T00:00:00Z';
 const model = 'Studio Test Model';

@@ -21,7 +21,7 @@ class Compact {
     /** Publish the next replay's sampling condition on the active stream. */
     void set(bool enabled, const char* role, std::int64_t rows);
     /** Select 64 compact candidates for each logits row under the published condition. */
-    Tensor forward(const Tensor& logits) const;
+    tensor::Tensor forward(const tensor::Tensor& logits) const;
 
   private:
     struct Impl;

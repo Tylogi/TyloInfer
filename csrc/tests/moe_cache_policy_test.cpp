@@ -32,7 +32,7 @@ void require(bool condition, const char* message) {
 }
 
 void test_pinned_batch_return_hint() {
-    using Pool = tyloi::PageablePool;
+    using Pool = tyloi::memory::PageablePool;
     struct Storage {
         std::shared_ptr<void> owner;
     };
@@ -59,7 +59,7 @@ void test_pinned_batch_return_hint() {
         std::memset(data, 0x6d, capacity);
         ledger.charged.fetch_add(capacity);
         auto allocation = std::make_shared<Storage>();
-        allocation->owner = tyloi::make_pageable_storage_owner(pool, {data, capacity});
+        allocation->owner = tyloi::memory::make_pageable_storage_owner(pool, {data, capacity});
         return std::make_shared<Image>(Image{std::move(allocation), data, payload});
     };
     const auto target = [&]() -> Owner {
@@ -281,7 +281,7 @@ void test_retention_ranks_only_required_victims() {
 void test_retention_stable_placement() {
     using tyloi::weights::ExpertRetention;
     using tyloi::weights::select_expert_retention;
-    const auto margin = tyloi::engine::expert_replacement_margin;
+    const auto margin = tyloi::weights::expert_replacement_margin;
     std::vector<ExpertRetention> items{
         {1, 0, 2, 3.f, true}, {2, 0, 2, 4.f, true}, {3, 0, 2, 3.f + margin - .01f, false}, {4, 0, 0, 9.f, true}};
     select_expert_retention(items, 4, false);
@@ -316,7 +316,7 @@ void test_retention_candidate_order() {
             "a rejected large candidate blocked an affordable smaller candidate");
 
     std::vector<ExpertRetention> capped;
-    const auto limit = tyloi::engine::expert_replacements_per_window;
+    const auto limit = tyloi::weights::expert_replacements_per_window;
     for (std::size_t i = 0; i < limit + 3; ++i)
         capped.push_back({i, 0, 1, 2.f, false});
     tyloi::weights::select_expert_retention(capped, capped.size(), false);
@@ -572,11 +572,11 @@ void test_workspace_loan_restores_the_complete_expert() {
 }
 
 void test_accepted_prefills_share_one_decode_boundary() {
-    using tyloi::engine::expert_prefill_usage;
-    using tyloi::engine::expert_replacement_margin;
-    using tyloi::engine::expert_usage_retention;
-    using tyloi::engine::RouteHistory;
+    using tyloi::weights::expert_prefill_usage;
+    using tyloi::weights::expert_replacement_margin;
+    using tyloi::weights::expert_usage_retention;
     using tyloi::weights::PrefillRouteJournal;
+    using tyloi::weights::RouteHistory;
     const std::array first_rows{2}, rejected_rows{1}, second_rows{3};
     const std::array packed_rows{2, 1, 3};
     const std::array<int32_t, 4> first_ids{0, 0, 0, 1};
@@ -585,8 +585,10 @@ void test_accepted_prefills_share_one_decode_boundary() {
     const std::array<std::uint8_t, 1> accept{1}, reject{0};
     const std::array<std::uint8_t, 3> packed_accept{1, 0, 1};
     for (const bool cold : {false, true}) {
-        RouteHistory separate({{4, true}}, RouteHistory::HeatMode::count, expert_usage_retention);
-        RouteHistory packed({{4, true}}, RouteHistory::HeatMode::count, expert_usage_retention);
+        tyloi::weights::RouteHistory separate({{4, true}}, tyloi::weights::RouteHistory::HeatMode::count,
+                                              tyloi::weights::expert_usage_retention);
+        tyloi::weights::RouteHistory packed({{4, true}}, tyloi::weights::RouteHistory::HeatMode::count,
+                                            tyloi::weights::expert_usage_retention);
         for (auto* history : {&separate, &packed}) {
             history->seed(0, std::array{2.f, 3.f, 4.f, 0.f});
             history->observe(0, std::array<int32_t, 2>{1, 3}, 1);
@@ -618,7 +620,8 @@ void test_accepted_prefills_share_one_decode_boundary() {
         require(separate.refill_heat(0, 0) > separate.refill_heat(0, 3) &&
                     separate.refill_heat(0, 3) == (cold ? 0.f : 1.f) &&
                     separate.refill_margin(0) == packed.refill_margin(0) &&
-                    separate.refill_margin(0) == expert_replacement_margin * expert_prefill_usage(1, 5),
+                    separate.refill_margin(0) ==
+                        tyloi::weights::expert_replacement_margin * tyloi::weights::expert_prefill_usage(1, 5),
                 "the boundary did not preserve both accepted prompts while excluding the rejected lane");
 
         const auto decode_heat = separate.total_heat(0, 0);
@@ -628,16 +631,17 @@ void test_accepted_prefills_share_one_decode_boundary() {
         PrefillRouteJournal next(second_rows);
         next.observe(0, 4, second_ids, 3, 0, 3);
         require(next.commit(separate, accept, false) && separate.refill_heat(0, 0) == decode_heat &&
-                    separate.refill_margin(0) == expert_replacement_margin * expert_prefill_usage(1, 3),
+                    separate.refill_margin(0) ==
+                        tyloi::weights::expert_replacement_margin * tyloi::weights::expert_prefill_usage(1, 3),
                 "the next decode boundary kept an already consumed prompt");
     }
 }
 
 void test_lru_replaces_oldest_non_inflight_slot() {
-    tyloi::MoeCacheSlotBook book(2);
-    const tyloi::MoeCacheKey first{1, 0, 3};
-    const tyloi::MoeCacheKey second{1, 0, 4};
-    const tyloi::MoeCacheKey third{2, 0, 9};
+    tyloi::weights::MoeCacheSlotBook book(2);
+    const tyloi::weights::MoeCacheKey first{1, 0, 3};
+    const tyloi::weights::MoeCacheKey second{1, 0, 4};
+    const tyloi::weights::MoeCacheKey third{2, 0, 9};
 
     const auto first_lease = book.acquire(first);
     const auto second_lease = book.acquire(second);
@@ -646,16 +650,17 @@ void test_lru_replaces_oldest_non_inflight_slot() {
 
     book.touch(first_lease.slot);
     const auto third_lease = book.acquire(third);
-    require(third_lease.replaced == std::optional<tyloi::MoeCacheKey>(second), "LRU did not replace the oldest key");
+    require(third_lease.replaced == std::optional<tyloi::weights::MoeCacheKey>(second),
+            "LRU did not replace the oldest key");
     require(book.slot_for(first) == first_lease.slot, "touched key was evicted");
     require(book.slot_for(third) == third_lease.slot, "new key was not installed");
 }
 
 void test_inflight_slot_is_not_replaced() {
-    tyloi::MoeCacheSlotBook book(2);
-    const tyloi::MoeCacheKey first{0, 0, 0};
-    const tyloi::MoeCacheKey second{0, 0, 1};
-    const tyloi::MoeCacheKey third{0, 0, 2};
+    tyloi::weights::MoeCacheSlotBook book(2);
+    const tyloi::weights::MoeCacheKey first{0, 0, 0};
+    const tyloi::weights::MoeCacheKey second{0, 0, 1};
+    const tyloi::weights::MoeCacheKey third{0, 0, 2};
 
     const auto first_lease = book.acquire(first);
     const auto second_lease = book.acquire(second);
@@ -663,13 +668,13 @@ void test_inflight_slot_is_not_replaced() {
     book.touch(second_lease.slot);
 
     const auto third_lease = book.acquire(third);
-    require(third_lease.replaced == std::optional<tyloi::MoeCacheKey>(second),
+    require(third_lease.replaced == std::optional<tyloi::weights::MoeCacheKey>(second),
             "in-flight slot was selected for replacement");
     require(book.slot_for(first) == first_lease.slot, "in-flight key was evicted");
 }
 
 void test_all_inflight_slots_reject_replacement() {
-    tyloi::MoeCacheSlotBook book(1);
+    tyloi::weights::MoeCacheSlotBook book(1);
     const auto lease = book.acquire({0, 0, 0});
     book.mark_inflight(lease.slot);
     bool rejected = false;
@@ -682,8 +687,8 @@ void test_all_inflight_slots_reject_replacement() {
 }
 
 void test_failed_lease_can_be_discarded() {
-    tyloi::MoeCacheSlotBook book(1);
-    const tyloi::MoeCacheKey failed{0, 1, 2};
+    tyloi::weights::MoeCacheSlotBook book(1);
+    const tyloi::weights::MoeCacheKey failed{0, 1, 2};
     const auto lease = book.acquire(failed);
     book.mark_inflight(lease.slot);
 
@@ -692,7 +697,7 @@ void test_failed_lease_can_be_discarded() {
     require(book.slot_for(failed) == -1, "discarded key remained mapped");
     require(!book.discard(failed, lease.slot, lease.generation), "stale lease discarded a free slot");
 
-    const tyloi::MoeCacheKey replacement{0, 1, 3};
+    const tyloi::weights::MoeCacheKey replacement{0, 1, 3};
     const auto next = book.acquire(replacement);
     require(next.slot == lease.slot, "discarded slot was not reusable");
     require(!next.hit, "replacement unexpectedly hit the cache");
@@ -701,11 +706,11 @@ void test_failed_lease_can_be_discarded() {
 }
 
 void test_budget_planner_honors_minimums_and_hard_limit() {
-    const std::vector<tyloi::MoeArenaDemand> demands{
+    const std::vector<tyloi::weights::MoeArenaDemand> demands{
         {"nint4-gu", 256, 8, 64},
         {"nint4-down", 128, 8, 64},
     };
-    const auto plan = tyloi::plan_moe_arena_slots(4096, demands);
+    const auto plan = tyloi::weights::plan_moe_arena_slots(4096, demands);
     require(plan.at("nint4-gu") >= 8, "gate/up minimum was not satisfied");
     require(plan.at("nint4-down") >= 8, "down minimum was not satisfied");
     const int64_t used =
@@ -714,13 +719,13 @@ void test_budget_planner_honors_minimums_and_hard_limit() {
 }
 
 void test_budget_planner_rejects_insufficient_budget() {
-    const std::vector<tyloi::MoeArenaDemand> demands{
+    const std::vector<tyloi::weights::MoeArenaDemand> demands{
         {"nint4-gu", 256, 8, 64},
         {"nint4-down", 128, 8, 64},
     };
     bool rejected = false;
     try {
-        (void)tyloi::plan_moe_arena_slots(3071, demands);
+        (void)tyloi::weights::plan_moe_arena_slots(3071, demands);
     } catch (const std::runtime_error&) {
         rejected = true;
     }
@@ -728,11 +733,11 @@ void test_budget_planner_rejects_insufficient_budget() {
 }
 
 void test_budget_planner_caps_registered_experts() {
-    const std::vector<tyloi::MoeArenaDemand> demands{
+    const std::vector<tyloi::weights::MoeArenaDemand> demands{
         {"small", 64, 2, 3},
         {"large", 128, 2, 4},
     };
-    const auto plan = tyloi::plan_moe_arena_slots(1 << 20, demands);
+    const auto plan = tyloi::weights::plan_moe_arena_slots(1 << 20, demands);
     require(plan.at("small") == 3, "planner exceeded small registered count");
     require(plan.at("large") == 4, "planner exceeded large registered count");
 }
@@ -818,8 +823,8 @@ void test_batched_lru_recency() {
 int main() {
     try {
         {
-            tyloi::MoeCacheSlotBook book(1);
-            const tyloi::MoeCacheKey old{0, 0, 0}, fresh{0, 0, 1};
+            tyloi::weights::MoeCacheSlotBook book(1);
+            const tyloi::weights::MoeCacheKey old{0, 0, 0}, fresh{0, 0, 1};
             const auto lease = book.acquire(old);
             book.mark_inflight(lease.slot);
             if (book.replace(lease.slot, {0, 0, 9}, fresh))
@@ -829,8 +834,8 @@ int main() {
                 throw std::runtime_error("GPU exchange ownership or generation is invalid");
         }
         {
-            tyloi::MoeCacheSlotBook book(2);
-            const tyloi::MoeCacheKey a{0, 0, 0}, b{0, 0, 1}, c{1, 0, 0}, d{1, 0, 1};
+            tyloi::weights::MoeCacheSlotBook book(2);
+            const tyloi::weights::MoeCacheKey a{0, 0, 0}, b{0, 0, 1}, c{1, 0, 0}, d{1, 0, 1};
             auto first = book.acquire(a), second = book.acquire(b);
             auto left = book.prepare_replace(first.slot, a, c), right = book.prepare_replace(second.slot, b, d);
             book.mark_inflight(first.slot);
@@ -851,8 +856,8 @@ int main() {
                     "stale rollback changed another owner's slot");
         }
         {
-            tyloi::MoeCacheSlotBook book(3);
-            const tyloi::MoeCacheKey encoder{0, 0, 0}, decoder{1, 0, 0}, held{1, 0, 1};
+            tyloi::weights::MoeCacheSlotBook book(3);
+            const tyloi::weights::MoeCacheKey encoder{0, 0, 0}, decoder{1, 0, 0}, held{1, 0, 1};
             auto early = book.acquire(encoder), cold = book.acquire(decoder), busy = book.acquire(held);
             book.mark_inflight(busy.slot);
             book.set_low_priority_sources({1});

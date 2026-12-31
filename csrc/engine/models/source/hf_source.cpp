@@ -37,17 +37,17 @@ struct HfSource::Impl {
     explicit Impl(std::filesystem::path root, std::string source_prefix)
         : files(std::move(root), std::move(source_prefix)) {}
 
-    Safetensors files;
-    source::Assets asset_data;
+    weights::Safetensors files;
+    weights::Assets asset_data;
     CheckpointMetadata checkpoint;
     std::vector<std::string> asset_names;
     std::string_view generated_asset;
     std::string arch;
     std::unordered_map<std::string, std::string> metadata;
     TensorLayout layout;
-    std::vector<TensorMetadata> tensors;
+    std::vector<weights::TensorMetadata> tensors;
     std::unordered_map<std::string, std::size_t> tensor_indices;
-    std::unordered_map<std::string, hf::Record> records;
+    std::unordered_map<std::string, weights::hf::Record> records;
 };
 
 HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
@@ -67,10 +67,10 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
 
     const auto config = impl_->files.root() / "config.json";
     if (std::filesystem::is_regular_file(config)) {
-        auto parsed = source::parse_json(source::read_text(config), config);
+        auto parsed = weights::parse_json(weights::read_text(config), config);
         const auto inference_config = impl_->files.root() / "inference" / "config.json";
         if (std::filesystem::is_regular_file(inference_config)) {
-            const auto supplemental = source::parse_json(source::read_text(inference_config), inference_config);
+            const auto supplemental = weights::parse_json(weights::read_text(inference_config), inference_config);
             if (!parsed.is_object() || !supplemental.is_object()) {
                 throw std::runtime_error("HF model configuration files must contain JSON objects");
             }
@@ -92,7 +92,7 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
         impl_->arch = model_type->get<std::string>() + "-hf-full-mfq";
         impl_->metadata.emplace("source.format", "hf-safetensors");
         impl_->metadata.emplace("source.precision", "native");
-        impl_->asset_data.add(std::string(kModelConfigAsset), parsed.dump());
+        impl_->asset_data.add(std::string(weights::kModelConfigAsset), parsed.dump());
     }
     static constexpr std::array<std::pair<std::string_view, std::string_view>, 6> sidecars{{
         {"tokenizer.json", "hf/tokenizer.json"},
@@ -110,7 +110,7 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
     }
     const auto generation_path = impl_->files.root() / "generation_config.json";
     if (std::filesystem::is_regular_file(generation_path)) {
-        const auto generation = source::parse_json(source::read_text(generation_path), generation_path);
+        const auto generation = weights::parse_json(weights::read_text(generation_path), generation_path);
         if (!generation.is_object()) {
             throw std::runtime_error("HF generation_config.json must be an object");
         }
@@ -123,30 +123,27 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
             {"frequency_penalty", "frequency_penalty"},
             {"repetition_penalty", "repetition_penalty"},
         }};
-        Metadata::Object chat;
+        weights::Metadata::Object chat;
         for (const auto& [source, target] : aliases) {
             const auto* found = generation.find(source);
             if (found != nullptr && !found->is_null())
                 chat[std::string(target)] = *found;
         }
         if (!chat.empty()) {
-            const Metadata sampling{{"schema", "mfq.runtime.sampling"},
-                                    {"version", 1},
-                                    {"chat", Metadata(std::move(chat))},
-                                    {"provenance", Metadata{{"source", "hf:generation_config.json"}}}};
+            const weights::Metadata sampling{
+                {"schema", "mfq.runtime.sampling"},
+                {"version", 1},
+                {"chat", weights::Metadata(std::move(chat))},
+                {"provenance", weights::Metadata{{"source", "hf:generation_config.json"}}}};
             impl_->metadata.emplace("runtime.sampling.v1", sampling.dump());
         }
     }
     impl_->asset_data.add_directory(impl_->files.root() / ".mfq-assets");
-    if (const auto* configured = std::getenv("TYLOINFER_RUNTIME_ASSET_DIRECTORY");
-        configured != nullptr && *configured != '\0') {
-        impl_->asset_data.add_directory(path_from_utf8(configured));
-    }
     auto& checkpoint = impl_->checkpoint;
     checkpoint.root = impl_->files.root();
     checkpoint.source_prefix = source_prefix;
-    if (has_asset(kModelConfigAsset))
-        checkpoint.effective_config = read_asset_text(*this, kModelConfigAsset);
+    if (has_asset(weights::kModelConfigAsset))
+        checkpoint.effective_config = weights::read_asset_text(*this, weights::kModelConfigAsset);
     const auto& files = impl_->asset_data.files();
     checkpoint.sidecars.assign(files.begin(), files.end());
     const auto index = impl_->files.root() / "model.safetensors.index.json";
@@ -169,8 +166,8 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
     std::optional<std::string> source_map;
     std::optional<std::string> config_text;
     if (has_explicit_source_map) {
-        source_map = read_asset_text(*this, kHfSourceMapAsset);
-    } else if (has_asset(kModelConfigAsset)) {
+        source_map = weights::read_asset_text(*this, kHfSourceMapAsset);
+    } else if (has_asset(weights::kModelConfigAsset)) {
         config_text = checkpoint.effective_config;
     }
     auto mapping = hf_names(impl_->arch, raw_names, source_map, config_text);
@@ -223,12 +220,12 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
         return candidates;
     };
     std::unordered_set<std::string> consumed_scales;
-    Metadata mlx_quantization;
-    Metadata quantization_config;
-    if (has_asset(kModelConfigAsset)) {
-        const auto config = read_asset(kModelConfigAsset);
-        const auto parsed = Metadata::parse(
-            std::string_view(reinterpret_cast<const char*>(config.data()), config.size()));
+    weights::Metadata mlx_quantization;
+    weights::Metadata quantization_config;
+    if (has_asset(weights::kModelConfigAsset)) {
+        const auto config = read_asset(weights::kModelConfigAsset);
+        const auto parsed =
+            weights::Metadata::parse(std::string_view(reinterpret_cast<const char*>(config.data()), config.size()));
         if (const auto* value = parsed.find("quantization"); value != nullptr)
             mlx_quantization = *value;
         if (const auto* value = parsed.find("quantization_config"); value != nullptr)
@@ -242,8 +239,9 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
             continue;
         const auto dense_shape =
             values->shape ? mfq::mlx_hf_tensor_shape(canonical, *values->shape) : std::vector<std::int64_t>{};
-        auto record = hf::prepare(impl_->files, *values, canonical, dense_shape,
-                                  scale_candidates(source_name, canonical), mlx_quantization, quantization_config);
+        auto record =
+            weights::hf::prepare(impl_->files, *values, canonical, dense_shape,
+                                 scale_candidates(source_name, canonical), mlx_quantization, quantization_config);
         for (const auto& segment : record.segments) {
             if (!segment.source_name.empty() && segment.source_name != source_name) {
                 consumed_scales.insert(segment.source_name);
@@ -274,10 +272,10 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
     }
 
     struct Projection {
-        std::map<std::size_t, const hf::Record*> experts;
+        std::map<std::size_t, const weights::hf::Record*> experts;
     };
     std::map<std::string, Projection> projections;
-    const auto collect = [&](const hf::Record& record) {
+    const auto collect = [&](const weights::hf::Record& record) {
         const std::string_view canonical = record.metadata.name;
         constexpr std::string_view marker = ".mlp.experts.";
         const auto marker_offset = canonical.find(marker);
@@ -311,7 +309,7 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
     for (const auto& [name, projection] : projections) {
         if (impl_->records.find(name) != impl_->records.end() || projection.experts.empty())
             continue;
-        impl_->records.emplace(name, hf::experts(name, projection.experts));
+        impl_->records.emplace(name, weights::hf::experts(name, projection.experts));
     }
 
     if (impl_->records.size() > kMaxRecords) {
@@ -340,8 +338,8 @@ const std::vector<std::filesystem::path>& HfSource::source_paths() const noexcep
 void HfSource::drop_file_cache() const noexcept { impl_->files.drop_file_cache(); }
 std::string_view HfSource::architecture() const noexcept { return impl_->arch; }
 const std::unordered_map<std::string, std::string>& HfSource::metadata() const noexcept { return impl_->metadata; }
-const std::vector<TensorMetadata>& HfSource::tensors() const noexcept { return impl_->tensors; }
-const TensorMetadata* HfSource::find_tensor(std::string_view name) const noexcept {
+const std::vector<weights::TensorMetadata>& HfSource::tensors() const noexcept { return impl_->tensors; }
+const weights::TensorMetadata* HfSource::find_tensor(std::string_view name) const noexcept {
     const auto found = impl_->tensor_indices.find(std::string(name));
     return found == impl_->tensor_indices.end() ? nullptr : &impl_->tensors[found->second];
 }
@@ -358,7 +356,7 @@ HfSource::TensorReader HfSource::tensor_reader(std::string_view name) const {
 }
 
 HfSource::TensorBatchReader HfSource::tensor_batch_reader(std::string_view name) const {
-    return [read = tensor_reader(name)](const std::vector<ReadSpan>& spans) {
+    return [read = tensor_reader(name)](const std::vector<encoding::ReadSpan>& spans) {
         for (const auto& span : spans)
             read(span.offset, span.destination, span.size);
     };
@@ -372,8 +370,8 @@ bool HfSource::supports_parallel_tensor_reads() const noexcept {
 #endif
 }
 
-std::optional<TensorFileRange> HfSource::tensor_file_range_at(std::string_view name, std::uint64_t offset,
-                                                              std::size_t size) const {
+std::optional<weights::TensorFileRange> HfSource::tensor_file_range_at(std::string_view name, std::uint64_t offset,
+                                                                       std::size_t size) const {
     const auto found = impl_->records.find(std::string(name));
     if (found == impl_->records.end())
         throw std::out_of_range("HF tensor not found: " + std::string(name));
@@ -397,9 +395,10 @@ std::vector<std::byte> HfSource::read_asset(std::string_view name) const {
     if (name == impl_->generated_asset && name == kMiniCPMResamplerPositionAsset)
         return minicpmo45_resampler_position_asset(70, 70, 4096);
     if (name == impl_->generated_asset && name == kDeepSeekV41EngramAsset) {
-        const auto config = Metadata::parse(read_asset_text(*this, kModelConfigAsset));
+        const auto config = weights::Metadata::parse(weights::read_asset_text(*this, weights::kModelConfigAsset));
         const auto& text = config.contains("text_config") ? config.at("text_config") : config;
-        return deepseek_v41_engram_asset(text.dump(), read_asset_text(*this, "__mfq_asset__/hf/tokenizer.json"));
+        return deepseek_v41_engram_asset(text.dump(),
+                                         weights::read_asset_text(*this, "__mfq_asset__/hf/tokenizer.json"));
     }
     return impl_->asset_data.read(name, decision_asset_limit(name));
 }

@@ -20,8 +20,8 @@ namespace tyloi::models {
 std::shared_ptr<tyloi::cache::PagedPrefixCache>
 make_paged_prefix_cache(const tyloi::ModelSource& source, int64_t max_position_embeddings,
                         bool supports_paged_text_session_state, const tyloi::engine::PrefixCacheConfig& config,
-                        tyloi::Device device, bool separate, std::string_view kv_fingerprint) {
-    if (!config.enabled || !supports_paged_text_session_state)
+                        tensor::Device device, bool separate, std::string_view kv_fingerprint) {
+    if (!config.enabled || !supports_paged_text_session_state || config.directory.empty())
         return {};
     const auto* checkpoint = source.checkpoint_metadata();
     tyloi::cache::PrefixBlockStoreConfig cache;
@@ -51,7 +51,7 @@ make_paged_prefix_cache(const tyloi::ModelSource& source, int64_t max_position_e
         cache.available_ram_bytes = []() -> std::uint64_t {
             // The background writer must trim conservatively if sampling fails.
             try {
-                return tyloi::sample_host_memory().available_host_bytes();
+                return tyloi::memory::sample_host_memory().available_host_bytes();
             } catch (const std::runtime_error&) {
                 return 0;
             }
@@ -65,7 +65,7 @@ std::unique_ptr<tyloi::state::Sessions> make_sessions(const tyloi::ModelSource& 
                                                       const tyloi::engine::SessionCacheConfig& session_config,
                                                       const tyloi::engine::PrefixCacheConfig& prefix_config,
                                                       std::int64_t maximum_context, bool supported, bool paged,
-                                                      tyloi::Device device, bool separate_memory,
+                                                      tensor::Device device, bool separate_memory,
                                                       std::string_view kv_fingerprint, bool host_snapshots) {
     auto cache =
         make_paged_prefix_cache(source, maximum_context, paged, prefix_config, device, separate_memory, kv_fingerprint);

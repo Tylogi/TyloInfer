@@ -16,7 +16,7 @@
 namespace tyloi::cuda::test {
 namespace routed_speculative_contract_detail {
 using routed_coverage_fixture::check;
-using History = engine::RouteHistory;
+using History = weights::RouteHistory;
 
 void stats_equal(const History::Stats& value, const History::Stats& expected) {
     check(value.observed == expected.observed && value.windows == expected.windows &&
@@ -218,14 +218,14 @@ void publication_and_learning() {
     stats_equal(history.stats(), after);
 }
 
-void pending_consumers(Device device) {
+void pending_consumers(tensor::Device device) {
     using routed_coverage_fixture::Fixture;
-    for (auto dtype : {kInt32, kInt64})
+    for (auto dtype : {tensor::kInt32, tensor::kInt64})
         for (int roles : {2, 3}) {
             Fixture fixture(device, roles, roles * 3, roles * 3, 3);
-            auto sample = cuda::empty({3, 1}, TensorOptions{}.device(kCPU).dtype(dtype));
+            auto sample = cuda::empty({3, 1}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(dtype));
             for (int expert = 0; expert < 3; ++expert) {
-                if (dtype == kInt32)
+                if (dtype == tensor::kInt32)
                     sample.data_ptr<std::int32_t>()[expert] = expert;
                 else
                     sample.data_ptr<std::int64_t>()[expert] = expert;
@@ -260,7 +260,7 @@ void pending_consumers(Device device) {
         }
 }
 
-void erased_snapshot(Device device) {
+void erased_snapshot(tensor::Device device) {
     using routed_coverage_fixture::Fixture;
     for (int roles : {2, 3}) {
         Fixture fixture(device, roles, roles * 3, roles * 3, 3);
@@ -275,7 +275,7 @@ void erased_snapshot(Device device) {
         fixture.cache->refresh_resident(fixture.roles, addresses, snapshot);
         check(snapshot.generation() == initial_generation, "unchanged resident snapshot rebuilt its generation");
         const auto reads = routed_coverage_fixture::metric(*fixture.cache, "ssd_expert_read_count");
-        const auto sample = cuda::zeros({3, 1}, TensorOptions{}.device(kCPU).dtype(kInt32));
+        const auto sample = cuda::zeros({3, 1}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
         fixture.cache->begin_routes(3);
         fixture.cache->observe_routes(fixture.roles, sample, 0, 3, false, 0, 1);
         fixture.verify(0); // Real speculative consumers must not change recency/admission.
@@ -315,7 +315,7 @@ void verify_routed_journal_contract() {
     routed_speculative_contract_detail::publication_and_learning();
 }
 
-void verify_routed_speculative_contract(Device device) {
+void verify_routed_speculative_contract(tensor::Device device) {
     verify_routed_journal_contract();
     routed_speculative_contract_detail::pending_consumers(device);
     routed_speculative_contract_detail::erased_snapshot(device);

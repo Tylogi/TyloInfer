@@ -9,10 +9,10 @@
 #include <limits>
 
 namespace {
-class DenseRowStage final : public RowStage {
+class DenseRowStage final : public tyloi::weights::RowStage {
   public:
-    DenseRowStage(std::vector<tyloi::Tensor> tables, std::int64_t rows, std::vector<std::int64_t> shape,
-                  tyloi::Device device, std::shared_ptr<tyloi::weights::RowPacketRead> read)
+    DenseRowStage(std::vector<tyloi::tensor::Tensor> tables, std::int64_t rows, std::vector<std::int64_t> shape,
+                  tyloi::tensor::Device device, std::shared_ptr<tyloi::weights::RowPacketRead> read)
         : shape_(std::move(shape)), device_(device), read_(std::move(read)) {
         if (!device.is_cuda() || tables.empty() || rows <= 0)
             throw std::invalid_argument("invalid dense row stage");
@@ -23,8 +23,8 @@ class DenseRowStage final : public RowStage {
         context_ = tyloi::cuda::default_context(device_.index);
         auto output_shape = shape_;
         output_shape.push_back(tables.front().size(1));
-        output_ = tyloi::cuda::empty(output_shape,
-                                     tyloi::TensorOptions().device(device_).dtype(tables.front().scalar_type()));
+        output_ = tyloi::cuda::empty(
+            output_shape, tyloi::tensor::TensorOptions().device(device_).dtype(tables.front().scalar_type()));
         bytes_ = output_.nbytes();
         host_ = std::make_unique<tyloi::cuda::RowStageStorage>(bytes_);
         // The first graph upload can use another stream and may discard the
@@ -41,7 +41,7 @@ class DenseRowStage final : public RowStage {
         }
     }
     ~DenseRowStage() override { retire(); }
-    const tyloi::Tensor& output() const override { return output_; }
+    const tyloi::tensor::Tensor& output() const override { return output_; }
     bool mapped_rows() const override { return false; }
     // Dense rows need only a dependency join; their source precision is final.
     void decode() override {
@@ -85,9 +85,9 @@ class DenseRowStage final : public RowStage {
         }
     }
     std::vector<std::int64_t> shape_;
-    tyloi::Device device_;
+    tyloi::tensor::Device device_;
     std::shared_ptr<tyloi::cuda::Context> context_;
-    tyloi::Tensor output_;
+    tyloi::tensor::Tensor output_;
     std::size_t bytes_ = 0;
     std::unique_ptr<tyloi::cuda::RowStageStorage> host_;
     std::shared_ptr<tyloi::weights::RowPacketRead> read_;
@@ -95,19 +95,20 @@ class DenseRowStage final : public RowStage {
 };
 } // namespace
 
-std::shared_ptr<RowStage> tyloi::cuda::make_dense_row_stage(const std::vector<Tensor>& tables,
-                                                            std::int64_t rows_per_shard,
-                                                            const std::vector<std::int64_t>& shape, Device device,
-                                                            std::shared_ptr<weights::RowPacketRead> read) {
+std::shared_ptr<tyloi::weights::RowStage>
+tyloi::cuda::make_dense_row_stage(const std::vector<tyloi::tensor::Tensor>& tables, std::int64_t rows_per_shard,
+                                  const std::vector<std::int64_t>& shape, tyloi::tensor::Device device,
+                                  std::shared_ptr<weights::RowPacketRead> read) {
     return std::make_shared<DenseRowStage>(tables, rows_per_shard, shape, device, std::move(read));
 }
 
-::tyloi::DenseTensor embedding_lookup_cuda(::tyloi::DenseTensor weight, ::tyloi::DenseTensor token_ids) {
+tyloi::tensor::DenseTensor embedding_lookup_cuda(tyloi::tensor::DenseTensor weight,
+                                                 tyloi::tensor::DenseTensor token_ids) {
     if (!(weight.is_cuda() && weight.is_contiguous() && weight.dim() == 2))
         throw std::runtime_error("embedding weight must be contiguous CUDA rank-2");
-    if (!(weight.scalar_type() == ::tyloi::kFloat32 || weight.scalar_type() == ::tyloi::kFloat16))
+    if (!(weight.scalar_type() == tyloi::tensor::kFloat32 || weight.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("embedding weight must be fp16 or fp32");
-    if (!(token_ids.is_cuda() && token_ids.is_contiguous() && token_ids.scalar_type() == ::tyloi::kInt64 &&
+    if (!(token_ids.is_cuda() && token_ids.is_contiguous() && token_ids.scalar_type() == tyloi::tensor::kInt64 &&
           token_ids.device() == weight.device()))
         throw std::runtime_error("embedding token IDs must be contiguous CUDA int64 on the weight device");
     const int vocabulary = static_cast<int>(weight.size(0));
@@ -121,7 +122,7 @@ std::shared_ptr<RowStage> tyloi::cuda::make_dense_row_stage(const std::vector<Te
     }
     tyloi::cuda::embedding_raw::dense(
         weight.data_ptr(), token_ids.data_ptr<int64_t>(), output.data_ptr(), token_count, width, vocabulary,
-        weight.scalar_type() == ::tyloi::kFloat16 ? tyloi::cuda::NumericType::f16 : tyloi::cuda::NumericType::f32,
+        weight.scalar_type() == tyloi::tensor::kFloat16 ? tyloi::cuda::NumericType::f16 : tyloi::cuda::NumericType::f32,
         mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output;

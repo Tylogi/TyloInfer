@@ -22,14 +22,14 @@
 #endif
 
 namespace {
-using tyloi::HostCopy;
-using tyloi::HostCopyProfile;
+using tyloi::memory::HostCopy;
+using tyloi::memory::HostCopyProfile;
 void require(bool value, const char* message) {
     if (!value)
         throw std::runtime_error(message);
 }
 
-void accounting(const HostCopyProfile& profile, std::size_t bytes, std::size_t ranges) {
+void accounting(const tyloi::memory::HostCopyProfile& profile, std::size_t bytes, std::size_t ranges) {
     require(!profile.failed && profile.calls == 1 && profile.bytes == bytes && profile.ranges == ranges,
             "copy profile lost batch counts");
     require(profile.serial_calls + profile.parallel_calls + profile.busy_fallback_calls == 1,
@@ -64,17 +64,17 @@ void accounting(const HostCopyProfile& profile, std::size_t bytes, std::size_t r
 }
 
 void serial_checks() {
-    HostCopyProfile total;
+    tyloi::memory::HostCopyProfile total;
     for (const std::size_t bytes :
          {std::size_t(1), std::size_t(63), std::size_t(262145), std::size_t(600 * 1024 + 3)}) {
         std::vector<unsigned char> source(bytes + 7), target(bytes + 17, 0xa5);
         for (std::size_t i = 0; i < source.size(); ++i)
             source[i] = static_cast<unsigned char>(i * 137 + i / 17);
-        HostCopyProfile profile;
+        tyloi::memory::HostCopyProfile profile;
         profile.inspect_source_pages = true;
         profile.inspect_destination_pages = true;
-        tyloi::copy_host_ranges_profiled({{target.data() + 5, source.data() + 3, bytes}, {nullptr, nullptr, 0}},
-                                         profile);
+        tyloi::memory::copy_host_ranges_profiled({{target.data() + 5, source.data() + 3, bytes}, {nullptr, nullptr, 0}},
+                                                 profile);
         accounting(profile, bytes, 2);
         require(profile.serial_calls == 1 && profile.measured_ranges == 1 && profile.max_range_bytes == bytes,
                 "sub-MiB copy did not use the original serial path");
@@ -114,12 +114,12 @@ void serial_checks() {
 
     // Keep function-pointer compatibility and verify that an ordinary call
     // cannot overwrite an unrelated, caller-owned diagnostic record.
-    auto* ordinary = &tyloi::copy_host_ranges;
+    auto* ordinary = &tyloi::memory::copy_host_ranges;
     unsigned char source = 42, target = 0;
     const auto calls = total.calls;
     ordinary({{&target, &source, 1}});
     require(target == source && total.calls == calls, "ordinary copy changed diagnostic state");
-    tyloi::copy_host_ranges_profiled({}, total);
+    tyloi::memory::copy_host_ranges_profiled({}, total);
     require(total.calls == 1 && total.bytes == 0 && total.ranges == 0 && total.measured_ranges == 0 &&
                 total.max_range_bytes == 0 && total.thread_cpu_ns == 0 && total.thread_cycles == 0 &&
                 !total.max_range_faults_valid && total.inspect_source_pages && total.inspect_destination_pages &&
@@ -129,12 +129,12 @@ void serial_checks() {
 
 void failure_checks() {
     unsigned char source = 19, target = 0xa5;
-    HostCopyProfile profile;
+    tyloi::memory::HostCopyProfile profile;
     profile.inspect_source_pages = true;
     profile.inspect_destination_pages = true;
     bool failed = false;
     try {
-        tyloi::copy_host_ranges_profiled({{&target, &source, 1}, {nullptr, &source, 1}}, profile);
+        tyloi::memory::copy_host_ranges_profiled({{&target, &source, 1}, {nullptr, &source, 1}}, profile);
     } catch (const std::invalid_argument&) {
         failed = true;
     }
@@ -143,14 +143,14 @@ void failure_checks() {
             "invalid copy did not fail before observation and writes");
     failed = false;
     try {
-        tyloi::copy_host_ranges_profiled(
+        tyloi::memory::copy_host_ranges_profiled(
             {{&target, &source, std::numeric_limits<std::size_t>::max()}, {&target, &source, 1}}, profile);
     } catch (const std::overflow_error&) {
         failed = true;
     }
     require(failed && profile.failed && target == 0xa5 && profile.measured_ranges == 0,
             "overflowing copy reached a destination");
-    tyloi::copy_host_ranges_profiled({{&target, &source, 1}}, profile);
+    tyloi::memory::copy_host_ranges_profiled({{&target, &source, 1}}, profile);
     accounting(profile, 1, 1);
     require(target == source && profile.inspect_source_pages && profile.inspect_destination_pages,
             "copy failed to recover or lost its query options");
@@ -168,11 +168,11 @@ void parallel_checks() {
     // Warm the public shared pool; concurrent callers may take its existing
     // nonblocking fallback. Do not require a particular OS scheduling order.
     std::vector<unsigned char> warm(parts * bytes);
-    std::vector<HostCopy> warm_copies;
+    std::vector<tyloi::memory::HostCopy> warm_copies;
     for (int part = 0; part < parts; ++part)
         warm_copies.push_back({warm.data() + part * bytes, sources[part].data(), bytes});
-    HostCopyProfile warm_profile;
-    tyloi::copy_host_ranges_profiled(warm_copies, warm_profile);
+    tyloi::memory::HostCopyProfile warm_profile;
+    tyloi::memory::copy_host_ranges_profiled(warm_copies, warm_profile);
     accounting(warm_profile, parts * bytes, parts);
     if (std::thread::hardware_concurrency() >= 2)
         require(warm_profile.parallel_calls == 1, "large batch did not use the existing parallel policy");
@@ -180,7 +180,7 @@ void parallel_checks() {
     std::atomic<bool> go{false};
     std::vector<std::thread> workers;
     std::vector<std::exception_ptr> errors(clients);
-    std::vector<HostCopyProfile> totals(clients);
+    std::vector<tyloi::memory::HostCopyProfile> totals(clients);
     struct ReleaseJoin {
         std::atomic<bool>& go;
         std::vector<std::thread>& workers;
@@ -195,7 +195,7 @@ void parallel_checks() {
         workers.emplace_back([&, client] {
             try {
                 std::vector<unsigned char> target(parts * (bytes + 2), 0xa5);
-                std::vector<HostCopy> copies;
+                std::vector<tyloi::memory::HostCopy> copies;
                 for (int part = 0; part < parts; ++part)
                     copies.push_back({target.data() + part * (bytes + 2) + 1, sources[part].data(), bytes});
                 ++ready;
@@ -204,8 +204,8 @@ void parallel_checks() {
                     std::this_thread::yield();
                 require(go.load(), "concurrent copy start timed out");
                 for (int repeat = 0; repeat < repeats; ++repeat) {
-                    HostCopyProfile profile;
-                    tyloi::copy_host_ranges_profiled(copies, profile);
+                    tyloi::memory::HostCopyProfile profile;
+                    tyloi::memory::copy_host_ranges_profiled(copies, profile);
                     accounting(profile, parts * bytes, parts);
                     require(profile.measured_ranges == parts && profile.max_range_bytes == bytes,
                             "parallel copy lost range work");
@@ -230,7 +230,7 @@ void parallel_checks() {
     for (const auto& error : errors)
         if (error)
             std::rethrow_exception(error);
-    HostCopyProfile total;
+    tyloi::memory::HostCopyProfile total;
     for (const auto& profile : totals)
         total.merge(profile);
     require(total.calls == clients * repeats && total.bytes == clients * repeats * parts * bytes &&
@@ -241,7 +241,7 @@ void parallel_checks() {
 }
 
 void maximum_association() {
-    HostCopyProfile first, slower;
+    tyloi::memory::HostCopyProfile first, slower;
     first.max_range_wall_ns = 100;
     first.max_range_bytes = 4096;
     first.max_range_cpu_ns = 30;
@@ -282,7 +282,7 @@ void maximum_association() {
                 first.destination_pages_copy_on_write == 2 && first.destination_pages_shared == 3 &&
                 first.destination_pages_nonresident == 3 && first.destination_pages_unknown == 2,
             "destination page profiles did not aggregate counts/options independently");
-    first.merge(HostCopyProfile{});
+    first.merge(tyloi::memory::HostCopyProfile{});
     require(first.max_range_bytes == 8192 && first.max_range_cpu_ns == 70, "empty profile replaced the slowest range");
 }
 
@@ -298,10 +298,10 @@ void untouched_source_pages() {
     } source;
     require(source.value != nullptr, "cannot reserve small source residency fixture");
     std::vector<unsigned char> target(bytes + 2, 0xa5);
-    HostCopyProfile profile;
+    tyloi::memory::HostCopyProfile profile;
     profile.inspect_source_pages = true;
-    tyloi::copy_host_ranges_profiled({{target.data() + 1, static_cast<unsigned char*>(source.value) + 1, bytes}},
-                                     profile);
+    tyloi::memory::copy_host_ranges_profiled(
+        {{target.data() + 1, static_cast<unsigned char*>(source.value) + 1, bytes}}, profile);
     accounting(profile, bytes, 1);
     require(profile.source_probe_calls == 1, "serial source residency probe did not run");
     if (!profile.source_pages_unknown)
@@ -312,10 +312,10 @@ void untouched_source_pages() {
             "source residency probe changed demand-zero bytes or guards");
     Mapping destination;
     require(destination.value != nullptr, "cannot reserve small destination residency fixture");
-    HostCopyProfile destination_profile;
+    tyloi::memory::HostCopyProfile destination_profile;
     destination_profile.inspect_destination_pages = true;
-    tyloi::copy_host_ranges_profiled({{static_cast<unsigned char*>(destination.value) + 1, target.data() + 1, bytes}},
-                                     destination_profile);
+    tyloi::memory::copy_host_ranges_profiled(
+        {{static_cast<unsigned char*>(destination.value) + 1, target.data() + 1, bytes}}, destination_profile);
     accounting(destination_profile, bytes, 1);
     require(destination_profile.source_probe_calls == 0 && destination_profile.destination_probe_calls == 1,
             "destination inspection implicitly enabled source inspection");

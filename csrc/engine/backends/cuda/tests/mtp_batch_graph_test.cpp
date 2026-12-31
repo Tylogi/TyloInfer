@@ -1,6 +1,5 @@
 #include "engine/weights/loader.h"
 #include "execution_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 
 #include "engine/generation/mtp/generation.h"
 #include "engine/io/path.h"
@@ -30,10 +29,10 @@ void require(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
-float close(const Tensor& actual, const Tensor& expected, bool masked_logits = false) {
+float close(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected, bool masked_logits = false) {
     require(actual.defined() && expected.defined(), "Missing predictor result");
-    const auto a = ops::cast(actual, kFloat32).dense().cpu().contiguous();
-    const auto b = ops::cast(expected, kFloat32).dense().cpu().contiguous();
+    const auto a = ops::cast(actual, tyloi::tensor::kFloat32).dense().cpu().contiguous();
+    const auto b = ops::cast(expected, tyloi::tensor::kFloat32).dense().cpu().contiguous();
     require(a.sizes() == b.sizes(), "Predictor result shape differs");
     float error = 0;
     bool finite = false;
@@ -64,14 +63,7 @@ int main(int argc, char** argv) try {
     }
     std::vector<std::filesystem::path> paths;
     for (int i = 1; i < argc; ++i)
-        paths.push_back(tyloi::path_from_utf8(argv[i]));
-    if (paths.empty()) {
-        if (const auto path = tyloi::cuda::env_value("TYLOINFER_TEST_QSA_MTP_MODEL")) {
-            paths.push_back(tyloi::path_from_utf8(*path));
-            if (const auto head = tyloi::cuda::env_value("TYLOINFER_TEST_QSA_MTP_HEAD"))
-                paths.push_back(tyloi::path_from_utf8(*head));
-        }
-    }
+        paths.push_back(tyloi::io::path_from_utf8(argv[i]));
     if (paths.empty() || paths.size() > 2) {
         std::cout << "Supply a model with a native batched predictor [MTP companion] [--int8-kv]\n";
         return 77;
@@ -79,8 +71,6 @@ int main(int argc, char** argv) try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
         return 77;
-    // Keep expert placement fixed across both sides of the numerical comparison.
-    tyloi::cuda::env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     TestExecution execution;
     if (!mfq_cuda_graph_capture_supported())
         return 77;
@@ -90,7 +80,7 @@ int main(int argc, char** argv) try {
         companions.push_back(paths.back());
     const auto source = open_model_source(paths.front(), std::move(companions));
     const auto loader = tyloi::weights::Loader(*source, execution.weights, {}, {.target = execution.device});
-    LayerPlacementConfig placement{{execution.device.index}};
+    weights::LayerPlacementConfig placement{{execution.device.index}};
     auto model = tyloi::models::load(source, config_json(*source), loader, placement,
                                      {.context = capacity, .preallocate = true, .kv_quantization = kv});
     auto* predictor = model->predictor();
@@ -100,7 +90,7 @@ int main(int argc, char** argv) try {
     const auto ids = ops::reshape(ops::tensor(tokens, execution.device), {1, 8});
     auto target = model->make_state();
     target->reset(1);
-    Tensor hidden;
+    tyloi::tensor::Tensor hidden;
     Input input{.ids = ids, .raw_hidden = &hidden, .advance = true};
     execution.budget.reserve(target->growth(input, options));
     require(model->forward(input, *target, options).defined() && hidden.defined(), "Target hidden state missing");
@@ -122,7 +112,7 @@ int main(int argc, char** argv) try {
     const auto reference = [&](std::span<const MtpRow> rows) { return predictor->batch_step(rows, options); };
     int captures = 0, replays = 0;
     float maximum_error = 0;
-    const auto check = [&](bool reverse, int count, ScalarType dtype) {
+    const auto check = [&](bool reverse, int count, tyloi::tensor::ScalarType dtype) {
         std::vector<MtpRow> eager_rows, graph_rows;
         for (int index = 0; index < count; ++index) {
             const auto lane = reverse ? 1 - index : index;
@@ -151,7 +141,7 @@ int main(int argc, char** argv) try {
                     "Predictor positions differ");
         }
     };
-    for (const auto dtype : {kFloat32, kFloat16}) {
+    for (const auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16}) {
         for (int step = 0; step < 8; ++step)
             check(false, 2, dtype);
         for (int lane = 0; lane < 2; ++lane) {
@@ -244,10 +234,10 @@ int main(int argc, char** argv) try {
                 predictor->prefill(*state, h, t, {}, options);
             }
         }
-        check(false, 2, kFloat32);
-        check(false, 2, kFloat32);
-        check(false, 1, kFloat32);
-        check(true, 2, kFloat32);
+        check(false, 2, tyloi::tensor::kFloat32);
+        check(false, 2, tyloi::tensor::kFloat32);
+        check(false, 1, tyloi::tensor::kFloat32);
+        check(true, 2, tyloi::tensor::kFloat32);
     }
     require(replays > previous_replays, "Request reset did not retain a reusable predictor graph");
     require(captures > 0 && replays > 0, "Test did not exercise capture and replay");

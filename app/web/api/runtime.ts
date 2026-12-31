@@ -54,7 +54,7 @@ import type {
 } from '@contracts/api';
 import { hasRuntime, instanceView, selectRuntime, statusView } from '@contracts/format/runtime';
 import { record, text, loadOptions, numeric } from '@contracts/format/native';
-import { yarnLimits, defaultContextSize } from '@contracts/rules/load-context';
+import { defaultContextSize } from '@contracts/rules/load-context';
 import { voiceOutputServices } from './voice';
 import { inspect, nativeLoadOptions } from './models';
 import { jobsApi } from './jobs';
@@ -444,7 +444,13 @@ export const runtimeApi = {
 
   yarnContextInfo: async (instanceId: string): Promise<YarnContextInfo> => {
     const [model, analysis] = await Promise.all([selectModel(instanceId), inspect(instanceId)]);
-    const limits = yarnLimits(record(analysis.config), analysis.architecture);
+    const native = record(record(analysis).yarn);
+    const limits = {
+      supported: native.supported === true,
+      native: typeof native.native === 'number' ? native.native : null,
+      maximum: typeof native.maximum === 'number' ? native.maximum : null,
+      factor: typeof native.factor === 'number' ? native.factor : 1,
+    };
     const enabled = limits.supported && !!model.settings.yarn;
     return {
       supported: limits.supported,

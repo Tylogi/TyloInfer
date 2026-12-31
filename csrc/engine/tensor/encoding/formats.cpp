@@ -1,7 +1,7 @@
 #include "engine/tensor/encoding/formats.h"
 #include "engine/tensor/encoding/ggml/quant.h"
 
-namespace tyloi {
+namespace tyloi::encoding {
 
 const bool mfq_compat_enabled = false;
 
@@ -18,4 +18,4 @@ bool supported_tensor_dtype(std::string_view dtype) noexcept {
     return false;
 }
 
-} // namespace tyloi
+} // namespace tyloi::encoding

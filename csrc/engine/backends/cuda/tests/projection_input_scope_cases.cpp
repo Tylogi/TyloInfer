@@ -6,7 +6,6 @@
 #include "engine/backends/cuda/executor/graph/routed.h"
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
@@ -19,7 +18,7 @@
 #include "engine/tensor/encoding/readers/tq_table.h"
 #include "engine/weights/moe/cost.h"
 #include "engine/backends/cuda/executor/residency/tq/cache.h"
-#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/backends/cuda/executor/residency/ggml_bank.h"
@@ -52,39 +51,29 @@ using resident_overlap_detail::close;
 using resident_overlap_detail::require;
 constexpr int width = 256, experts = 4, routes = 3;
 
-struct Setting {
-    const char* name;
-    std::optional<std::string> previous;
-    Setting(const char* key, const char* value) : name(key), previous(env_value(key)) { env_set(name, value); }
-    ~Setting() {
-        if (previous)
-            env_set(name, previous->c_str());
-        else
-            env_clear(name);
-    }
-};
-
-DenseTensor input(Device device, int rows, int step = 0, ScalarType type = kFloat16) {
+tensor::DenseTensor input(tensor::Device device, int rows, int step = 0, tensor::ScalarType type = tensor::kFloat16) {
     std::vector<float> values(rows * width);
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = .015f * std::sin(float(i * 7 + step * 13)) + .003f * step;
-    return cuda::tensor(values, TensorOptions{}.device(device).dtype(kFloat32)).to(type).reshape({rows, width});
+    return cuda::tensor(values, tensor::TensorOptions{}.device(device).dtype(tensor::kFloat32))
+        .to(type)
+        .reshape({rows, width});
 }
 
-GgmlInputRotation rotation(Device device, bool different = false) {
-    GgmlInputRotation result;
+encoding::GgmlInputRotation rotation(tensor::Device device, bool different = false) {
+    encoding::GgmlInputRotation result;
     result.block = 32;
     result.signs_cpu.resize(width);
     for (int i = 0; i < width; ++i)
         result.signs_cpu[i] = (i % 3 == 0) ? -1 : 1;
     if (different)
         result.signs_cpu[1] = -result.signs_cpu[1];
-    result.signs_device = cuda::tensor(result.signs_cpu, TensorOptions{}.device(device).dtype(kInt8));
+    result.signs_device = cuda::tensor(result.signs_cpu, tensor::TensorOptions{}.device(device).dtype(tensor::kInt8));
     return result;
 }
 
-std::shared_ptr<GgmlExpertBank> bank(const std::shared_ptr<weights::RoutedExpertCache>& cache, Device device,
-                                     const char* role, std::optional<GgmlInputRotation> basis = {}) {
+std::shared_ptr<GgmlExpertBank> bank(const std::shared_ptr<weights::RoutedExpertCache>& cache, tensor::Device device,
+                                     const char* role, std::optional<encoding::GgmlInputRotation> basis = {}) {
     auto result = std::make_shared<GgmlExpertBank>();
     result->cache = cache;
     result->target = device;
@@ -117,7 +106,7 @@ std::shared_ptr<GgmlExpertBank> bank(const std::shared_ptr<weights::RoutedExpert
     return result;
 }
 
-void basis_and_lifetime(Device device, const GgmlQuantizedTensor& image) {
+void basis_and_lifetime(tensor::Device device, const encoding::GgmlQuantizedTensor& image) {
     auto source = input(device, 3);
     auto first = image, equal = image, different = image;
     first.rotation = rotation(device);
@@ -142,12 +131,13 @@ void basis_and_lifetime(Device device, const GgmlQuantizedTensor& image) {
         const auto blocked = gguf::prepare_indexed_input(block, source);
         require(blocked.data_ptr() != rotated.data_ptr() && scope.packets() == 4,
                 "different rotation block reused an incompatible packet");
-        close(gguf::project_q8(image, native, 3, kFloat16, false), gguf::project(image, source));
-        close(gguf::project_q8(image, rotated, 3, kFloat16, false), gguf::project(first, source));
-        close(gguf::project_q8(image, changed, 3, kFloat16, false), gguf::project(different, source));
-        close(gguf::project_q8(image, blocked, 3, kFloat16, false), gguf::project(block, source));
+        close(gguf::project_q8(image, native, 3, tensor::kFloat16, false), gguf::project(image, source));
+        close(gguf::project_q8(image, rotated, 3, tensor::kFloat16, false), gguf::project(first, source));
+        close(gguf::project_q8(image, changed, 3, tensor::kFloat16, false), gguf::project(different, source));
+        close(gguf::project_q8(image, blocked, 3, tensor::kFloat16, false), gguf::project(block, source));
         // Source identity, dtype, and row boundaries are part of the numerical input.
-        require(!ProjectionInputScope::accepts(source.clone()) && !ProjectionInputScope::accepts(source.to(kFloat32)) &&
+        require(!ProjectionInputScope::accepts(source.clone()) &&
+                    !ProjectionInputScope::accepts(source.to(tensor::kFloat32)) &&
                     !ProjectionInputScope::accepts(source.narrow(0, 1, 2)),
                 "input scope accepted another source, precision, or row interval");
         const auto shape = source.reshape({1, 3, width});
@@ -157,7 +147,7 @@ void basis_and_lifetime(Device device, const GgmlQuantizedTensor& image) {
             "projection input packet retained serving state after its scope ended");
 }
 
-void cross_stream_graph(Device device, const GgmlQuantizedTensor& image) {
+void cross_stream_graph(tensor::Device device, const encoding::GgmlQuantizedTensor& image) {
     for (const bool upgrade_before_prepare : {true, false}) {
         auto source = input(device, 3);
         auto primary = cuda::empty({3, width}, source.options());
@@ -175,7 +165,7 @@ void cross_stream_graph(Device device, const GgmlQuantizedTensor& image) {
             if (!upgrade_before_prepare) {
                 const ProjectionInputScope nested(source, true);
             }
-            primary.copy_(gguf::project_q8(image, packet, 3, kFloat16, false));
+            primary.copy_(gguf::project_q8(image, packet, 3, tensor::kFloat16, false));
             auto pool = branch.pool();
             window.prepare_branch_stream(branch.stream(), pool);
             branch.retain_pool(pool);
@@ -185,7 +175,7 @@ void cross_stream_graph(Device device, const GgmlQuantizedTensor& image) {
                 require((shared.data_ptr() == packet.data_ptr()) == upgrade_before_prepare &&
                             outer.packets() == (upgrade_before_prepare ? 1 : 2),
                         "cross-stream input reuse ignored its producer event or nested scope capability");
-                return gguf::project_q8(image, shared, 3, kFloat16, false);
+                return gguf::project_q8(image, shared, 3, tensor::kFloat16, false);
             });
             fork.join(output);
             secondary.copy_(output);
@@ -204,16 +194,11 @@ void cross_stream_graph(Device device, const GgmlQuantizedTensor& image) {
     }
 }
 
-void routed_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Device device,
-                  const std::array<Tensor, 2>& shared_gate_up, std::optional<bool> split = {}) {
-    std::optional<Setting> fraction;
-    if (split)
-        fraction.emplace("TYLOINFER_MOE_RAM_PCIE_FRACTION", *split ? "0.5" : "1");
-    const Setting overlap("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "1");
-    const Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
-    const Tensor shared_down(cuda::full({width, width}, .005, options));
-    const Tensor shared_gate(cuda::full({1, width}, .01, options));
+void routed_graph(const std::shared_ptr<encoding::TqTable>& table, Executor& executor, tensor::Device device,
+                  const std::array<tensor::Tensor, 2>& shared_gate_up) {
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
+    const tensor::Tensor shared_down(cuda::full({width, width}, .005, options));
+    const tensor::Tensor shared_gate(cuda::full({1, width}, .01, options));
     const MoeSharedExpert shared(shared_gate_up[0], shared_gate_up[1], shared_down, shared_gate);
     for (const auto variant : {0, 1, 2, 3}) {
         const int tokens = variant == 0 ? 1 : 3;
@@ -222,14 +207,14 @@ void routed_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Dev
         auto tq = std::make_shared<TqCache>(cache, executor.tq());
         const auto basis = compatible ? std::nullopt : std::optional(rotation(device));
         const std::array gate_up{
-            Tensor(bank(cache, device, "gate", basis)),
-            Tensor(bank(cache, device, "up", variant == 2 ? std::optional(rotation(device, true)) : basis))};
+            tensor::Tensor(bank(cache, device, "gate", basis)),
+            tensor::Tensor(bank(cache, device, "up", variant == 2 ? std::optional(rotation(device, true)) : basis))};
         const auto down = resident_overlap_detail::bank(cache, tq, table, device, 1, width, false, "down");
         const std::array banks{weights::expert_images(gate_up[0], device), weights::expert_images(gate_up[1], device),
                                weights::expert_images(down, device)};
         auto source = input(device, tokens);
-        auto ids = cuda::empty({tokens, routes}, source.options().dtype(kInt32));
-        const auto scores = cuda::full({tokens, routes}, 1.0 / routes, source.options().dtype(kFloat32));
+        auto ids = cuda::empty({tokens, routes}, source.options().dtype(tensor::kInt32));
+        const auto scores = cuda::full({tokens, routes}, 1.0 / routes, source.options().dtype(tensor::kFloat32));
         const auto update = [&](int step) {
             std::vector<std::int32_t> values(tokens * routes);
             for (int row = 0; row < tokens; ++row) {
@@ -237,10 +222,10 @@ void routed_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Dev
                 values[row * routes + 1] = (step + 2) % experts;
                 values[row * routes + 2] = step % experts;
             }
-            ids.copy_(cuda::tensor(values, source.options().dtype(kInt32)).reshape({tokens, routes}));
+            ids.copy_(cuda::tensor(values, source.options().dtype(tensor::kInt32)).reshape({tokens, routes}));
             source.copy_(input(device, tokens, step));
         };
-        const auto activate = [](const DenseTensor& gate, const DenseTensor& up) {
+        const auto activate = [](const tensor::DenseTensor& gate, const tensor::DenseTensor& up) {
             return expert_activation(tyloi::ops::MlpActivation::silu_gated, gate, up, 0,
                                      SwiGluExpression::sigmoid_product);
         };
@@ -263,9 +248,10 @@ void routed_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Dev
         DecodeWindow window(mfq_current_cuda_stream());
         gguf_storage_test::capture_window(window, [&] {
             const ProjectionInputScope scope(source);
-            weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, tokens);
-            output.copy_(::tyloi::ops::Ffn::routed_shared(Tensor(source), Tensor(scores), batch, shared_gate_up,
-                                                          shared_down, Tensor(source), shared_gate, {})
+            weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids), 0, tokens);
+            output.copy_(::tyloi::ops::Ffn::routed_shared(tensor::Tensor(source), tensor::Tensor(scores), batch,
+                                                          shared_gate_up, shared_down, tensor::Tensor(source),
+                                                          shared_gate, {})
                              .dense());
             require(scope.packets() == (variant == 2 ? 2 : 1),
                     "resident/streamed Gate and Up did not share exactly one packet per numerical basis");
@@ -298,21 +284,20 @@ void routed_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Dev
             const auto on_host = stage.cpu_experts && stage.cpu_experts->buffers.masks.data_ptr<std::int32_t>()[0] != 0;
             require(stage.resident_routes == std::vector<std::int64_t>{1} && (on_host || !stage.selected.empty()),
                     "shared-input replay lost a routed expert");
-            if (split && stage.cpu_experts)
-                require(on_host == *split, "shared-input replay did not honor CPU placement");
         }
     }
 }
 
-void mixed_tq_projection(const TqTable& table, Executor& executor, Device device) {
+void mixed_tq_projection(const encoding::TqTable& table, Executor& executor, tensor::Device device) {
     const auto packed = [&](int first, int rows) {
-        return Tensor(std::make_shared<encoding::TqTensor>(
+        return tensor::Tensor(std::make_shared<encoding::TqTensor>(
             to_device_tq(table.slice_rows(first, first + rows), width, device.index)));
     };
-    const std::array weights{packed(0, 192), packed(256, 128), Tensor(input(device, 7, 1).to(kBFloat16)),
-                             Tensor(input(device, 13, 2).to(kBFloat16))};
+    const std::array weights{packed(0, 192), packed(256, 128),
+                             tensor::Tensor(input(device, 7, 1).to(tensor::kBFloat16)),
+                             tensor::Tensor(input(device, 13, 2).to(tensor::kBFloat16))};
     executor.drain();
-    const auto run = [&](Executor& owner, FfnMode mode, ScalarType dtype, int rows, std::size_t prefix,
+    const auto run = [&](Executor& owner, FfnMode mode, tensor::ScalarType dtype, int rows, std::size_t prefix,
                          std::size_t count, bool expect_branch) {
         owner.branches().drain();
         owner.branches().clear();
@@ -322,20 +307,20 @@ void mixed_tq_projection(const TqTable& table, Executor& executor, Device device
         auto scope = stream.enter();
         auto source = input(device, rows, 0, dtype);
         DecodeWindow window(false);
-        std::vector<DenseTensor> output;
+        std::vector<tensor::DenseTensor> output;
         bool captured_body = false;
         auto recording = record_batch_forward(
             window, stream, scope, output,
             [&] {
                 require(Executor::current_ffn().serial, "recording released unregistered branch serialization");
-                const auto projections = ::tyloi::ops::project_group(Tensor(source), group, prefix);
+                const auto projections = ::tyloi::ops::project_group(tensor::Tensor(source), group, prefix);
                 cudaStreamCaptureStatus status{};
                 TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(current_stream().stream(), &status));
                 if (status == cudaStreamCaptureStatusActive) {
                     captured_body = true;
                     require(owner.branches().empty() != expect_branch, "mixed projection recorded on the wrong stream");
                 }
-                std::vector<DenseTensor> parts;
+                std::vector<tensor::DenseTensor> parts;
                 for (const auto& value : projections)
                     parts.push_back(value.dense().clone());
                 return parts;
@@ -355,7 +340,7 @@ void mixed_tq_projection(const TqTable& table, Executor& executor, Device device
         }
         for (int step = 1; step <= 3; ++step) {
             source.copy_(input(device, rows, step, dtype));
-            const auto expected = ::tyloi::ops::project_group(Tensor(source), group, prefix);
+            const auto expected = ::tyloi::ops::project_group(tensor::Tensor(source), group, prefix);
             window.run();
             require(expected.size() == count - prefix + 1 && output.size() == expected.size(),
                     "mixed projection changed its prefix boundaries");
@@ -371,28 +356,27 @@ void mixed_tq_projection(const TqTable& table, Executor& executor, Device device
     };
     auto mode = Executor::current_ffn();
     mode.serial = mode.batch_serial = false;
-    for (const auto dtype : {kFloat16, kFloat32})
+    for (const auto dtype : {tensor::kFloat16, tensor::kFloat32})
         for (int rows : {1, 3})
             for (const std::size_t prefix : {1, 2})
                 for (const std::size_t count : {3, 4})
                     run(executor, mode, dtype, rows, prefix, count, rows == 1 && count == weights.size());
     auto serial = mode;
     serial.serial = true;
-    run(executor, serial, kFloat16, 1, 2, weights.size(), false);
+    run(executor, serial, tensor::kFloat16, 1, 2, weights.size(), false);
     auto batch_serial = mode;
     batch_serial.batch_serial = true;
-    run(executor, batch_serial, kFloat16, 1, 2, weights.size(), false);
+    run(executor, batch_serial, tensor::kFloat16, 1, 2, weights.size(), false);
     auto options = executor.options();
     options.projection.parallel = false;
     Executor disabled(std::move(options), device.index);
     auto disabled_scope = disabled.enter();
-    run(disabled, mode, kFloat16, 1, 2, weights.size(), false);
+    run(disabled, mode, tensor::kFloat16, 1, 2, weights.size(), false);
 }
 
-void tq_group(const std::shared_ptr<TqTable>& table, Executor& executor, Device device) {
+void tq_group(const std::shared_ptr<encoding::TqTable>& table, Executor& executor, tensor::Device device) {
     if (!gguf::grouped_f16_available(device.index))
         return;
-    const Setting scaled("TYLOINFER_PREFILL_TENSORCORE", "1");
     auto cache = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
     auto tq = std::make_shared<TqCache>(cache, executor.tq());
     const auto weight = resident_overlap_detail::bank(cache, tq, table, device, 1, width, false, "gate");
@@ -401,20 +385,20 @@ void tq_group(const std::shared_ptr<TqTable>& table, Executor& executor, Device 
     const std::array<std::int64_t, 2> ids{0, 1};
     auto prepared = cache->prepare(*bank, ids);
     prepared.wait();
-    std::vector<Tensor> projections;
+    std::vector<tensor::Tensor> projections;
     for (int i = 0; i < 2; ++i)
         projections.emplace_back(std::make_shared<encoding::TqTensor>(
             tq->view_image(representation->source_id, ids[i], prepared.images[i])));
     const auto projector = executor.projector(Executor::current_ffn());
     const auto group = projector.group(projections);
-    auto source = input(device, 512, 1, kFloat32);
-    std::vector<DenseTensor> actual;
+    auto source = input(device, 512, 1, tensor::kFloat32);
+    std::vector<tensor::DenseTensor> actual;
     std::weak_ptr<void> storage;
     {
         const ProjectionInputScope scope(source);
         actual = projector.run(group, source);
         require(scope.packets() == 1, "ordinary TQ projection group did not reuse its scaled-FP16 input");
-        DenseTensor half, exponents;
+        tensor::DenseTensor half, exponents;
         require(gguf::GgufPrefillInputScope::lookup(source, half, exponents) && scope.packets() == 1,
                 "TQ and GGUF scaled-FP16 operators did not consume the same public input owner");
         storage = half.storage();
@@ -427,9 +411,9 @@ void tq_group(const std::shared_ptr<TqTable>& table, Executor& executor, Device 
 }
 } // namespace projection_input_scope_detail
 
-void verify_projection_input_scope(const std::shared_ptr<TqTable>& table, Executor& executor) {
+void verify_projection_input_scope(const std::shared_ptr<encoding::TqTable>& table, Executor& executor) {
     using namespace projection_input_scope_detail;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     auto mode = Executor::current_ffn();
     mode.batch_serial = false;
     auto execution = executor.enter(mode);
@@ -446,11 +430,9 @@ void verify_projection_input_scope(const std::shared_ptr<TqTable>& table, Execut
     basis_and_lifetime(device, image);
     cross_stream_graph(device, image);
     prepared.retire();
-    const std::array shared_gate_up{Tensor(std::make_shared<GgmlQuantizedTensor>(image)),
-                                    Tensor(std::make_shared<GgmlQuantizedTensor>(second))};
+    const std::array shared_gate_up{tensor::Tensor(std::make_shared<encoding::GgmlQuantizedTensor>(image)),
+                                    tensor::Tensor(std::make_shared<encoding::GgmlQuantizedTensor>(second))};
     routed_graph(table, executor, device, shared_gate_up);
-    routed_graph(table, executor, device, shared_gate_up, false);
-    routed_graph(table, executor, device, shared_gate_up, true);
     tq_group(table, executor, device);
     executor.drain();
     std::cout

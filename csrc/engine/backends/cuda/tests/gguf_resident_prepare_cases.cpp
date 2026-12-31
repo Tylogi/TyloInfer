@@ -16,12 +16,13 @@ void run(int slots, int experts, int tokens) {
         throw std::invalid_argument("resident preparation test geometry");
     const auto device = mfq_current_cuda_device();
     const auto stream = mfq_get_current_cuda_stream(device).stream();
-    const auto options =
-        ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, device)).dtype(::tyloi::kInt64);
-    auto host_ids = ::tyloi::cuda::empty({slots}, options.device(::tyloi::kCPU));
+    const auto options = tyloi::tensor::TensorOptions()
+                             .device(tyloi::tensor::Device(tyloi::tensor::kCUDA, device))
+                             .dtype(tyloi::tensor::kInt64);
+    auto host_ids = ::tyloi::cuda::empty({slots}, options.device(tyloi::tensor::kCPU));
     for (int i = 0; i < slots; ++i)
         host_ids.data_ptr<std::int64_t>()[i] = i % 7 == 0 ? -1 : (i * 7 + i / 3) % (experts + 2);
-    auto ids = host_ids.to(::tyloi::Device(::tyloi::kCUDA, device));
+    auto ids = host_ids.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, device));
     const auto table_bytes = 3 * experts * sizeof(std::uint64_t);
     tyloi::cuda::HostBuffer host(table_bytes + 64, true);
     void* mapped = nullptr;
@@ -35,8 +36,8 @@ void run(int slots, int experts, int tokens) {
     auto addresses = ::tyloi::cuda::zeros({3 * experts}, options);
     const int capacity = tyloi::cuda::route_group_capacity(tokens);
     auto groups = tokens > 1 ? ::tyloi::cuda::empty({std::int64_t((slots + 1) * sizeof(RouteGroup))},
-                                                    options.dtype(::tyloi::kUInt8))
-                             : ::tyloi::DenseTensor{};
+                                                    options.dtype(tyloi::tensor::kUInt8))
+                             : tyloi::tensor::DenseTensor{};
     auto* grouped = groups.defined() ? static_cast<RouteGroup*>(groups.data_ptr()) : nullptr;
     const auto launch = [&](bool fused) {
         if (fused) {

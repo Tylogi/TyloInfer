@@ -1,28 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import type * as Fflate from 'fflate';
 import manifest from '../../package.json' with { type: 'json' };
-import { createRequire, registerHooks } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createContext, desktopConfig, nativeTestEnvironment, portablePayload } from '../build.ts';
-import {
-  BuildLock,
-  BuildLockedError,
-  checkCudaTargets,
-  isMachOFile,
-  isSupportedNodeVersion,
-  NODE_RANGE,
-  resolveSigningIdentity,
-  verifyNodeDistribution,
-} from '../lib/host.ts';
-import { createNativeCompilerEnv } from '../lib/native.ts';
-import { privateDeepSeekAdapter } from '../staging/agent.ts';
-import { collectLocalModuleGraph } from '../staging/dependencies.ts';
-import { pruneNativeModules, verifyRuntime } from '../staging/runtime.ts';
+import { BuildLock, BuildLockedError } from '../platform/lock.ts';
+import { isMachOFile, resolveSigningIdentity } from '../platform/macos-sign.ts';
+import { checkCudaTargets, verifyNodeDistribution } from '../platform/preflight.ts';
+import { externalPackagesFromMetafile } from '../stages/build-js.ts';
+import { createNativeCompilerEnv } from '../stages/build-native.ts';
+import { pruneNativeModules } from '../stages/stage-runtime.ts';
+import { verifyDesktop, verifyMacRuntime, verifyRuntime } from '../stages/verify.ts';
 
 type FileMatcherModule = {
   FileMatcher: new (
@@ -66,6 +59,79 @@ void test('Windows desktop releases keep existing CUDA targets and ship native B
   checkCudaTargets('native', '');
 });
 
+void test('macOS Studio and Agent ship the staged executables and Metal resources', () => {
+  for (const app of ['studio', 'agent'] as const) {
+    const context = createContext({ app, target: 'macos', clean: false }, {});
+    const config = desktopConfig(context, '45.5.0');
+    const files = new Map(config.extraFiles?.map(({ to, from }) => [to, from]));
+    const resources = new Map(config.extraResources.map(({ to, from }) => [to, from]));
+    assert.equal(files.get('MacOS/tyloi-host'), context.hostSidecar);
+    assert.equal(files.get('MacOS/tyloi-engine'), context.sidecar);
+    for (const name of ['mlx.metallib', 'mfq-metal'])
+      assert.equal(resources.get(name), join(context.resources, name));
+  }
+});
+
+void test('macOS checks both native layouts and rejects stray or corrupted Metal files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-mac-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const context = { windows: false, app: 'agent' as const, nativeBuild: root, env: { PATH: root } };
+  const resources = join(root, 'Resources');
+  const frameworks = join(root, 'Frameworks');
+  const metal = join(resources, 'mfq-metal');
+  const stage = join(root, 'sidecars');
+  const bundle = join(root, 'MacOS');
+  for (const dir of [metal, frameworks, stage, bundle]) await mkdir(dir, { recursive: true });
+  await writeFile(join(resources, 'app.asar'), '');
+  await writeFile(join(bundle, 'TyloInfer Agent'), '');
+  await writeFile(join(frameworks, 'libmlx.dylib'), 'libmlx.dylib');
+  const verifyStage = () => verifyMacRuntime(context, stage);
+  const verifyBundle = () => verifyDesktop(context, root);
+  for (const [dir, verify] of [
+    [stage, verifyStage],
+    [bundle, verifyBundle],
+  ] as const) {
+    await assert.rejects(verify(), /Missing native file: .*tyloi-host/);
+    await writeFile(join(dir, 'tyloi-host'), 'host', { mode: 0o755 });
+    await assert.rejects(verify(), /Missing native file: .*tyloi-engine/);
+    await writeFile(join(dir, 'tyloi-engine'), 'worker', { mode: 0o755 });
+    await assert.rejects(verify(), /Missing native file: .*mlx\.metallib/);
+  }
+  await writeFile(join(resources, 'mlx.metallib'), 'mlx');
+  await writeFile(join(stage, 'stray-tool'), '');
+  await assert.rejects(verifyStage(), /Unexpected native file: stray-tool/);
+  await rm(join(stage, 'stray-tool'));
+  const stray = join(frameworks, 'libgrpc.dylib');
+  await writeFile(stray, '');
+  await assert.rejects(verifyBundle(), /Unexpected native library/);
+  await rm(stray);
+  const file = 'a'.repeat(64) + '.metallib';
+  const sha256 = createHash('sha256').update('kernel').digest('hex');
+  await writeFile(join(metal, 'manifest.json'), JSON.stringify({ libraries: [{ file, sha256 }] }));
+  await writeFile(join(metal, file), 'corrupt');
+  await assert.rejects(verifyStage(), /Invalid Metal library/);
+  await writeFile(join(metal, file), 'kernel');
+  await writeFile(join(metal, 'unlisted.metallib'), '');
+  await assert.rejects(verifyBundle(), /Unexpected Metal file/);
+  if (process.platform === 'win32') return;
+  await rm(join(metal, 'unlisted.metallib'));
+  await writeFile(
+    join(root, 'xcrun'),
+    [
+      '#!/bin/sh',
+      'echo "host:"',
+      'echo "  /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"',
+      'echo "  @rpath/libmlx.dylib (compatibility version 1.0.0)"',
+      'echo "  /opt/local/libgrpc.dylib (compatibility version 1.0.0)"',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  await assert.rejects(
+    verifyBundle(),
+    /Unexpected native dependency: \/opt\/local\/libgrpc\.dylib/,
+  );
+});
+
 for (const target of ['macos', 'windows'] as const) {
   void test(`${target} Agent ships DSH and the engine without Server or model adapter`, () => {
     const context = createContext({ app: 'agent', target, clean: false }, {});
@@ -79,13 +145,7 @@ for (const target of ['macos', 'windows'] as const) {
     assert.equal(resources.has('model-adapter'), false);
     assert.equal(resources.has('tyloinfer-server'), false);
     assert.equal(resources.has('web-ui'), false);
-    if (target === 'macos')
-      assert.ok(config.extraFiles?.some((item) => item.to === 'MacOS/tyloi-host'));
-    assert.ok(
-      target === 'windows'
-        ? resources.has('runtime')
-        : config.extraFiles?.some((item) => item.to.endsWith('tyloi-engine')),
-    );
+    if (target === 'windows') assert.ok(resources.has('runtime'));
   });
 
   void test(`${target} Studio retains its Server and web UI`, () => {
@@ -98,8 +158,6 @@ for (const target of ['macos', 'windows'] as const) {
       join(context.serverDir, 'node_modules'),
     );
     assert.ok(resources.has('web-ui'));
-    if (target === 'macos')
-      assert.equal(resources.get('mfq-metal'), join(context.resources, 'mfq-metal'));
     assert.equal(resources.has('agent-runtime'), false);
   });
 }
@@ -126,6 +184,10 @@ void test('portable Studio requires the native engine alongside the Node server 
   for (const file of ['tyloi-host.exe', 'tyloi-engine.exe', 'tyloi-runtime.dll']) {
     const path = join(root, 'resources/runtime', file);
     await rm(path);
+    await assert.rejects(
+      verifyDesktop({ windows: true, app: 'studio', nativeBuild: root, env: {} }, root),
+      { message: `Missing packaged ${file}` },
+    );
     assert.throws(() => portablePayload(root), {
       message: `missing portable resource: resources/runtime/${file}`,
     });
@@ -141,17 +203,16 @@ void test('release tests use the staged host and target platform separators', ()
   const macEnv = nativeTestEnvironment(mac);
   assert.equal(mac.clean, false);
   assert.equal(macEnv.TYLOINFER_TEST_HOST, mac.hostSidecar);
-  assert.equal(macEnv.TYLOINFER_METAL_LIBRARY_DIR, join(mac.resources, 'mfq-metal'));
 
   const win = createContext(
     { app: 'studio', target: 'windows', clean: true },
-    { Path: 'C:\\Windows', TYLOINFER_TEST_HOST: 'old' },
+    { PATH: 'C:\\Windows', TYLOINFER_TEST_HOST: 'old' },
   );
   const winEnv = nativeTestEnvironment(win);
   assert.equal(win.clean, true);
   assert.equal(winEnv.TYLOINFER_TEST_HOST, win.hostSidecar);
   assert.equal(winEnv.TYLOINFER_METAL_LIBRARY_DIR, undefined);
-  assert.equal(winEnv.Path, `${dirname(win.hostSidecar)};C:\\Windows`);
+  assert.equal(winEnv.PATH, `${dirname(win.hostSidecar)};C:\\Windows`);
 });
 
 void test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on macOS', () => {
@@ -173,16 +234,6 @@ void test('bundled DSH sends images inline without a file upload or tracking ide
     createRequire(import.meta.url).resolve('@deepseek-ai/dsh-base/package.json'),
   );
   const adapter = pathToFileURL(base.resolve('@deepseek-ai/dsh-llm-deepseek')).href;
-  const source = privateDeepSeekAdapter(readFileSync(new URL(adapter), 'utf8'));
-  const hook = registerHooks({
-    load(url, context, next) {
-      if (url === adapter) return { format: 'module', source, shortCircuit: true };
-      return next(url, context);
-    },
-  });
-  t.after(() => {
-    hook.deregister();
-  });
   const requests: Request[] = [];
   t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
     requests.push(new Request(url, options));
@@ -254,22 +305,9 @@ void test('bundled DSH sends images inline without a file upload or tracking ide
   assert.ok(message.content.some((block) => block.source?.type === 'base64'));
 });
 
-void test('Node distribution version check matches app engines.node', () => {
-  assert.equal(NODE_RANGE, manifest.engines.node);
-  for (const ok of ['24.22.3', 'v24.22.4', '24.23.0', '26.13.1', '26.14.0', '27.0.0']) {
-    assert.equal(isSupportedNodeVersion(ok), true, ok);
-  }
-  for (const bad of [
-    '22.12.0',
-    '24.0.0',
-    '24.1.0',
-    '24.22.2',
-    '25.0.0',
-    '26.13.0',
-    '27.0.0-rc.1',
-  ]) {
-    assert.equal(isSupportedNodeVersion(bad), false, bad);
-    assert.throws(() => verifyNodeDistribution(bad), /Packaging requires official Node.js/);
+void test('verifyNodeDistribution rejects unsupported Node versions', () => {
+  for (const bad of ['20.18.0', '22.12.0', '23.9.0']) {
+    assert.throws(() => verifyNodeDistribution(bad), /Packaging requires Node\.js >=24/);
   }
 });
 
@@ -337,36 +375,45 @@ void test('pruneNativeModules strips foreign binaries, PDBs, and helper sources'
   );
 });
 
-void test('collectLocalModuleGraph resolves reachable desktop modules and rejects stray externals', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'tylo-graph-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, 'desktop/app'), { recursive: true });
-  await mkdir(join(root, 'desktop/common'), { recursive: true });
-  await writeFile(
-    join(root, 'desktop/app/main.mjs'),
-    "import { app } from 'electron';\nimport './helper.mjs';\n",
+void test('externalPackagesFromMetafile extracts declared runtime dependencies and rejects undeclared packages', () => {
+  const deps = externalPackagesFromMetafile(
+    {
+      inputs: {},
+      outputs: {
+        'dist/server/main.js': {
+          bytes: 100,
+          inputs: {},
+          exports: [],
+          imports: [
+            { path: 'node:fs', kind: 'import-statement', external: true },
+            { path: '#manifest', kind: 'import-statement', external: true },
+            { path: 'fastify', kind: 'import-statement', external: true },
+            { path: '@grpc/grpc-js/build/src/index.js', kind: 'import-statement', external: true },
+          ],
+        },
+      },
+    },
+    { ignore: ['#manifest'] },
   );
-  await writeFile(join(root, 'desktop/app/helper.mjs'), "import '../common/runtime.js';\n");
-  await writeFile(
-    join(root, 'desktop/common/runtime.js'),
-    "import 'node:path';\nexport const ok = true;\n",
-  );
-  assert.deepEqual(
-    collectLocalModuleGraph(['desktop/app/main.mjs'], {
-      allowedExternal: ['electron'],
-      distDir: root,
-    }),
-    ['desktop/app/helper.mjs', 'desktop/app/main.mjs', 'desktop/common/runtime.js'],
-  );
+  assert.deepEqual(deps, {
+    '@grpc/grpc-js': manifest.dependencies['@grpc/grpc-js'],
+    fastify: manifest.dependencies.fastify,
+  });
 
-  await writeFile(join(root, 'desktop/app/bad.mjs'), "import 'left-pad';\n");
   assert.throws(
     () =>
-      collectLocalModuleGraph(['desktop/app/bad.mjs'], {
-        allowedExternal: ['electron'],
-        distDir: root,
+      externalPackagesFromMetafile({
+        inputs: {},
+        outputs: {
+          'dist/server/main.js': {
+            bytes: 100,
+            inputs: {},
+            exports: [],
+            imports: [{ path: 'left-pad', kind: 'import-statement', external: true }],
+          },
+        },
       }),
-    /Unexpected external import left-pad/,
+    /Undeclared runtime import left-pad/,
   );
 });
 

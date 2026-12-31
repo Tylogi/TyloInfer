@@ -13,7 +13,7 @@
 
 namespace tyloi::models {
 
-using json = tyloi::Metadata;
+using json = tyloi::weights::Metadata;
 
 Names hf_names(std::string_view architecture, const std::vector<std::string>& stored_names,
                std::optional<std::string_view> source_map, std::optional<std::string_view> config) {

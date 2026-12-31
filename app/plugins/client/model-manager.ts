@@ -1,6 +1,6 @@
-import type { OptimizationCatalog } from '../../contracts/api/optimizations.ts';
-import { OUTCOME_UNKNOWN } from '../../contracts/rpc/outcomes.ts';
-import type { LoadOptions, ModelDescription } from '../../contracts/api/native.ts';
+import type { OptimizationCatalog } from '../../shared/contracts/api/optimizations.ts';
+import { OUTCOME_UNKNOWN } from '../../shared/contracts/rpc/outcomes.ts';
+import type { LoadOptions, ModelDescription } from '../../shared/contracts/api/native.ts';
 import { createModelApi, RpcError } from './model-api.ts';
 import { createPageApi } from './page-api.ts';
 import type { RpcConnection } from './types.ts';

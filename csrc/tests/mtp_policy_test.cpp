@@ -7,12 +7,19 @@
 #include <bit>
 #include <iostream>
 
+namespace tyloi::test {
 void require(bool ok, std::source_location location) {
     if (!ok) {
         std::cerr << "MTP policy test failed at line " << location.line() << std::endl;
         throw std::runtime_error("MTP policy test failed");
     }
 }
+} // namespace tyloi::test
+using tyloi::test::check_deferred_predictor_weights;
+using tyloi::test::check_probability_depth_policy;
+using tyloi::test::check_resident_depth_policy;
+using tyloi::test::rejects;
+using tyloi::test::require;
 
 int main() {
     check_deferred_predictor_weights();

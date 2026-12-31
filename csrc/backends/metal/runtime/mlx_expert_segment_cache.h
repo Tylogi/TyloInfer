@@ -11,12 +11,14 @@
 #include <vector>
 
 namespace tyloi {
+namespace tensor {
 struct TensorStorage;
 }
+} // namespace tyloi
 namespace tyloi::metal {
 class ResidentAllocations;
 }
-namespace tyloi::source {
+namespace tyloi::weights {
 class Source;
 }
 
@@ -44,18 +46,18 @@ class MlxExpertSegmentCache {
         friend class MlxGgufExpertCache;
         friend class MlxExpertSegmentCache;
     };
-    static Plan plan(const tyloi::source::Source& source, std::vector<tyloi::weights::Segments> layers);
+    static Plan plan(const tyloi::weights::Source& source, std::vector<tyloi::weights::Segments> layers);
     MlxExpertSegmentCache(Plan plan, std::size_t budget, int workers = 8, bool prefill_read_ahead = false);
     MlxExpertSegmentCache(const MfqContainer& model, std::vector<tyloi::weights::Segments> layers, std::size_t budget,
                           int workers = 8, bool prefill_read_ahead = false);
-    MlxExpertSegmentCache(const tyloi::source::Source& source, std::vector<tyloi::weights::Segments> layers,
+    MlxExpertSegmentCache(const tyloi::weights::Source& source, std::vector<tyloi::weights::Segments> layers,
                           std::size_t budget, int workers = 8, bool prefill_read_ahead = false);
     mlx::core::array apply(std::size_t layer, const mlx::core::array& ids, std::size_t first_stage_fields,
                            const std::function<mlx::core::array()>& first_stage,
                            const std::function<mlx::core::array(const mlx::core::array&, bool)>& second_stage,
                            const mlx::core::array* parallel = nullptr);
     // Called while apply owns the cache lock, before publishing lazy weight metadata.
-    void record_metadata(const std::vector<std::shared_ptr<tyloi::TensorStorage>>& storage);
+    void record_metadata(const std::vector<std::shared_ptr<tensor::TensorStorage>>& storage);
     const std::vector<mlx::core::array>& address_tables(std::size_t layer) const;
     const std::shared_ptr<tyloi::metal::ResidentAllocations>& residency() const noexcept;
     void preload();

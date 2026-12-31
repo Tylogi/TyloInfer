@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/executor/graph/routed_copy.h"
 #include "engine/backends/cuda/executor/graph/routed_resident.h"
 #include "engine/backends/cuda/executor/graph/routed_requirements.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
@@ -16,10 +15,10 @@
 namespace tyloi::cuda {
 
 struct RoutedTransferPhase : cuda::RoutedCopyPacket {
-    std::vector<HostCopy> packing;
+    std::vector<memory::HostCopy> packing;
     std::vector<weights::RoutedGraphCopy> staged_copies;
 
-    RoutedTransferPhase(const TensorOptions& options, std::size_t descriptors)
+    RoutedTransferPhase(const tensor::TensorOptions& options, std::size_t descriptors)
         : RoutedCopyPacket(options, descriptors) {
         staged_copies.reserve(descriptors);
     }
@@ -65,13 +64,7 @@ struct RoutedTransferPhase : cuda::RoutedCopyPacket {
                 // DMA validates aliases in submission order.
                 return static_cast<CUdeviceptr>(packet_data[4 + 4 * descriptor++ + 1]);
             });
-        if (!copies.empty() && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-            static std::atomic<unsigned> reported{0};
-            const unsigned mode = submitted ? 2 : 1;
-            if (!(reported.fetch_or(mode, std::memory_order_relaxed) & mode))
-                std::fprintf(stderr, "native_routed_upload actual_match=1 driver_batch=%d copy_ranges=%zu\n",
-                             int(submitted), copies.size());
-        }
+        (void)submitted;
         // Cold copies use independent slots and can start while a resident
         // admission is still uploading. The graph needs both before it reads.
         for (const auto& projection : projections)
@@ -80,10 +73,11 @@ struct RoutedTransferPhase : cuda::RoutedCopyPacket {
         ready.publish(false, transfer_signal);
     }
 
-    void record(const cuda::DecodeWindow::Signal& ready, const DenseTensor& plan, const DenseTensor& routed_ids,
-                std::int64_t experts, const std::uint64_t* mapped_addresses, std::uint64_t* addresses, int tables,
-                int blocks, int threads, cudaStream_t stream, PublishedWords words = {}, PublishedPayload payload = {},
-                const std::uint8_t* resident_ready = nullptr, std::span<const DenseTensor> resident_addresses = {}) {
+    void record(const cuda::DecodeWindow::Signal& ready, const tensor::DenseTensor& plan,
+                const tensor::DenseTensor& routed_ids, std::int64_t experts, const std::uint64_t* mapped_addresses,
+                std::uint64_t* addresses, int tables, int blocks, int threads, cudaStream_t stream,
+                PublishedWords words = {}, PublishedPayload payload = {}, const std::uint8_t* resident_ready = nullptr,
+                std::span<const tensor::DenseTensor> resident_addresses = {}) {
         cuda::StreamPlanSnapshot snapshot;
         snapshot.ready = ready.admission_flag();
         snapshot.mapped = mapped;
@@ -91,7 +85,7 @@ struct RoutedTransferPhase : cuda::RoutedCopyPacket {
         device_plan = plan;
         snapshot.snapshot = device_plan.data_ptr();
         snapshot.capacity = static_cast<decltype(snapshot.capacity)>(capacity);
-        if (routed_ids.scalar_type() == kInt32)
+        if (routed_ids.scalar_type() == tensor::kInt32)
             snapshot.ids32 = routed_ids.data_ptr<std::int32_t>();
         else
             snapshot.ids = routed_ids.data_ptr<std::int64_t>();
@@ -120,28 +114,15 @@ struct RoutedTransferStream : cuda::RoutedCopyStream {
     int native_mode = 0;
     bool use_dma = false;
     bool transfer_signal = false;
-    const bool direct_sources = cuda::options::moe_direct_ram();
-
-    RoutedTransferStream(const DenseTensor& ids, const cuda::DecodeWindow::Signal& signal) {
-        const auto* requested = cuda::env_lookup("TYLOINFER_ROUTED_GRAPH_DMA");
-        if (!requested)
-            requested = cuda::env_lookup("TYLOINFER_GGUF_DECODE_DMA");
-        const auto* write = cuda::env_lookup("TYLOINFER_ROUTED_GRAPH_DMA_SIGNAL");
-        if (!write)
-            write = cuda::env_lookup("TYLOINFER_GGUF_DECODE_DMA_SIGNAL");
+    RoutedTransferStream(const tensor::DenseTensor& ids, const cuda::DecodeWindow::Signal& signal) {
         // The replay can already be waiting for this layer when the host
         // publishes the transfer. Captured copies avoid a competing driver
         // submission from that host callback.
-        if (requested && requested[0] == '1') {
+        {
             native_mode = weights::routed_dma_mode();
-            transfer_signal = (!write || write[0] != '0') && signal.probe_transfer_signal();
-            use_dma = true;
+            transfer_signal = signal.probe_transfer_signal();
+            use_dma = native_mode != 0;
         }
-        if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
-            std::fprintf(
-                stderr,
-                "native_routed_transfer actual_match=1 rows=%lld dma=%d stream_signal=%d registered_sources=%d\n",
-                static_cast<long long>(ids.size(0)), int(use_dma), int(transfer_signal), int(direct_sources));
         if (!use_dma)
             initialize(ids.get_device());
     }
@@ -165,9 +146,9 @@ struct RoutedGraphStage {
         cuda::RoutedGraphWait wait;
     };
     std::array<const weights::RoutedExpertBank*, 3> banks{};
-    std::array<Tensor, 3> projections;
-    std::array<DenseTensor, 3> addresses, host_addresses;
-    DenseTensor host_ids;
+    std::array<tensor::Tensor, 3> projections;
+    std::array<tensor::DenseTensor, 3> addresses, host_addresses;
+    tensor::DenseTensor host_ids;
     std::int32_t* mapped_ids = nullptr;
     std::array<std::uint64_t*, 3> mapped_addresses{};
     bool capturing = false, paired_address_table = false, shared_graph_cache = false;
@@ -175,18 +156,18 @@ struct RoutedGraphStage {
     std::unique_ptr<cuda::DecodeWindow::Signal> cpu_ready;
     std::unique_ptr<RoutedHostWork> cpu_experts;
     std::optional<double> pcie_fraction;
-    MoeCpuSplit automatic_cpu_split;
+    weights::MoeCpuSplit automatic_cpu_split;
     struct CpuObservation {
         std::size_t missing = 0, target = 0, assigned = 0;
         double cpu_ns = 0;
         bool learn = false, gpu_waiting = false;
-        MoeCpuWorkload workload;
+        weights::MoeCpuWorkload workload;
     } cpu_observation;
     bool cpu_timing_reported = false;
     std::optional<RoutedTransferPhase> gate_up_copy, down_copy;
     std::optional<cuda::Event> copy_start;
-    std::array<DenseTensor, 3> resident_addresses;
-    DenseTensor resident_generations;
+    std::array<tensor::DenseTensor, 3> resident_addresses;
+    tensor::DenseTensor resident_generations;
     weights::RoutedExpertCache::ResidentViews fixed_views;
     std::optional<cuda::RoutedGraphResident> resident_table;
     std::shared_ptr<RoutedImageWorkspace> workspace;
@@ -240,25 +221,13 @@ struct RoutedGraphStage {
         automatic_cpu_split.observe(observation.missing, observation.target, observation.assigned,
                                     observation.gpu_waiting, observation.cpu_ns, double(times[1] - times[0]),
                                     times[2] ? double(times[2] - times[1]) : 0., observation.workload);
-        static const bool trace_split = [] {
-            const auto* value = cuda::env_lookup("TYLOINFER_TRACE_MOE_SERVE");
-            return value && value[0] == '3';
-        }();
-        if (trace_split)
-            std::fprintf(stderr,
-                         "runtime_routed_cpu_split source=%llu missing=%zu target=%zu assigned=%zu "
-                         "waiting=%d cpu_ns=%.0f gpu_ns=%llu extra_ns=%llu\n",
-                         static_cast<unsigned long long>(banks[0]->source_id), observation.missing, observation.target,
-                         observation.assigned, int(observation.gpu_waiting), observation.cpu_ns,
-                         static_cast<unsigned long long>(times[1] - times[0]),
-                         static_cast<unsigned long long>(times[2] ? times[2] - times[1] : 0));
         banks[0]->cache->record_cpu_observation(true, times[2] ? times[2] - times[1] : 0, observation.gpu_waiting);
         if (observation.assigned)
             if (auto* profile = routed_replay_profile)
                 ++profile->cpu_split_samples;
     }
     virtual void images_prepared(weights::RoutedPhase, bool) {}
-    virtual void publish_resident(std::size_t role, std::size_t expert, const DenseTensor* image) {
+    virtual void publish_resident(std::size_t role, std::size_t expert, const tensor::DenseTensor* image) {
         auto views = resident_table->views<std::uint64_t>();
         const auto address = image ? reinterpret_cast<std::uintptr_t>(image->data_ptr()) : 0;
         views[role * banks[0]->experts + expert] = address;
@@ -306,17 +275,13 @@ struct RoutedGraphStage {
         return true;
     }
 
-    void initialize(DecodeWindow& window, std::array<Tensor, 3> weight_handles, std::size_t projections_count,
-                    const DenseTensor& ids, int offset, int total, int tile_index, int tile_count,
+    void initialize(DecodeWindow& window, std::array<tensor::Tensor, 3> weight_handles, std::size_t projections_count,
+                    const tensor::DenseTensor& ids, int offset, int total, int tile_index, int tile_count,
                     std::int64_t visit_index, std::int64_t visit_count, std::shared_ptr<RoutedImageWorkspace> images,
                     bool allow_fixed, std::size_t resident_view_bytes = 0, bool raw_resident_views = false,
                     bool consumes_stream_addresses = true) {
         if (projections_count < 2 || projections_count > banks.size())
             throw std::invalid_argument("invalid routed graph projection count");
-        if (!options::routed_resident_overlap()) {
-            resident_view_bytes = 0;
-            raw_resident_views = false;
-        }
         projections = std::move(weight_handles);
         count = projections_count;
         row_offset = offset;
@@ -327,7 +292,7 @@ struct RoutedGraphStage {
         visits = visit_count;
         workspace = std::move(images);
         replay = &RoutedGraphWorkspace::of(window);
-        if (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64)
+        if (ids.scalar_type() != tensor::kInt32 && ids.scalar_type() != tensor::kInt64)
             throw std::invalid_argument("routed graph requires integer expert IDs");
         for (std::size_t role = 0; role < count; ++role) {
             banks[role] = weights::expert_images(projections[role], ids.device());
@@ -352,13 +317,13 @@ struct RoutedGraphStage {
             }
         gate_up_ready = window.signal();
         down_ready = window.signal();
-        const auto host_options = TensorOptions{}.device(kCPU).pinned_memory(true);
-        const auto host_table_options = host_options.dtype(kInt64);
-        const auto device_table_options = ids.options().dtype(kInt64);
+        const auto host_options = tensor::TensorOptions{}.device(tensor::kCPU).pinned_memory(true);
+        const auto host_table_options = host_options.dtype(tensor::kInt64);
+        const auto device_table_options = ids.options().dtype(tensor::kInt64);
         if (!workspace->copy)
             workspace->copy.emplace(ids, *gate_up_ready);
         auto& copy = *workspace->copy;
-        const auto descriptors = routed_copy_descriptors(copy.direct_sources, ids.numel(), count - 1);
+        const auto descriptors = routed_copy_descriptors(true, ids.numel(), count - 1);
         gate_up_copy.emplace(host_options, descriptors);
         down_copy.emplace(host_options, descriptors);
         copy.reserve_plan(ids, descriptors);
@@ -377,7 +342,7 @@ struct RoutedGraphStage {
         paired_address_table = consumes_stream_addresses && count == 3 && banks[0]->experts == banks[1]->experts &&
                                (!banks[0]->resident_addresses.defined() || masked_fixed) &&
                                (!banks[1]->resident_addresses.defined() || masked_fixed);
-        DenseTensor gu_addresses, gu_host;
+        tensor::DenseTensor gu_addresses, gu_host;
         std::uint64_t* gu_mapped = nullptr;
         if (paired_address_table) {
             gu_addresses = cuda::empty({2, banks[0]->experts}, device_table_options);
@@ -408,15 +373,12 @@ struct RoutedGraphStage {
         }
         if (offsets[count]) {
             auto& upload = *replay->upload;
-            if (upload.reserve(static_cast<std::size_t>(offsets[count]), ids.options()) &&
-                cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
-                std::fprintf(stderr, "native_routed_upload_arena rows=%lld bytes=%zu\n",
-                             static_cast<long long>(ids.size(0)), upload.host.nbytes());
+            upload.reserve(static_cast<std::size_t>(offsets[count]), ids.options());
             (void)upload.mapped_host();
         }
     }
 
-    void begin(DecodeWindow& window, const DenseTensor& ids) {
+    void begin(DecodeWindow& window, const tensor::DenseTensor& ids) {
         if (!uses_staging())
             return;
         // Every tile uses the same projection intervals in the window's
@@ -454,11 +416,11 @@ struct RoutedGraphStage {
             gate_up_ready->reset();
     }
 
-    void publish_routes(const DenseTensor& ids, const void* input = nullptr, float* host_input = nullptr,
+    void publish_routes(const tensor::DenseTensor& ids, const void* input = nullptr, float* host_input = nullptr,
                         int elements = 0) {
         if (!uses_staging())
             return;
-        const auto words = ids.numel() * (ids.scalar_type() == kInt64 ? 2 : 1);
+        const auto words = ids.numel() * (ids.scalar_type() == tensor::kInt64 ? 2 : 1);
         if (!ids.is_contiguous() || words > INT_MAX)
             throw std::invalid_argument("routed mailbox geometry is invalid");
         gate_up_ready->publish_routes(reinterpret_cast<const std::int32_t*>(ids.data_ptr()), mapped_ids,
@@ -475,9 +437,10 @@ struct RoutedGraphStage {
                                                                 std::span(dependency.sources).first(dependency.count)));
         }
         if (resident_table) {
-            banks[0]->cache->visit_resident(
-                std::span{banks}.first(count), resident_table->snapshot,
-                [this](auto role, auto expert, const DenseTensor* image) { publish_resident(role, expert, image); });
+            banks[0]->cache->visit_resident(std::span{banks}.first(count), resident_table->snapshot,
+                                            [this](auto role, auto expert, const tensor::DenseTensor* image) {
+                                                publish_resident(role, expert, image);
+                                            });
             resident_table->publish_generation();
         }
         if (dependency_count == 1)
@@ -488,7 +451,7 @@ struct RoutedGraphStage {
     void select_routes(bool replay) {
         // The next route publication follows the previous layer's last expert read.
         workspace->clear_images();
-        if (host_ids.scalar_type() == kInt32) {
+        if (host_ids.scalar_type() == tensor::kInt32) {
             const auto* ids = host_ids.data_ptr<std::int32_t>();
             route_ids.assign(ids, ids + host_ids.numel());
         } else {
@@ -559,7 +522,6 @@ struct RoutedGraphStage {
         const auto publish_gate_up = [&] {
             phase_prepared(weights::RoutedPhase::gate_up, true);
             ready(*gate_up_copy, *gate_up_ready, images.first(count - 1));
-            down_ready->begin_upload_timing();
         };
         if (shared_graph_cache) {
             select_routes(true);
@@ -567,7 +529,7 @@ struct RoutedGraphStage {
             const auto misses = selected.size();
             const bool learn_cpu_split =
                 host && misses && !pcie_fraction && banks[0]->cache->cpu_cost_learning_enabled();
-            MoeCpuWorkload cpu_workload;
+            weights::MoeCpuWorkload cpu_workload;
             if (host && !pcie_fraction) {
                 cpu_workload.bytes = banks[0]->cache->graph_transfer_bytes(
                     std::span{banks}.first(count), selected,
@@ -590,12 +552,6 @@ struct RoutedGraphStage {
             }
             cpu_observation = {misses, cpu_quota, cpu_count, 0., learn_cpu_split};
             cpu_observation.workload = cpu_workload;
-            if (cpu_count && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                static std::atomic_flag reported{};
-                if (!reported.test_and_set(std::memory_order_relaxed))
-                    std::fprintf(stderr, "native_routed_host_math actual_match=1 cpu_experts=%zu automatic=%d\n",
-                                 cpu_count, int(!pcie_fraction));
-            }
             std::array<std::optional<weights::RoutedUpload>, 3> slices;
             std::array<const weights::RoutedUpload*, 3> uploads{};
             for (std::size_t role = 0; role < count; ++role) {
@@ -659,8 +615,8 @@ struct RoutedGraphStage {
         }
     }
 
-    void record_copies(const DenseTensor& ids, cudaStream_t compute, PublishedPayload gate_up = {},
-                       PublishedPayload down_payload = {}, std::span<const DenseTensor> resident_views = {}) {
+    void record_copies(const tensor::DenseTensor& ids, cudaStream_t compute, PublishedPayload gate_up = {},
+                       PublishedPayload down_payload = {}, std::span<const tensor::DenseTensor> resident_views = {}) {
         auto& copy = *workspace->copy;
         if (!capturing || copy.use_dma)
             return;
@@ -678,14 +634,14 @@ struct RoutedGraphStage {
                           copy.threads, stream, host_placement(), down_payload, resident_ready, resident_views);
     }
 
-    void join_copy(const std::optional<RoutedTransferPhase>& phase, const DenseTensor& ids) const {
+    void join_copy(const std::optional<RoutedTransferPhase>& phase, const tensor::DenseTensor& ids) const {
         if (!capturing || !phase || workspace->copy->use_dma)
             return;
         const auto stream = cuda::current_stream(ids.get_device());
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream.stream(), phase->done.get(), 0));
     }
 
-    void join_phase(weights::RoutedPhase phase, const DenseTensor& ids) {
+    void join_phase(weights::RoutedPhase phase, const tensor::DenseTensor& ids) {
         if (phase == weights::RoutedPhase::down && uses_staging() && !capturing) {
             // Warmup runs the same phases without the graph's replay server.
             // Bind Down only after Gate/Up has been submitted.
@@ -695,7 +651,7 @@ struct RoutedGraphStage {
         join_copy(phase == weights::RoutedPhase::gate_up ? gate_up_copy : down_copy, ids);
     }
 
-    void snapshot(std::size_t bank, const DenseTensor& ids, int tables = 1) const {
+    void snapshot(std::size_t bank, const tensor::DenseTensor& ids, int tables = 1) const {
         if (capturing && mapped_addresses[bank]) {
             if (!workspace->copy->use_dma && (bank + 1 == count || paired_address_table))
                 return;
@@ -708,9 +664,9 @@ struct RoutedGraphStage {
                                                 route_ids, ids.numel(), banks[bank]->experts, stream.stream(),
                                                 ready->admission_flag(), tables, nullptr, nullptr, words);
             };
-            if (ids.scalar_type() == kInt32)
+            if (ids.scalar_type() == tensor::kInt32)
                 snapshot_ids(ids.data_ptr<std::int32_t>());
-            else if (ids.scalar_type() == kInt64)
+            else if (ids.scalar_type() == tensor::kInt64)
                 snapshot_ids(ids.data_ptr<std::int64_t>());
             else
                 throw std::invalid_argument("routed graph snapshot requires integer expert IDs");
@@ -725,7 +681,7 @@ struct RoutedGraphStage {
         ready->snapshot(payload.mapped, payload.device, payload.bytes, down ? host_placement() : PublishedWords{});
     }
 
-    void snapshot_gate_up(const DenseTensor& ids) const {
+    void snapshot_gate_up(const tensor::DenseTensor& ids) const {
         if (paired_address_table)
             snapshot(0, ids, 2);
         else {
@@ -744,11 +700,11 @@ struct RoutedGraphStage {
         return {{source, length},
                 {destination, length},
                 {host_addresses[i].data_ptr<std::uint64_t>(), static_cast<std::size_t>(banks[i]->experts)},
-                workspace->copy->direct_sources ? upload.mapped_host() + offset : nullptr,
+                upload.mapped_host() + offset,
                 phase.packing,
-                workspace->copy->direct_sources && upload_slots ? &(*upload_slots)[i] : nullptr,
+                upload_slots ? &(*upload_slots)[i] : nullptr,
                 static_cast<std::size_t>(offset),
-                retain_images ? upload.device.narrow(0, offset, length) : DenseTensor{}};
+                retain_images ? upload.device.narrow(0, offset, length) : tensor::DenseTensor{}};
     }
 
     void append_graph_upload(std::size_t i) {
@@ -849,7 +805,6 @@ struct RoutedGraphRegistry {
                                                       [] { return std::make_shared<RoutedGraphRegistry>(); });
     }
 };
-
 inline void prepare_routed_stage(DecodeWindow& window, const std::shared_ptr<RoutedGraphStage>& stage) {
     if (!stage->uses_staging())
         return;
@@ -881,7 +836,6 @@ inline void prepare_routed_stage(DecodeWindow& window, const std::shared_ptr<Rou
             stage->serve(window);
         });
 }
-
 inline void warmup_routed_stage(RoutedGraphStage& stage) {
     if (!stage.uses_staging() || stage.capturing)
         return;

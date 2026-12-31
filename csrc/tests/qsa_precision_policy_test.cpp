@@ -2,7 +2,7 @@
 #include "engine/state/kv/qsa/precision_policy.h"
 #include <iostream>
 
-using test_check::require;
+using tyloi::test::require;
 
 using namespace tyloinfer::qsa;
 

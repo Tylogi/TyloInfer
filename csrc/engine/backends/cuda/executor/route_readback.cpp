@@ -24,8 +24,8 @@ struct RouteReadback::Impl {
     void* mapped = nullptr;
     bool can_map = false;
     std::vector<std::int64_t> shape;
-    ScalarType type = kInt32;
-    DenseTensor indices;
+    tensor::ScalarType type = tensor::kInt32;
+    tensor::DenseTensor indices;
 
     explicit Impl(StreamHandle stream) : stream(std::move(stream)) {
         int supported = 0;
@@ -43,7 +43,7 @@ struct RouteReadback::Impl {
         std::unique_ptr<HostBuffer> next;
         try {
             next = std::make_unique<HostBuffer>(capacity, can_map);
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             // Deferred callers may abandon the early copy and retry at the
             // immediate consumer. That retry must not require pinned memory.
             if (deferred)
@@ -76,9 +76,9 @@ bool RouteReadback::matches(const StreamHandle& stream) const noexcept {
     return impl_->stream.device_index() == stream.device_index() && impl_->stream.stream() == stream.stream();
 }
 
-void RouteReadback::submit(const DenseTensor& ids, bool deferred) {
+void RouteReadback::submit(const tensor::DenseTensor& ids, bool deferred) {
     if (!ids.is_cuda() || ids.get_device() != impl_->stream.device_index() ||
-        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64))
+        (ids.scalar_type() != tensor::kInt32 && ids.scalar_type() != tensor::kInt64))
         throw std::invalid_argument("route readback requires CUDA I32/I64 IDs on its device");
     wait();
     const DeviceGuard guard(ids.get_device());
@@ -91,7 +91,7 @@ void RouteReadback::submit(const DenseTensor& ids, bool deferred) {
         return;
     source.record_stream(reinterpret_cast<std::uintptr_t>(impl_->stream.stream()), impl_->stream.lifetime());
     impl_->pending = Impl::Pending::unrecorded;
-    if (!deferred && impl_->mapped && source.scalar_type() == kInt32 && source.numel() <= INT_MAX) {
+    if (!deferred && impl_->mapped && source.scalar_type() == tensor::kInt32 && source.numel() <= INT_MAX) {
         auto* ready = static_cast<std::uint32_t*>(impl_->host->data());
         *static_cast<volatile std::uint32_t*>(ready) = 0;
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -131,24 +131,26 @@ void RouteReadback::drain() noexcept {
     }
 }
 
-DenseTensor RouteReadback::host_ids() {
+tensor::DenseTensor RouteReadback::host_ids() {
     if (!impl_->capacity())
         throw std::logic_error("route readback was not submitted");
-    auto storage = std::make_shared<TensorStorage>();
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->owner = shared_from_this();
     storage->base = impl_->data();
     storage->bytes = impl_->capacity();
-    storage->device = Device(kCPU);
+    storage->device = tensor::Device(tensor::kCPU);
     storage->pinned = bool(impl_->host);
-    return DenseTensor(std::move(storage),
-                       make_contiguous_view(impl_->values(), impl_->shape, impl_->type, Device(kCPU)), 64);
+    return tensor::DenseTensor(
+        std::move(storage),
+        tensor::make_contiguous_view(impl_->values(), impl_->shape, impl_->type, tensor::Device(tensor::kCPU)), 64);
 }
 
-DenseTensor RouteReadback::host_indices(std::int64_t count) {
+tensor::DenseTensor RouteReadback::host_indices(std::int64_t count) {
     if (count < 0 || count > INT64_MAX / 2)
         throw std::invalid_argument("invalid routed index count");
     if (!impl_->indices.defined() || impl_->indices.size(1) < count)
-        impl_->indices = cuda::empty({2, count}, TensorOptions{}.device(kCPU).dtype(kInt64).pinned_memory(true));
+        impl_->indices = cuda::empty(
+            {2, count}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64).pinned_memory(true));
     return impl_->indices;
 }
 
@@ -173,12 +175,12 @@ std::shared_ptr<RouteReadback> RouteReadbacks::acquire(const StreamHandle& strea
     return buffer;
 }
 
-std::vector<std::int64_t> RouteReadbacks::read(const DenseTensor& ids, RouteReadback* submitted) {
+std::vector<std::int64_t> RouteReadbacks::read(const tensor::DenseTensor& ids, RouteReadback* submitted) {
     std::vector<std::int64_t> result(ids.numel());
     if (result.empty())
         return result;
     if (!ids.is_cuda()) {
-        const auto host = ids.to(kInt64).contiguous();
+        const auto host = ids.to(tensor::kInt64).contiguous();
         std::copy_n(host.data_ptr<std::int64_t>(), result.size(), result.data());
         return result;
     }
@@ -192,7 +194,7 @@ std::vector<std::int64_t> RouteReadbacks::read(const DenseTensor& ids, RouteRead
     const auto host = submitted->host_ids();
     if (host.sizes() != ids.sizes() || host.scalar_type() != ids.scalar_type())
         throw std::invalid_argument("route readback IDs differ from the submitted geometry");
-    if (host.scalar_type() == kInt32)
+    if (host.scalar_type() == tensor::kInt32)
         std::copy_n(host.data_ptr<std::int32_t>(), result.size(), result.data());
     else
         std::copy_n(host.data_ptr<std::int64_t>(), result.size(), result.data());

@@ -21,7 +21,7 @@ GgufRead::GgufRead(std::vector<std::shared_ptr<GgufRows>> tables, std::int64_t r
                           std::size_t(table->staged_row_bytes()),
                           table->parallel_reads(),
                           [table](const std::vector<RowPacketRead::Row>& selected) {
-                              std::vector<ReadSpan> requests;
+                              std::vector<encoding::ReadSpan> requests;
                               requests.reserve(selected.size());
                               for (const auto& [row, target] : selected)
                                   requests.push_back({std::uint64_t(row) * table->row_bytes(), target,
@@ -40,7 +40,7 @@ bool GgufRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std
                      RowPrefetchGroup* group) {
     return impl_->read->issue(ids, shape, group);
 }
-DenseTensor GgufRead::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) {
+tensor::DenseTensor GgufRead::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) {
     return impl_->read->collect(ids, shape);
 }
 void GgufRead::clear() { impl_->read->clear(); }

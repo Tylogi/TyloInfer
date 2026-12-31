@@ -741,32 +741,33 @@ paged_attention_decode_reduce_kernel(const float* __restrict__ partial_o, const 
     }
 }
 
-void validate_pointer_table(const ::tyloi::DenseTensor& pointers, const char* name) {
-    if (!(pointers.is_cuda() && pointers.is_contiguous() && pointers.scalar_type() == ::tyloi::kInt64 &&
+void validate_pointer_table(const tyloi::tensor::DenseTensor& pointers, const char* name) {
+    if (!(pointers.is_cuda() && pointers.is_contiguous() && pointers.scalar_type() == tyloi::tensor::kInt64 &&
           pointers.dim() == 1 && pointers.numel() > 0))
         throw std::runtime_error(std::string(name) + " must be a non-empty contiguous CUDA int64 vector");
 }
 
 } // namespace
 
-void paged_kv_cache_write_cuda(::tyloi::DenseTensor k_chunk_ptrs, ::tyloi::DenseTensor v_chunk_ptrs,
-                               ::tyloi::DenseTensor page_table, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                               ::tyloi::DenseTensor positions, int64_t page_size, int64_t pages_per_chunk) {
+void paged_kv_cache_write_cuda(tyloi::tensor::DenseTensor k_chunk_ptrs, tyloi::tensor::DenseTensor v_chunk_ptrs,
+                               tyloi::tensor::DenseTensor page_table, tyloi::tensor::DenseTensor k,
+                               tyloi::tensor::DenseTensor v, tyloi::tensor::DenseTensor positions, int64_t page_size,
+                               int64_t pages_per_chunk) {
     validate_pointer_table(k_chunk_ptrs, "paged KV key chunk table");
     validate_pointer_table(v_chunk_ptrs, "paged KV value chunk table");
     if (!(k_chunk_ptrs.numel() == v_chunk_ptrs.numel()))
         throw std::runtime_error("paged KV chunk table sizes differ");
-    if (!(page_table.is_cuda() && page_table.is_contiguous() && page_table.scalar_type() == ::tyloi::kInt32 &&
+    if (!(page_table.is_cuda() && page_table.is_contiguous() && page_table.scalar_type() == tyloi::tensor::kInt32 &&
           page_table.dim() == 2))
         throw std::runtime_error("paged KV page table must be contiguous CUDA int32[batch,pages]");
     if (!(k.is_cuda() && k.is_contiguous() && v.is_cuda() && v.is_contiguous() && k.dim() == 4 &&
           k.sizes() == v.sizes()))
         throw std::runtime_error("paged KV inputs must be matching contiguous CUDA rank-4 tensors");
     if (!(k.scalar_type() == v.scalar_type() &&
-          (k.scalar_type() == ::tyloi::kFloat16 || k.scalar_type() == ::tyloi::kBFloat16 ||
-           k.scalar_type() == ::tyloi::kFloat32)))
+          (k.scalar_type() == tyloi::tensor::kFloat16 || k.scalar_type() == tyloi::tensor::kBFloat16 ||
+           k.scalar_type() == tyloi::tensor::kFloat32)))
         throw std::runtime_error("paged KV inputs require a supported matching floating dtype");
-    if (!(positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == ::tyloi::kInt64 &&
+    if (!(positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == tyloi::tensor::kInt64 &&
           (positions.dim() == 1 || positions.dim() == 2)))
         throw std::runtime_error("paged KV positions must be contiguous CUDA int64 [T] or [B,T]");
     if (!(page_size > 0 && page_size <= INT_MAX && pages_per_chunk > 0 && pages_per_chunk <= INT_MAX))
@@ -800,9 +801,9 @@ void paged_kv_cache_write_cuda(::tyloi::DenseTensor k_chunk_ptrs, ::tyloi::Dense
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void paged_kv_cache_gather_cuda(::tyloi::DenseTensor k_chunk_ptrs, ::tyloi::DenseTensor v_chunk_ptrs,
-                                ::tyloi::DenseTensor page_table, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                int64_t page_size, int64_t pages_per_chunk) {
+void paged_kv_cache_gather_cuda(tyloi::tensor::DenseTensor k_chunk_ptrs, tyloi::tensor::DenseTensor v_chunk_ptrs,
+                                tyloi::tensor::DenseTensor page_table, tyloi::tensor::DenseTensor k,
+                                tyloi::tensor::DenseTensor v, int64_t page_size, int64_t pages_per_chunk) {
     validate_pointer_table(k_chunk_ptrs, "paged gather key pointers");
     validate_pointer_table(v_chunk_ptrs, "paged gather value pointers");
     TYLOINFER_RUNTIME_CHECK(k.is_cuda() && v.is_cuda() && k.is_contiguous() && v.is_contiguous() && k.dim() == 4 &&
@@ -810,7 +811,7 @@ void paged_kv_cache_gather_cuda(::tyloi::DenseTensor k_chunk_ptrs, ::tyloi::Dens
                                 k.size(2) == v.size(2) && k.scalar_type() == v.scalar_type(),
                             "paged gather requires matching contiguous CUDA rank-4 outputs");
     TYLOINFER_RUNTIME_CHECK(page_table.is_cuda() && page_table.is_contiguous() &&
-                                page_table.scalar_type() == ::tyloi::kInt32 && page_table.dim() == 2 &&
+                                page_table.scalar_type() == tyloi::tensor::kInt32 && page_table.dim() == 2 &&
                                 page_table.size(0) >= k.size(0) && page_size > 0 && pages_per_chunk > 0 &&
                                 k.size(2) <= page_table.size(1) * page_size,
                             "paged gather has invalid page geometry");
@@ -826,7 +827,7 @@ void paged_kv_cache_gather_cuda(::tyloi::DenseTensor k_chunk_ptrs, ::tyloi::Dens
             k.data_ptr<Scalar>(), v.data_ptr<Scalar>(), B, H, T, DK, DV, static_cast<int>(page_table.size(1)),
             page_size, pages_per_chunk);
     };
-    if (k.scalar_type() == ::tyloi::kInt32)
+    if (k.scalar_type() == tyloi::tensor::kInt32)
         launch.template operator()<int32_t>();
     else
         TYLOINFER_DISPATCH_FLOATING_TYPES_AND2(mfq_dispatch_half, mfq_dispatch_bfloat16, k.scalar_type(),
@@ -871,34 +872,32 @@ template <class Fn> bool dispatch_paged_mma_width(int64_t width, Fn&& fn) {
     return false;
 }
 
-bool paged_attention_window_available_cuda(const ::tyloi::DenseTensor& q, int64_t parts) {
-    return q.dim() == 4 && q.is_cuda() && q.scalar_type() == ::tyloi::kFloat16 && parts > 1 && q.size(2) > 1 &&
+bool paged_attention_window_available_cuda(const tyloi::tensor::DenseTensor& q, int64_t parts) {
+    return q.dim() == 4 && q.is_cuda() && q.scalar_type() == tyloi::tensor::kFloat16 && parts > 1 && q.size(2) > 1 &&
            q.size(2) <= 8 && dispatch_paged_mma_width(q.size(3), [](auto width) {
                return paged_mma_available<decltype(width)::value, true>();
            });
 }
 
-::tyloi::DenseTensor attention_paged_cache_decode_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_chunk_ptrs,
-                                                       ::tyloi::DenseTensor v_chunk_ptrs,
-                                                       ::tyloi::DenseTensor page_table, ::tyloi::DenseTensor seq_len,
-                                                       double scale, int64_t page_size, int64_t pages_per_chunk,
-                                                       int64_t kv_heads, ::tyloi::DenseTensor partial_o,
-                                                       ::tyloi::DenseTensor partial_m, ::tyloi::DenseTensor partial_l,
-                                                       int64_t parts, bool dynamic_parts) {
+tyloi::tensor::DenseTensor attention_paged_cache_decode_cuda(
+    tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_chunk_ptrs, tyloi::tensor::DenseTensor v_chunk_ptrs,
+    tyloi::tensor::DenseTensor page_table, tyloi::tensor::DenseTensor seq_len, double scale, int64_t page_size,
+    int64_t pages_per_chunk, int64_t kv_heads, tyloi::tensor::DenseTensor partial_o,
+    tyloi::tensor::DenseTensor partial_m, tyloi::tensor::DenseTensor partial_l, int64_t parts, bool dynamic_parts) {
     validate_pointer_table(k_chunk_ptrs, "paged attention key chunk table");
     validate_pointer_table(v_chunk_ptrs, "paged attention value chunk table");
     if (!(k_chunk_ptrs.numel() == v_chunk_ptrs.numel()))
         throw std::runtime_error("paged attention chunk table sizes differ");
-    if (!(page_table.is_cuda() && page_table.is_contiguous() && page_table.scalar_type() == ::tyloi::kInt32 &&
+    if (!(page_table.is_cuda() && page_table.is_contiguous() && page_table.scalar_type() == tyloi::tensor::kInt32 &&
           page_table.dim() == 2))
         throw std::runtime_error("paged attention page table must be contiguous CUDA int32[batch,pages]");
-    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == ::tyloi::kInt64 &&
+    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == tyloi::tensor::kInt64 &&
           seq_len.dim() == 1))
         throw std::runtime_error("paged attention lengths must be contiguous CUDA int64[batch]");
     if (!(q.is_cuda() && q.is_contiguous() && q.dim() == 4 &&
           (q.size(2) == 1 || paged_attention_window_available_cuda(q, parts)) &&
-          (q.scalar_type() == ::tyloi::kFloat16 || q.scalar_type() == ::tyloi::kBFloat16 ||
-           q.scalar_type() == ::tyloi::kFloat32)))
+          (q.scalar_type() == tyloi::tensor::kFloat16 || q.scalar_type() == tyloi::tensor::kBFloat16 ||
+           q.scalar_type() == tyloi::tensor::kFloat32)))
         throw std::runtime_error("unsupported paged CUDA attention query");
     if (!(page_size > 0 && page_size <= INT_MAX && pages_per_chunk > 0 && pages_per_chunk <= INT_MAX && parts >= 1 &&
           parts <= 64))
@@ -915,8 +914,8 @@ bool paged_attention_window_available_cuda(const ::tyloi::DenseTensor& q, int64_
     const int workspace_parts = static_cast<int>(partial_o.size(1));
     if (!(parts <= workspace_parts && partial_m.defined() && partial_l.defined() && partial_m.is_cuda() &&
           partial_l.is_cuda() && partial_m.is_contiguous() && partial_l.is_contiguous() &&
-          partial_m.scalar_type() == ::tyloi::kFloat32 && partial_l.scalar_type() == ::tyloi::kFloat32 &&
-          partial_m.sizes() == ::tyloi::IntArrayRef({total, workspace_parts}) &&
+          partial_m.scalar_type() == tyloi::tensor::kFloat32 && partial_l.scalar_type() == tyloi::tensor::kFloat32 &&
+          partial_m.sizes() == tyloi::tensor::IntArrayRef({total, workspace_parts}) &&
           partial_l.sizes() == partial_m.sizes()))
         throw std::runtime_error("paged attention partial statistics shape mismatch");
     if (!(kv_heads > 0 && kv_heads <= Hq && Hq % kv_heads == 0))

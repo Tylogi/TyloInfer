@@ -1,0 +1,208 @@
+syntax = "proto3";
+
+package tyloi;
+
+import "common.proto";
+
+message ModelSourceSpec {
+  optional string model_path = 1;
+  repeated string companion_paths = 2;
+  optional string tokenizer_path = 3;
+  repeated string plugin_paths = 4;
+  optional string config_path = 5;
+}
+
+message PlacementSpec {
+  repeated DeviceId devices = 1;
+  repeated double split_ratios = 2;
+  optional bool tensor_parallel = 3;
+  optional bool expert_parallel = 4;
+  optional int32 n_gpu_layers = 5;
+  repeated string cpu_offload_layers = 6;
+  optional int32 cpu_threads = 7;
+  optional uint64 moe_gpu_cache_bytes = 8;
+  optional string moe_cache_profile = 9;
+  optional bool ssd_streaming = 10;
+  optional bool stream_layer_weights = 11;
+  optional uint64 moe_host_cache_bytes = 12;
+}
+
+message ContextSpec {
+  optional int32 max_tokens = 1;
+  optional bool enable_yarn = 2;
+  optional double yarn_factor = 3;
+  optional int32 yarn_original_max_tokens = 4;
+  optional bool automatic = 5;
+  optional int32 max_context_size = 6;
+}
+
+enum KvPrecisionMode {
+  KV_PRECISION_MODE_UNSPECIFIED = 0;
+  KV_PRECISION_MODE_AUTO = 1;
+  KV_PRECISION_MODE_FP16 = 2;
+  KV_PRECISION_MODE_INT8 = 3;
+  KV_PRECISION_MODE_TURBOQUANT = 4;
+}
+
+enum KvPlacementMode {
+  KV_PLACEMENT_MODE_UNSPECIFIED = 0;
+  KV_PLACEMENT_MODE_AUTO = 1;
+  KV_PLACEMENT_MODE_VRAM = 2;
+  KV_PLACEMENT_MODE_RAM = 3;
+  KV_PLACEMENT_MODE_AUTO_SSD = 4;
+}
+
+enum QsaMode {
+  QSA_MODE_UNSPECIFIED = 0;
+  QSA_MODE_AUTOMATIC = 1;
+  QSA_MODE_LEGACY = 2;
+  QSA_MODE_FP16 = 3;
+  QSA_MODE_AFFINE8 = 4;
+  QSA_MODE_TQ4 = 5;
+  QSA_MODE_ADAPTIVE = 6;
+}
+
+enum KvAllocationMode {
+  KV_ALLOCATION_MODE_UNSPECIFIED = 0;
+  KV_ALLOCATION_MODE_DYNAMIC = 1;
+  KV_ALLOCATION_MODE_PREALLOCATED = 2;
+  KV_ALLOCATION_MODE_SAFE = 3;
+  KV_ALLOCATION_MODE_STREAMING = 4;
+}
+
+message KvCacheSpec {
+  optional KvPrecisionMode precision = 1;
+  optional double key_bits = 2;
+  optional double value_bits = 3;
+  optional KvPlacementMode placement = 4;
+  optional bool preallocate = 5;
+  optional uint64 gpu_budget_bytes = 6;
+  optional uint64 ram_budget_bytes = 7;
+  optional QsaMode qsa_mode = 8;
+  optional string qsa_ssd_directory = 9;
+  optional KvAllocationMode allocation = 10;
+  optional bool vram_preallocated = 11;
+  optional uint64 qsa_gpu_budget_bytes = 12;
+  optional uint64 qsa_ram_budget_bytes = 13;
+}
+
+message PrefixCacheSpec {
+  optional bool enabled = 1;
+  optional string directory = 2;
+  optional uint64 block_tokens = 3;
+  optional uint64 hot_bytes = 4;
+  optional uint64 ram_bytes = 5;
+  optional uint64 disk_bytes = 6;
+}
+
+message BatchingSpec {
+  optional int32 max_concurrent_requests = 1;
+  optional int64 prefill_chunk_tokens = 2;
+  optional bool cuda_graph = 3;
+  optional bool packed_prefill = 4;
+  optional uint64 resident_budget_bytes = 5;
+  optional bool online_budget = 6;
+  optional uint32 reserve_percent = 7;
+  optional uint64 workspace_bytes = 8;
+}
+
+message SpeculativeSpec {
+  optional bool enable_mtp = 1;
+  optional int32 mtp_max_draft_tokens = 2;
+  optional ModelSourceSpec draft_model = 3;
+}
+
+message PairedDecisionSpec {
+  optional ModelSourceSpec source = 1;
+  optional ContextSpec context = 2;
+  optional bool full_vram = 3;
+  optional int32 priority = 4;
+}
+
+message LoadSpec {
+  optional string instance_id = 1;
+  optional ModelSourceSpec source = 2;
+  optional PlacementSpec placement = 3;
+  optional ContextSpec context = 4;
+  optional KvCacheSpec kv = 5;
+  optional PrefixCacheSpec prefix_cache = 6;
+  optional BatchingSpec batching = 7;
+  optional SpeculativeSpec speculative = 8;
+  optional PairedDecisionSpec paired_decision = 9;
+  optional bool deterministic = 10;
+  map<string, string> labels = 11;
+}
+
+message EffectiveLoadSpec {
+  LoadSpec requested = 1;
+  LoadSpec effective = 2;
+  repeated AdjustmentReason adjustments = 3;
+}
+
+message RuntimeCapabilities {
+  string family = 1;
+  bool text = 2;
+  bool image_input = 3;
+  bool video_input = 4;
+  bool audio_input = 5;
+  bool audio_output = 6;
+  bool full_duplex = 7;
+  bool mtp = 8;
+  string source = 9;
+  bool interleaved_vision = 10;
+  string media_processor = 11;
+}
+
+message RuntimeInfo {
+  string model_type = 1;
+  int64 max_context = 2;
+  uint32 max_requests = 3;
+  int32 vocab_size = 4;
+  RuntimeCapabilities capabilities = 5;
+  RuntimeCapabilities decision_capabilities = 6;
+  bool thinking = 7;
+  repeated string reasoning_effort_values = 8;
+  bool mtp_available = 9;
+  bool duplex = 10;
+  bool probability = 11;
+  map<string, double> metrics = 12;
+}
+
+message InstanceSnapshot {
+  string instance_id = 1;
+  string state = 2;
+  string model_path = 3;
+  int64 loaded_at_unix_ms = 4;
+  uint64 reserved_vram_bytes = 5;
+  uint64 reserved_ram_bytes = 6;
+  EffectiveLoadSpec effective_load_spec = 7;
+  RuntimeInfo runtime = 8;
+}
+
+message LoadEvent {
+  oneof event {
+    LoadProgress progress = 1;
+    LogLine log = 2;
+    InstanceSnapshot ready = 3;
+    ErrorDetail error = 4;
+  }
+}
+
+message ListInstancesRequest {
+  optional string page_token = 1;
+  optional int32 page_size = 2;
+}
+
+message ListInstancesResponse {
+  repeated InstanceSnapshot instances = 1;
+  string next_page_token = 2;
+}
+
+message UnloadInstanceRequest {
+  string instance_id = 1;
+  optional int32 grace_ms = 2;
+}
+
+message UnloadInstanceResponse {
+  InstanceSnapshot instance = 1;
+}

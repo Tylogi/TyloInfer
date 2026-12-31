@@ -6,10 +6,10 @@
 #include <string>
 #include <cstdio>
 
-std::vector<std::int64_t> TransformerWeightLoader::shape(const ::tyloi::DenseTensor& value) {
+std::vector<std::int64_t> TransformerWeightLoader::shape(const tyloi::tensor::DenseTensor& value) {
     return value.sizes().vec();
 }
-int64_t TransformerWeightLoader::elements(const ::tyloi::DenseTensor& value) { return value.numel(); }
+int64_t TransformerWeightLoader::elements(const tyloi::tensor::DenseTensor& value) { return value.numel(); }
 
 tyloi::models::Moe load_moe_weights(const tyloi::weights::Loader& weights, std::string_view prefix,
                                     const MoeWeightLoadOptions& options) {

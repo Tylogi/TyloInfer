@@ -443,8 +443,7 @@ static mfq_tensor_backend::Tensor attention_impl_cuda(mfq_tensor_backend::Tensor
     hipStream_t stream = mfq_current_cuda_stream();
     int parts = 1;
     const int visible_keys = window > 0 ? ::min(Tk, window) : Tk;
-    const char* split_env = std::getenv("TYLOINFER_ATTENTION_SPLITK");
-    if (total < 128 && visible_keys >= 512 && !(split_env && split_env[0] == '0')) {
+    if (total < 128 && visible_keys >= 512) {
         parts = (visible_keys + 255) / 256;
         parts = parts < 2 ? 1 : parts;
         parts = parts > 16 ? 16 : parts;
@@ -600,9 +599,7 @@ __global__ void __launch_bounds__(64) attention_cache_decode_wave_kernel(
 
 static bool attention_wave_decode_enabled(int dimension)
 {
-    const char* flag = std::getenv("TYLOINFER_HIP_ATTENTION_WAVE");
-    return (dimension == 64 || dimension == 128 || dimension == 256 || dimension == 512) &&
-           !(flag && flag[0] == '0');
+    return dimension == 64 || dimension == 128 || dimension == 256 || dimension == 512;
 }
 
 #include "attention_decode_half.h"

@@ -25,12 +25,12 @@ Header header(SessionBlockReader& reader) {
         throw CudaSessionStateError("invalid DeepSeek-V4.1 prefix header");
     return result;
 }
-void optional(SessionBlockWriter& writer, const ::tyloi::Tensor& value, int device = -1) {
+void optional(SessionBlockWriter& writer, const tensor::Tensor& value, int device = -1) {
     writer.scalar<uint32_t>(value.defined() ? 1 : 0);
     if (value.defined())
         writer.tensor(value, device);
 }
-::tyloi::Tensor optional(SessionBlockReader& reader, int expected_device) {
+tensor::Tensor optional(SessionBlockReader& reader, int expected_device) {
     const auto present = reader.scalar<uint32_t>("tensor presence");
     if (present > 1)
         throw CudaSessionStateError("invalid DeepSeek-V4.1 tensor presence");
@@ -41,7 +41,7 @@ void optional(SessionBlockWriter& writer, const ::tyloi::Tensor& value, int devi
         throw CudaSessionStateError("inconsistent DeepSeek-V4.1 prefix device");
     return value;
 }
-bool shape(const ::tyloi::Tensor& value, int64_t rows, int64_t width, ::tyloi::ScalarType dtype) {
+bool shape(const tensor::Tensor& value, int64_t rows, int64_t width, tensor::ScalarType dtype) {
     return value.defined() && value.dim() == 3 && value.size(0) == 1 && value.size(1) == rows &&
            value.size(2) == width && value.scalar_type() == dtype;
 }
@@ -67,8 +67,8 @@ SessionBlockPayload encode_block(const TextSessionState& state, size_t block_siz
     for (const auto value : {start, count, snapshot->blocks.size(), size_t(exact ? (state.mtp ? 3 : 1) : 0)})
         writer.scalar<uint32_t>(uint32_t(value));
     for (const auto& layer : snapshot->blocks) {
-        const auto* compressed = layer.compressed_kv.representation<::tyloi::DenseTensor>();
-        const auto* index = layer.index_k.representation<::tyloi::DenseTensor>();
+        const auto* compressed = layer.compressed_kv.representation<tensor::DenseTensor>();
+        const auto* index = layer.index_k.representation<tensor::DenseTensor>();
         const int64_t ratio = compressed && compressed->defined()
                                   ? (layer.partial_kv && layer.partial_kv.defined() ? layer.partial_kv.size(1) : 1)
                                   : 0;
@@ -81,25 +81,25 @@ SessionBlockPayload encode_block(const TextSessionState& state, size_t block_siz
             (layer.original_device >= 0 ? !layer.local_kv.is_cpu() : !layer.local_kv.is_cuda()) ||
             (ratio && (!index_width || layer.compressed_length != state.cache_pos / ratio ||
                        layer.partial_length != state.cache_pos % ratio ||
-                       !shape(*compressed, layer.compressed_length, kv_width, ::tyloi::kFloat16) ||
-                       !shape(*index, layer.compressed_length, index_width, ::tyloi::kFloat16))))
+                       !shape(*compressed, layer.compressed_length, kv_width, tensor::kFloat16) ||
+                       !shape(*index, layer.compressed_length, index_width, tensor::kFloat16))))
             throw std::runtime_error("inconsistent DeepSeek-V4.1 compression checkpoint");
         writer.scalar<int64_t>(ratio);
         writer.scalar<int64_t>(kv_width);
         writer.scalar<int64_t>(index_width);
         writer.scalar<int32_t>(device);
-        const auto range = [&](const ::tyloi::DenseTensor* value) {
+        const auto range = [&](const tensor::DenseTensor* value) {
             if (ratio && value && end / ratio > start / ratio) {
                 auto part = value->narrow(1, int64_t(start) / ratio, int64_t(end / ratio - start / ratio));
                 optional(writer, part, layer.original_device);
             } else
-                optional(writer, ::tyloi::Tensor{});
+                optional(writer, tensor::Tensor{});
         };
         range(compressed);
         range(index);
-        optional(writer, exact ? layer.local_kv : tyloi::Tensor{}, layer.original_device);
-        optional(writer, exact ? layer.partial_kv : tyloi::Tensor{}, layer.original_device);
-        optional(writer, exact ? layer.partial_score : tyloi::Tensor{}, layer.original_device);
+        optional(writer, exact ? layer.local_kv : tensor::Tensor{}, layer.original_device);
+        optional(writer, exact ? layer.partial_kv : tensor::Tensor{}, layer.original_device);
+        optional(writer, exact ? layer.partial_score : tensor::Tensor{}, layer.original_device);
     }
     if (exact) {
         const auto& context = snapshot->engram->context;
@@ -152,11 +152,11 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
     state.cache_pos = int64_t(tokens.size());
     std::vector<Layout> layouts;
     std::vector<tyloi::models::deepseek_v41::BlockSnapshot> layers;
-    std::vector<std::array<std::vector<::tyloi::Tensor>, 2>> fragments;
+    std::vector<std::array<std::vector<tensor::Tensor>, 2>> fragments;
     auto hash = std::make_shared<tyloi::models::deepseek_v41::EngramHashSnapshot>();
     hash->batch = 1;
     hash->position = state.cache_pos;
-    std::vector<std::pair<::tyloi::Tensor, int>> predictor;
+    std::vector<std::pair<tensor::Tensor, int>> predictor;
     for (size_t i = 0; i < payloads.size(); ++i) {
         if (!payloads[i])
             throw CudaSessionStateError("null DeepSeek-V4.1 prefix block");
@@ -185,7 +185,7 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
             for (size_t field = 0; field < 2; ++field) {
                 auto value = optional(reader, layout.device);
                 if (bool(value) != (rows > 0) ||
-                    (rows && !shape(value, rows, field ? layout.index_width : layout.kv_width, ::tyloi::kFloat16)))
+                    (rows && !shape(value, rows, field ? layout.index_width : layout.kv_width, tensor::kFloat16)))
                     throw CudaSessionStateError("invalid DeepSeek-V4.1 compressed prefix rows");
                 if (rows) {
                     fragments[j][field].push_back(std::move(value));
@@ -195,10 +195,10 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
                  score = optional(reader, layout.device);
             if (bool(local) != exact ||
                 (exact && (!local.defined() || local.dim() != 3 || local.size(0) != 1 || local.size(1) <= 0 ||
-                           local.size(2) <= 0 || local.scalar_type() != ::tyloi::kFloat16)) ||
+                           local.size(2) <= 0 || local.scalar_type() != tensor::kFloat16)) ||
                 bool(partial) != (exact && layout.ratio > 1) || bool(score) != bool(partial) ||
-                (partial && (!shape(partial, layout.ratio, layout.kv_width, ::tyloi::kFloat32) ||
-                             !shape(score, layout.ratio, layout.kv_width, ::tyloi::kFloat32))))
+                (partial && (!shape(partial, layout.ratio, layout.kv_width, tensor::kFloat32) ||
+                             !shape(score, layout.ratio, layout.kv_width, tensor::kFloat32))))
                 throw CudaSessionStateError("invalid DeepSeek-V4.1 exact checkpoint tensors");
             if (i + 1 == payloads.size()) {
                 layers[j].local_kv = std::move(local);
@@ -234,7 +234,7 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
     for (size_t i = 0; i < predictor.size(); ++i) {
         const auto& value = predictor[i].first;
         if (!value || !value.defined() || value.dim() != 3 || value.size(0) != 1 || (!i && value.size(1) != 1) ||
-            value.scalar_type() != ::tyloi::kFloat16)
+            value.scalar_type() != tensor::kFloat16)
             throw CudaSessionStateError("invalid DeepSeek-V4.1 DSpark tensor");
     }
     for (size_t j = 0; j < layers.size(); ++j) {
@@ -244,17 +244,17 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
         if (layout.ratio) {
             layer.compressed_length = state.cache_pos / layout.ratio;
             layer.partial_length = state.cache_pos % layout.ratio;
-            std::array<::tyloi::Tensor*, 2> destination{&layer.compressed_kv, &layer.index_k};
+            std::array<tensor::Tensor*, 2> destination{&layer.compressed_kv, &layer.index_k};
             for (size_t field = 0; field < 2; ++field) {
                 const auto width = field ? layout.index_width : layout.kv_width;
                 auto& parts = fragments[j][field];
                 auto value =
                     parts.empty()
                         ? ::tyloi::ops::empty({1, 0, width},
-                                              ::tyloi::TensorOptions().dtype(::tyloi::kFloat16).device(::tyloi::kCPU))
+                                              tensor::TensorOptions().dtype(tensor::kFloat16).device(tensor::kCPU))
                     : parts.size() == 1 ? parts.front()
                                         : concatenate_session_tensors(parts, 1);
-                if (!shape(value, layer.compressed_length, width, ::tyloi::kFloat16))
+                if (!shape(value, layer.compressed_length, width, tensor::kFloat16))
                     throw CudaSessionStateError("incomplete DeepSeek-V4.1 compressed prefix");
                 *destination[field] = std::move(value);
             }

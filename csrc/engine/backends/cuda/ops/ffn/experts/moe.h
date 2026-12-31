@@ -18,13 +18,13 @@
 #include <utility>
 #include <vector>
 
-void fp8_sq_moe_matmul(const tyloi::Fp8SqTensor& weight, ::tyloi::DenseTensor input, ::tyloi::DenseTensor expert_ids,
-                       ::tyloi::DenseTensor expert_local, int n_experts, int local_experts, int out_per_expert,
-                       int neuron_len, ::tyloi::DenseTensor output);
+void fp8_sq_moe_matmul(const tyloi::encoding::Fp8SqTensor& weight, tyloi::tensor::DenseTensor input,
+                       tyloi::tensor::DenseTensor expert_ids, tyloi::tensor::DenseTensor expert_local, int n_experts,
+                       int local_experts, int out_per_expert, int neuron_len, tyloi::tensor::DenseTensor output);
 
 struct MixedNintInputPlan {
-    ::tyloi::DenseTensor weight_ptrs, quantize_descriptors;
-    ::tyloi::DenseTensor row_metadata_workspace;
+    tyloi::tensor::DenseTensor weight_ptrs, quantize_descriptors;
+    tyloi::tensor::DenseTensor row_metadata_workspace;
     int total_groups = 0;
 };
 
@@ -41,46 +41,50 @@ struct MoeOptions {
 
 struct MoeScratch {
     std::unordered_map<int, MixedNintInputPlan> nint_input_plans;
-    std::unordered_map<int, ::tyloi::DenseTensor> nvq_active_plans;
+    std::unordered_map<int, tyloi::tensor::DenseTensor> nvq_active_plans;
     std::unordered_map<MixedMoeActivationKey, MoeActivationWorkspace, MixedMoeActivationKeyHash> activation_workspaces;
-    ::tyloi::DenseTensor nint_expert_pool, nint_expert_local;
-    ::tyloi::DenseTensor nvq_expert_pool, nvq_expert_local;
+    tyloi::tensor::DenseTensor nint_expert_pool, nint_expert_local;
+    tyloi::tensor::DenseTensor nvq_expert_pool, nvq_expert_local;
     std::weak_ptr<MixedNintDispatch> nint_binding;
     std::weak_ptr<MixedNvqDispatch> nvq_binding;
 
     void bind(const std::shared_ptr<MixedNintDispatch>& dispatch);
     void bind(const std::shared_ptr<MixedNvqDispatch>& dispatch);
-    MoeActivationWorkspace activation_workspace(::tyloi::DenseTensor x, int input_rows, int groups, int gs,
+    MoeActivationWorkspace activation_workspace(tyloi::tensor::DenseTensor x, int input_rows, int groups, int gs,
                                                 MixedMoeTransformKey transform, bool stable = true);
-    MoeActivationWorkspace prefill_activation_workspace(::tyloi::DenseTensor x, int input_rows, int groups, int gs,
-                                                        MixedMoeTransformKey transform);
+    MoeActivationWorkspace prefill_activation_workspace(tyloi::tensor::DenseTensor x, int input_rows, int groups,
+                                                        int gs, MixedMoeTransformKey transform);
 };
 
-namespace tyloi {
+namespace tyloi::encoding {
 class GgmlQuantizedTensor;
 }
 namespace tyloi::cuda {
 class Projector;
 class MoeSharedExpert {
   public:
-    MoeSharedExpert(::tyloi::Tensor gate, ::tyloi::Tensor up, ::tyloi::Tensor down, ::tyloi::Tensor scalar_gate);
-    bool accepts_indexed_input(const GgmlQuantizedTensor&, const DenseTensor&, std::int64_t rows) const;
-    DenseTensor prepare_indexed_input(std::span<const Tensor> routed_gate_up, const DenseTensor& source,
-                                      std::int64_t rows) const;
-    DenseTensor forward(const Projector&, const DenseTensor&, std::int64_t rows,
-                        const DenseTensor& indexed_input = {}) const;
-    DenseTensor forward(const DenseTensor&, std::int64_t rows, const DenseTensor& indexed_input = {}) const;
-    DenseTensor unscaled(const Projector&, const DenseTensor& source, const DenseTensor& indexed_input) const;
-    ::tyloi::DenseTensor scale_output(const Projector&, const ::tyloi::DenseTensor& source,
-                                      const ::tyloi::DenseTensor& output, std::int64_t rows = 0) const;
-    ::tyloi::DenseTensor gate(const Projector&, const ::tyloi::DenseTensor&) const;
-    std::array<::tyloi::Tensor, 3> projections;
-    ::tyloi::Tensor scalar_gate;
+    MoeSharedExpert(tensor::Tensor gate, tensor::Tensor up, tensor::Tensor down, tensor::Tensor scalar_gate);
+    bool accepts_indexed_input(const encoding::GgmlQuantizedTensor&, const tensor::DenseTensor&,
+                               std::int64_t rows) const;
+    tensor::DenseTensor prepare_indexed_input(std::span<const tensor::Tensor> routed_gate_up,
+                                              const tensor::DenseTensor& source, std::int64_t rows) const;
+    tensor::DenseTensor forward(const Projector&, const tensor::DenseTensor&, std::int64_t rows,
+                                const tensor::DenseTensor& indexed_input = {}) const;
+    tensor::DenseTensor forward(const tensor::DenseTensor&, std::int64_t rows,
+                                const tensor::DenseTensor& indexed_input = {}) const;
+    tensor::DenseTensor unscaled(const Projector&, const tensor::DenseTensor& source,
+                                 const tensor::DenseTensor& indexed_input) const;
+    tensor::DenseTensor scale_output(const Projector&, const tensor::DenseTensor& source,
+                                     const tensor::DenseTensor& output, std::int64_t rows = 0) const;
+    tensor::DenseTensor gate(const Projector&, const tensor::DenseTensor&) const;
+    std::array<tensor::Tensor, 3> projections;
+    tensor::Tensor scalar_gate;
     ::tyloi::ops::SharedExpertScale numeric_scale = nullptr;
 
   private:
-    DenseTensor raw(const Projector&, const DenseTensor&, const DenseTensor& indexed_input = {}) const;
-    bool tq = false, row_parallel = false;
+    tensor::DenseTensor raw(const Projector&, const tensor::DenseTensor&,
+                            const tensor::DenseTensor& indexed_input = {}) const;
+    bool tq = false;
 };
 
 struct MoeScratchCache {
@@ -90,17 +94,18 @@ struct MoeScratchCache {
         values;
     mutable std::mutex mutex;
 
-    std::shared_ptr<MoeScratch> get(const std::shared_ptr<const void>& source, ::tyloi::DenseTensor input);
+    std::shared_ptr<MoeScratch> get(const std::shared_ptr<const void>& source, tensor::DenseTensor input);
 };
 } // namespace tyloi::cuda
 
 namespace tyloi::cuda {
-DenseTensor mixed_project(const MfeTensor& weight, MoeScratch& scratch, const MoeOptions& options, KlMmqState& kl_mmq,
-                          DenseTensor x, const MoeRoutePlan& route, bool input_prequantized = false,
-                          int epilogue_mode = 0);
-DenseTensor mixed_glu(const MfeTensor& weight, MoeScratch& scratch, const MoeOptions& options, KlMmqState& kl_mmq,
-                      DenseTensor x, const MoeRoutePlan& route, bool gelu);
+tensor::DenseTensor mixed_project(const MfeTensor& weight, MoeScratch& scratch, const MoeOptions& options,
+                                  KlMmqState& kl_mmq, tensor::DenseTensor x, const MoeRoutePlan& route,
+                                  bool input_prequantized = false, int epilogue_mode = 0);
+tensor::DenseTensor mixed_glu(const MfeTensor& weight, MoeScratch& scratch, const MoeOptions& options,
+                              KlMmqState& kl_mmq, tensor::DenseTensor x, const MoeRoutePlan& route, bool gelu);
 bool supports_clamp(const MfeTensor& weight);
-DenseTensor mixed_clamp(const MfeTensor& weight, MoeScratch& scratch, const MoeOptions& options, KlMmqState& kl_mmq,
-                        DenseTensor gate_up, const MoeRoutePlan& route, double limit);
+tensor::DenseTensor mixed_clamp(const MfeTensor& weight, MoeScratch& scratch, const MoeOptions& options,
+                                KlMmqState& kl_mmq, tensor::DenseTensor gate_up, const MoeRoutePlan& route,
+                                double limit);
 } // namespace tyloi::cuda

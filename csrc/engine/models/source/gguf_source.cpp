@@ -48,21 +48,21 @@ std::string vision_name(const std::string& name) {
     throw std::runtime_error("unsupported Qwen mmproj tensor: " + name);
 }
 
-gguf::Record vision_patch(const gguf::ShardTensorInfo& first, const gguf::ShardTensorInfo& second,
-                          std::int64_t hidden) {
+weights::gguf::Record vision_patch(const weights::gguf::ShardTensorInfo& first,
+                                   const weights::gguf::ShardTensorInfo& second, std::int64_t hidden) {
     if (hidden <= 0 || hidden > 16384 || first.shape != std::vector<std::int64_t>{hidden, 3, 16, 16} ||
         first.shape != second.shape || first.type != second.type || first.nbytes != second.nbytes || !first.nbytes ||
         first.nbytes % (hidden * 3) ||
         (first.type != GGML_TYPE_F32 && first.type != GGML_TYPE_F16 && first.type != GGML_TYPE_BF16))
         throw std::runtime_error("invalid Qwen mmproj temporal patches");
-    auto result = gguf::prepare(first, "vision.patch_embedding.weight", {hidden, 3, 2, 16, 16});
+    auto result = weights::gguf::prepare(first, "vision.patch_embedding.weight", {hidden, 3, 2, 16, 16});
     result.inline_bytes = result.prefix;
     result.inline_bytes.resize(result.prefix.size() + first.nbytes * 2);
     const auto stride = first.nbytes / (hidden * 3);
     // GGUF splits the two frames. The encoder expects [out, channel, time, y, x].
     std::vector<std::byte> frame(first.nbytes);
     for (const auto* part : {&first, &second}) {
-        const auto record = gguf::prepare(*part, part->name, part->shape);
+        const auto record = weights::gguf::prepare(*part, part->name, part->shape);
         record.read(record.prefix.size(), frame.data(), frame.size());
         auto* dst = result.inline_bytes.data() + result.prefix.size() + (part == &first ? 0 : stride);
         for (std::size_t offset = 0; offset < frame.size(); offset += stride)
@@ -76,7 +76,7 @@ struct Nextn {
     std::int64_t backbone = 0, layers = 0;
 };
 
-Nextn nextn_geometry(const Metadata& blocks, const Metadata& value) {
+Nextn nextn_geometry(const weights::Metadata& blocks, const weights::Metadata& value) {
     if (!value.is_number_integer())
         throw std::runtime_error("invalid GGUF NextN layer count: expected an integer");
     const auto layers = value.get<std::int64_t>();
@@ -122,8 +122,8 @@ std::optional<std::string> nextn_name(const std::string& stored, Nextn geometry,
     return "predictor.block." + std::to_string(layer - backbone) + "." + name.substr(prefix.size());
 }
 
-HadamardTransforms prism_transforms(const Metadata& meta, std::string_view architecture,
-                                    const std::unordered_map<std::string, gguf::Record>& records) {
+weights::HadamardTransforms prism_transforms(const weights::Metadata& meta, std::string_view architecture,
+                                             const std::unordered_map<std::string, weights::gguf::Record>& records) {
     const auto version = meta.at("prism.hadamard.version").get<int>();
     const auto block = meta.value("prism.hadamard.block_size", std::int64_t{0});
     const auto mode = meta.value("prism.hadamard.sign_mode", std::string{});
@@ -132,7 +132,9 @@ HadamardTransforms prism_transforms(const Metadata& meta, std::string_view archi
         meta.value("prism.hadamard.axis", std::string{}) != "input-last-dimension" ||
         (mode != "explicit" && mode != "identity"))
         throw std::runtime_error("unsupported GGUF Hadamard transform metadata");
-    if (!meta.value("prism.hadamard.inverse_weight_names", Metadata(Metadata::Array{})).elements().empty() ||
+    if (!meta.value("prism.hadamard.inverse_weight_names", weights::Metadata(weights::Metadata::Array{}))
+             .elements()
+             .empty() ||
         meta.value("prism.hadamard.tied_output", false) || meta.value("prism.hadamard.gdn_v_grouped", false))
         throw std::runtime_error("GGUF inverse embedding or grouped GDN Hadamard layout is unsupported");
     std::map<std::int64_t, std::vector<std::int8_t>> signs;
@@ -155,7 +157,7 @@ HadamardTransforms prism_transforms(const Metadata& meta, std::string_view archi
         if (widths.empty() || offset != values.size())
             throw std::runtime_error("GGUF Hadamard sign vector lengths differ");
     }
-    HadamardTransforms transforms;
+    weights::HadamardTransforms transforms;
     const auto weights = meta.at("prism.hadamard.weight_names").get<std::vector<std::string>>();
     if (weights.empty())
         throw std::runtime_error("GGUF Hadamard weight list is empty");
@@ -168,7 +170,7 @@ HadamardTransforms prism_transforms(const Metadata& meta, std::string_view archi
         const auto width = record->second.tensor.shape->back();
         if (width < 1 || width % block || (mode == "explicit" && !signs.contains(width)))
             throw std::runtime_error("GGUF Hadamard weight has no compatible sign vector");
-        HadamardTransform transform{block, {}};
+        weights::HadamardTransform transform{block, {}};
         if (mode == "explicit")
             transform.signs = signs.at(width);
         transforms.emplace(name, std::move(transform));
@@ -176,7 +178,7 @@ HadamardTransforms prism_transforms(const Metadata& meta, std::string_view archi
     return transforms;
 }
 
-std::vector<std::byte> deepseek_engram_asset(const Metadata& meta, const Metadata& config) {
+std::vector<std::byte> deepseek_engram_asset(const weights::Metadata& meta, const weights::Metadata& config) {
     const auto& text = config.at("text_config");
     const auto layers = text.value("engram_layer_ids", std::vector<std::int64_t>{});
     if (layers.empty())
@@ -251,37 +253,37 @@ std::vector<std::byte> deepseek_engram_asset(const Metadata& meta, const Metadat
 
 struct GgufSource::Impl {
     std::vector<std::filesystem::path> paths;
-    std::vector<std::shared_ptr<const gguf::File>> files;
-    FileReadMode default_read_mode = model_file_read_mode();
+    std::vector<std::shared_ptr<const weights::gguf::File>> files;
+    io::FileReadMode default_read_mode = io::FileReadMode::Buffered;
     std::string arch;
     std::string family;
     std::unordered_map<std::string, std::string> metadata;
-    HadamardTransforms hadamard;
-    std::vector<TensorMetadata> tensors;
-    std::unordered_map<std::string, gguf::Record> records;
+    weights::HadamardTransforms hadamard;
+    std::vector<weights::TensorMetadata> tensors;
+    std::unordered_map<std::string, weights::gguf::Record> records;
     std::unordered_map<std::string, std::vector<std::byte>> asset_data;
     std::vector<std::string> assets;
 };
 
 GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::filesystem::path> companions)
     : impl_(std::make_shared<Impl>()) {
-    const auto split_count = gguf::splits(path);
-    auto inputs = gguf::paths(path, split_count);
+    const auto split_count = weights::gguf::splits(path);
+    auto inputs = weights::gguf::paths(path, split_count);
     const auto model_shards = inputs.size();
     inputs.insert(inputs.end(), companions.begin(), companions.end());
     std::vector<std::filesystem::path> weight_files;
     for (const auto& input : inputs) {
-        const auto parts = gguf::physical_paths(input);
+        const auto parts = weights::gguf::physical_paths(input);
         weight_files.insert(weight_files.end(), parts.begin(), parts.end());
     }
-    const auto io = source::model_read_policy(weight_files);
+    const auto io = weights::model_read_policy(weight_files);
 
-    Metadata meta = Metadata::object(), shapes = Metadata::object();
-    Metadata vision;
+    weights::Metadata meta = weights::Metadata::object(), shapes = weights::Metadata::object();
+    weights::Metadata vision;
     bool qwen_grid = false;
     std::optional<std::int64_t> image_id, video_id;
     Nextn primary_nextn;
-    auto add_record = [&](std::string name, gguf::Record record) {
+    auto add_record = [&](std::string name, weights::gguf::Record record) {
         if (impl_->records.contains(name))
             throw std::runtime_error("duplicate GGUF tensor: " + name);
         shapes[name] = *record.tensor.shape;
@@ -289,7 +291,7 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
         impl_->records.emplace(std::move(name), std::move(record));
     };
     for (std::size_t shard = 0; shard < inputs.size(); ++shard) {
-        gguf::Shard source(inputs[shard], shard < model_shards ? split_count : 1, shard, io);
+        weights::gguf::Shard source(inputs[shard], shard < model_shards ? split_count : 1, shard, io);
         for (const auto& part : source.source_paths()) {
             if (std::find(impl_->paths.begin(), impl_->paths.end(), part) != impl_->paths.end())
                 throw std::runtime_error("GGUF companion duplicates a model shard");
@@ -297,7 +299,7 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
         }
         impl_->files.push_back(source.retain_file());
         if (shard == 0) {
-            impl_->default_read_mode = gguf::file_read_stats(*impl_->files.back()).mode;
+            impl_->default_read_mode = weights::gguf::file_read_stats(*impl_->files.back()).mode;
             meta = source.metadata();
             if (!meta.contains("general.architecture"))
                 throw std::runtime_error("GGUF has no architecture");
@@ -307,25 +309,26 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
                 image_id = source.token_id("<|image_pad|>");
                 video_id = source.token_id("<|video_pad|>");
             }
-            impl_->asset_data[kTokenizerGgufAsset] = source.tokenizer();
+            impl_->asset_data[weights::kTokenizerGgufAsset] = source.tokenizer();
             if (qwen_grid || impl_->arch == "sensenova_loop" || impl_->arch == "hy_v4_flash") {
                 primary_nextn = nextn_geometry(meta.at(impl_->arch + ".block_count"),
-                                               meta.value(impl_->arch + ".nextn_predict_layers", Metadata(0)));
+                                               meta.value(impl_->arch + ".nextn_predict_layers", weights::Metadata(0)));
             }
         }
         const bool primary = shard < model_shards;
-        const auto companion_arch = primary ? Metadata{} : source.scalar("general.architecture");
+        const auto companion_arch = primary ? weights::Metadata{} : source.scalar("general.architecture");
         if (companion_arch == "clip" && qwen_grid) {
             const auto clip = source.metadata();
-            const auto deepstack = clip.value("clip.vision.is_deepstack_layers", Metadata(Metadata::Array{}));
+            const auto deepstack =
+                clip.value("clip.vision.is_deepstack_layers", weights::Metadata(weights::Metadata::Array{}));
             if (!image_id || !video_id || clip.at("clip.projector_type") != "qwen3vl_merger" ||
                 clip.at("clip.has_vision_encoder") != true || clip.at("clip.vision.patch_size") != 16 ||
                 clip.at("clip.vision.spatial_merge_size") != 2 ||
                 clip.at("clip.vision.projection_dim") != meta.at(impl_->arch + ".embedding_length") ||
                 !deepstack.is_array() ||
-                std::ranges::any_of(deepstack.elements(), [](const Metadata& v) { return v != false; }))
+                std::ranges::any_of(deepstack.elements(), [](const weights::Metadata& v) { return v != false; }))
                 throw std::runtime_error("incompatible Qwen vision projector");
-            std::optional<gguf::ShardTensorInfo> first, second;
+            std::optional<weights::gguf::ShardTensorInfo> first, second;
             for (std::int64_t i = 0; i < source.count(); ++i) {
                 const auto raw = source.tensor(i);
                 if (raw.name == "v.patch_embd.weight")
@@ -334,7 +337,7 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
                     second = raw;
                 else {
                     const auto name = vision_name(raw.name);
-                    add_record(name, gguf::prepare(raw, name, raw.shape));
+                    add_record(name, weights::gguf::prepare(raw, name, raw.shape));
                 }
             }
             if (!first || !second)
@@ -408,9 +411,9 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
                 predictor_layers = std::max(predictor_layers, layer + 1);
             }
             const auto aliases = legacy_names("qwen4_exp_text",
-                                              Metadata{{"model_type", "qwen4_exp_text"},
-                                                       {"num_hidden_layers", meta.at("qwen4exp.block_count")},
-                                                       {"mtp_num_hidden_layers", predictor_layers}}
+                                              weights::Metadata{{"model_type", "qwen4_exp_text"},
+                                                                {"num_hidden_layers", meta.at("qwen4exp.block_count")},
+                                                                {"mtp_num_hidden_layers", predictor_layers}}
                                                   .dump(),
                                               names);
             for (const auto& [canonical, stored] : aliases.canonical_to_stored)
@@ -419,9 +422,9 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
             if (predictor_names.size() != names.size())
                 throw std::runtime_error("GGUF MTP companion contains unsupported predictor tensors");
         }
-        auto trellis_state_bits = primary ? Metadata{} : source.scalar("agention.trellis.state_bits");
+        auto trellis_state_bits = primary ? weights::Metadata{} : source.scalar("agention.trellis.state_bits");
         if (trellis_state_bits.is_null())
-            trellis_state_bits = meta.value("agention.trellis.state_bits", Metadata{});
+            trellis_state_bits = meta.value("agention.trellis.state_bits", weights::Metadata{});
         for (std::int64_t i = 0; i < source.count(); ++i) {
             const auto raw = source.tensor(i);
             auto shape = raw.shape;
@@ -448,7 +451,7 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
                 auto slice = raw;
                 slice.tensor_offset += begin * row_bytes;
                 slice.nbytes = count * row_bytes;
-                add_record(key, gguf::prepare(slice, key, {count, shape[1]}));
+                add_record(key, weights::gguf::prepare(slice, key, {count, shape[1]}));
             };
             if (impl_->arch == "sensenova_loop" || impl_->arch == "qwen4exp") {
                 const bool joint = name.ends_with(".linear_attention.qkv_gate.weight");
@@ -507,11 +510,11 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
                 impl_->arch == "deepseek41" && name.ends_with(".associative_memory.embedding.weight");
             if (engram_rows && meta.value("deepseek41.engram.encoding", std::string{}) != "e4m3_e8m0_32_row264")
                 throw std::runtime_error("unsupported DeepSeek GGUF Engram row encoding");
-            auto record = gguf::prepare(raw, name, std::move(shape), engram_rows);
+            auto record = weights::gguf::prepare(raw, name, std::move(shape), engram_rows);
             if (impl_->arch == "qwen4exp" && name == "predictor.fusion.weight") {
-                auto split =
-                    gguf::split_fusion(record, raw.type, meta.at("qwen4exp.embedding_length").get<std::int64_t>(),
-                                       {"predictor.fusion.embedding.weight", "predictor.fusion.hidden.weight"});
+                auto split = weights::gguf::split_fusion(
+                    record, raw.type, meta.at("qwen4exp.embedding_length").get<std::int64_t>(),
+                    {"predictor.fusion.embedding.weight", "predictor.fusion.hidden.weight"});
                 for (auto& projection : split) {
                     const auto key = projection.tensor.name;
                     add_record(key, std::move(projection));
@@ -525,7 +528,7 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
             const bool decay_log = impl_->arch == "qwen4exp" && name.find(".linear_attention.a") != std::string::npos &&
                                    name.size() >= 2 && name.substr(name.size() - 2) == ".a";
             if (norm_delta || decay_log)
-                gguf::normalize(record, raw, decay_log);
+                weights::gguf::normalize(record, raw, decay_log);
             add_record(std::move(name), std::move(record));
         }
     }
@@ -539,7 +542,7 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
             if (name.ends_with(suffix))
                 mixed_layers.insert(name.substr(0, name.size() - suffix.size()));
     }
-    Metadata::Object mixed_experts;
+    weights::Metadata::Object mixed_experts;
     for (const auto& layer : mixed_layers) {
         for (const std::string_view role : {"gate", "up", "down"}) {
             const auto prefix = layer + ".ffn_" + std::string(role) + "_exps.";
@@ -550,8 +553,8 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
             if (type_map == impl_->records.end())
                 throw std::runtime_error("GGUF mixed expert type map is missing");
             std::vector<std::string> banks;
-            Metadata::Array layout;
-            auto combined = gguf::join_experts(name, prefix, type_map->second, impl_->records, layout, banks);
+            weights::Metadata::Array layout;
+            auto combined = weights::gguf::join_experts(name, prefix, type_map->second, impl_->records, layout, banks);
             mixed_experts.emplace(name, std::move(layout));
             for (const auto& bank : banks) {
                 impl_->records.erase(bank);
@@ -563,10 +566,10 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
         }
     }
     if (!mixed_experts.empty())
-        impl_->metadata["gguf_mixed_experts"] = Metadata(std::move(mixed_experts)).dump();
+        impl_->metadata["gguf_mixed_experts"] = weights::Metadata(std::move(mixed_experts)).dump();
     if (meta.contains("prism.hadamard.version")) {
         impl_->hadamard = prism_transforms(meta, impl_->arch, impl_->records);
-        auto descriptors = Metadata::object();
+        auto descriptors = weights::Metadata::object();
         for (const auto& [name, transform] : impl_->hadamard)
             descriptors[name] = {{"block_size", transform.block_size}, {"signs", transform.signs}};
         impl_->metadata["gguf_hadamard"] = descriptors.dump();
@@ -587,11 +590,11 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
             if (q == impl_->records.end() || k == impl_->records.end())
                 throw std::runtime_error("GGUF indexer query/key pair is incomplete");
             const auto name = root + "query_key.weight";
-            auto joined = gguf::join(name, q->second, k->second);
+            auto joined = weights::gguf::join(name, q->second, k->second);
             impl_->records.erase(root + "query.weight");
             impl_->records.erase(root + "key.weight");
             impl_->tensors.erase(std::remove_if(impl_->tensors.begin(), impl_->tensors.end(),
-                                                [&](const TensorMetadata& tensor) {
+                                                [&](const weights::TensorMetadata& tensor) {
                                                     return tensor.name == root + "query.weight" ||
                                                            tensor.name == root + "key.weight";
                                                 }),
@@ -616,14 +619,14 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
             for (const auto* key : {"layer_multipliers", "head_offsets", "head_vocab_sizes"}) {
                 const auto values = meta.at(std::string("qwen4exp.ple.") + key).get<std::vector<std::int64_t>>();
                 const auto name = root + key;
-                auto record = gguf::integers(name, values);
+                auto record = weights::gguf::integers(name, values);
                 shapes[name] = record.tensor.shape.value();
                 impl_->tensors.push_back(record.tensor);
                 impl_->records.emplace(name, std::move(record));
             }
         }
     }
-    Metadata model_config;
+    weights::Metadata model_config;
     if (head_only) {
         model_config = {{"model_type", "mtp"}};
     } else if (lfm3::d1::matches_gguf(meta.value("general.architecture", std::string{}),
@@ -631,7 +634,7 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
         const auto config = lfm3::d1::model_config(path);
         if (!lfm3::d1::matches_model_config(config))
             throw std::invalid_argument("D1 GGUF requires a matching D1Model config.json");
-        model_config = Metadata::parse(config);
+        model_config = weights::Metadata::parse(config);
     } else {
         model_config = gguf_config(meta, shapes, impl_->arch);
     }
@@ -650,7 +653,7 @@ GgufSource::GgufSource(const std::filesystem::path& path, std::vector<std::files
             impl_->asset_data["__mfq_asset__/deepseek-v41-engram-v1.bin"] = std::move(asset);
     }
     const auto config = model_config.dump();
-    impl_->asset_data[std::string(kModelConfigAsset)] =
+    impl_->asset_data[std::string(weights::kModelConfigAsset)] =
         std::vector<std::byte>(reinterpret_cast<const std::byte*>(config.data()),
                                reinterpret_cast<const std::byte*>(config.data() + config.size()));
     for (const auto& [name, data] : impl_->asset_data)
@@ -671,9 +674,9 @@ TensorLayout GgufSource::tensor_layout() const noexcept {
     return {};
 }
 const std::unordered_map<std::string, std::string>& GgufSource::metadata() const noexcept { return impl_->metadata; }
-const HadamardTransforms* GgufSource::hadamard_transforms() const noexcept { return &impl_->hadamard; }
-const std::vector<TensorMetadata>& GgufSource::tensors() const noexcept { return impl_->tensors; }
-const TensorMetadata* GgufSource::find_tensor(std::string_view name) const noexcept {
+const weights::HadamardTransforms* GgufSource::hadamard_transforms() const noexcept { return &impl_->hadamard; }
+const std::vector<weights::TensorMetadata>& GgufSource::tensors() const noexcept { return impl_->tensors; }
+const weights::TensorMetadata* GgufSource::find_tensor(std::string_view name) const noexcept {
     const auto it = impl_->records.find(std::string(name));
     return it == impl_->records.end() ? nullptr : &it->second.tensor;
 }
@@ -685,7 +688,7 @@ GgufSource::TensorReader GgufSource::tensor_reader(std::string_view name) const 
         record.read(offset, destination, size);
     };
 }
-std::optional<TensorFileRange> GgufSource::tensor_file_range(std::string_view name) const {
+std::optional<weights::TensorFileRange> GgufSource::tensor_file_range(std::string_view name) const {
     const auto it = impl_->records.find(std::string(name));
     if (it == impl_->records.end())
         return std::nullopt;
@@ -693,16 +696,16 @@ std::optional<TensorFileRange> GgufSource::tensor_file_range(std::string_view na
 }
 GgufSource::TensorReader GgufSource::mapped_tensor_reader(std::string_view name) const {
     const auto range = tensor_file_range(name);
-    return range ? tyloi::mapped_reader(range->path, range->offset, range->nbytes) : TensorReader{};
+    return range ? tyloi::weights::mapped_reader(range->path, range->offset, range->nbytes) : TensorReader{};
 }
 GgufSource::TensorBatchReader GgufSource::mapped_tensor_batch_reader(std::string_view name) const {
     const auto range = tensor_file_range(name);
-    return range ? tyloi::mapped_batch_reader(range->path, range->offset, range->nbytes) : TensorBatchReader{};
+    return range ? tyloi::weights::mapped_batch_reader(range->path, range->offset, range->nbytes) : TensorBatchReader{};
 }
-FileReadStats GgufSource::file_read_stats() const noexcept {
-    FileReadStats result;
+io::FileReadStats GgufSource::file_read_stats() const noexcept {
+    io::FileReadStats result;
     for (const auto& file : impl_->files)
-        add_file_read_stats(result, gguf::file_read_stats(*file));
+        io::add_file_read_stats(result, weights::gguf::file_read_stats(*file));
     result.mode = impl_->default_read_mode;
     return result;
 }
@@ -710,7 +713,7 @@ GgufSource::TensorBatchReader GgufSource::tensor_batch_reader(std::string_view n
     const auto it = impl_->records.find(std::string(name));
     if (it == impl_->records.end())
         throw std::out_of_range("GGUF tensor not found: " + std::string(name));
-    return [record = it->second](const std::vector<ReadSpan>& spans) { record.read(spans); };
+    return [record = it->second](const std::vector<encoding::ReadSpan>& spans) { record.read(spans); };
 }
 void GgufSource::read_range_into(std::string_view name, std::uint64_t offset, std::byte* destination,
                                  std::size_t size) const {

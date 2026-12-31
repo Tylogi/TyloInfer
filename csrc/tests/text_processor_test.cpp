@@ -1,10 +1,10 @@
 #include "engine/models/source/model.h"
-#include "engine/requests/processor.h"
-#include "engine/requests/policy.h"
+#include "engine/text/processor.h"
+#include "engine/generation/policy.h"
+#include "engine/models/prompt.h"
 #include "engine/models/source/decision.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
-#include "engine/requests/token_type.h"
-#include "engine/requests/tokenizer.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -31,17 +31,17 @@ struct TokenizerFixture {
 
     explicit TokenizerFixture(const char* chat_template = nullptr) {
         std::vector<std::string> names{"<unk>", "<s>", "</s>"};
-        std::vector<std::int32_t> types{TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN, TYLOINFER_TEXT_TOKEN_TYPE_CONTROL,
-                                        TYLOINFER_TEXT_TOKEN_TYPE_CONTROL};
+        std::vector<std::int32_t> types{tyloi::text::TokenType::unknown, tyloi::text::TokenType::control,
+                                        tyloi::text::TokenType::control};
         for (int value = 0; value < 256; ++value) {
             char name[7];
             std::snprintf(name, sizeof(name), "<0x%02X>", value);
             names.emplace_back(name);
-            types.push_back(TYLOINFER_TEXT_TOKEN_TYPE_BYTE);
+            types.push_back(tyloi::text::TokenType::byte);
         }
         for (const auto* name : {"<｜deepseek_image｜>", "<think>", "</think>"}) {
             names.emplace_back(name);
-            types.push_back(TYLOINFER_TEXT_TOKEN_TYPE_CONTROL);
+            types.push_back(tyloi::text::TokenType::control);
         }
         vocabulary = static_cast<int>(names.size());
         std::vector<const char*> tokens;
@@ -88,8 +88,8 @@ class EmbeddedTokenizerFixture final : public tyloi::ModelSource {
 
     const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths_; }
     const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return metadata_; }
-    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return tensors_; }
-    const tyloi::TensorMetadata* find_tensor(std::string_view) const noexcept override { return nullptr; }
+    const std::vector<tyloi::weights::TensorMetadata>& tensors() const noexcept override { return tensors_; }
+    const tyloi::weights::TensorMetadata* find_tensor(std::string_view) const noexcept override { return nullptr; }
     void read_range_into(std::string_view, std::uint64_t, std::byte*, std::size_t) const override {
         throw std::out_of_range("fixture has no tensors");
     }
@@ -108,14 +108,14 @@ class EmbeddedTokenizerFixture final : public tyloi::ModelSource {
   private:
     const std::vector<std::filesystem::path> paths_;
     const std::unordered_map<std::string, std::string> metadata_;
-    const std::vector<tyloi::TensorMetadata> tensors_;
+    const std::vector<tyloi::weights::TensorMetadata> tensors_;
     const std::vector<std::string> names_;
 };
 
 void test_embedded_hf_tokenizer() {
     using namespace tyloi::engine;
     EmbeddedTokenizerFixture source;
-    const auto processor = TextProcessor::load(source, "", 8, "qwen3_8");
+    const auto processor = tyloi::text::TextProcessor::load(source, "", 8);
     const auto& tokenizer = processor->tokenizer();
     require(tokenizer.vocab_size() == 8 && tokenizer.eos_token() == 3 && !tokenizer.add_bos(),
             "embedded generation settings changed");
@@ -126,7 +126,7 @@ void test_embedded_hf_tokenizer() {
     for (const char* family : {"qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"}) {
         source.blobs["__mfq_asset__/model_config.json"] =
             nlohmann::json{{"model_type", family}, {"text_config", {{"vocab_size", 8}}}}.dump();
-        const auto compatible = TextProcessor::load(source, "", 8, family);
+        const auto compatible = tyloi::text::TextProcessor::load(source, "", 8);
         require(compatible->tokenizer().tokenize("hi", true) == std::vector<std::int64_t>{2},
                 "Qwen tokenizer compatibility lost the embedded BPE merge");
     }
@@ -134,7 +134,7 @@ void test_embedded_hf_tokenizer() {
     source.blobs["__mfq_asset__/hf/generation_config.json"] = R"({"eos_token_id":[8]})";
     bool rejected = false;
     try {
-        (void)TextProcessor::load(source, "", 8, "qwen3_8");
+        (void)tyloi::text::TextProcessor::load(source, "", 8);
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
@@ -183,7 +183,8 @@ int main() try {
     test_embedded_hf_tokenizer();
     test_decision_temperature();
     using namespace tyloi::engine;
-    const auto render_effort = [](TextProcessor& processor, bool enabled, const char* explicit_effort = nullptr) {
+    const auto render_effort = [](tyloi::text::TextProcessor& processor, bool enabled,
+                                  const char* explicit_effort = nullptr) {
         InferenceInput request;
         request.chat = true;
         request.sampling.max_tokens = 1;
@@ -201,7 +202,7 @@ int main() try {
             "{% if reasoning_effort is not defined %}{% set reasoning_effort = 'high' %}{% endif %}"
             "{% if reasoning_effort in ['no_think','low','high','max'] %}{{ reasoning_effort }}{% endif %}"
             "{% for message in messages %}{{ message['content'] }}{% endfor %}");
-        TextProcessor processor(effort_only.path.string(), effort_only.vocabulary, "fixture");
+        tyloi::text::TextProcessor processor(effort_only.path.string(), effort_only.vocabulary);
         require(render_effort(processor, false).starts_with("no_think"),
                 "disabled thinking was lost in effort-only template");
         require(render_effort(processor, true).starts_with("high"), "default effort was overridden");
@@ -215,7 +216,7 @@ int main() try {
             "{% set effort_map = {'none':0.0,'minimal':0.1,'low':0.2,'medium':0.6,'high':0.9,'xhigh':0.99} %}"
             "{{ effort_map[reasoning_effort|default('high')] }}"
             "{% for message in messages %}{{ message['content'] }}{% endfor %}");
-        TextProcessor processor(effort_scale.path.string(), effort_scale.vocabulary, "fixture");
+        tyloi::text::TextProcessor processor(effort_scale.path.string(), effort_scale.vocabulary);
         const auto caps = processor.chat_template_capabilities();
         require(!caps.thinking && caps.reasoning_effort_values ==
                                       std::vector<std::string>{"none", "minimal", "low", "medium", "high", "xhigh"},
@@ -231,7 +232,7 @@ int main() try {
                 ChatInput{}.template_inputs.reasoning_format == ReasoningFormat::Auto,
             "standalone and request reasoning defaults changed");
     TokenizerFixture schema_fixture("{% for message in messages %}{{ message['content'] }}{% endfor %}");
-    TextProcessor schema_processor(schema_fixture.path.string(), schema_fixture.vocabulary, "fixture");
+    tyloi::text::TextProcessor schema_processor(schema_fixture.path.string(), schema_fixture.vocabulary);
     for (bool preformatted : {true, false}) {
         InferenceInput input;
         input.sampling.max_tokens = 1;
@@ -253,7 +254,7 @@ int main() try {
                 "grammar at the repetition limit did not produce a constraint");
     }
     TokenizerFixture fixture;
-    TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");
+    tyloi::text::TextProcessor recurrent(fixture.path.string(), fixture.vocabulary);
     {
         InferenceInput input;
         input.chat = false;
@@ -292,7 +293,7 @@ int main() try {
         auto& messages = input.chat_input.emplace().template_inputs.messages;
         messages.emplace_back("system", "Keep this context across requests.");
         messages.emplace_back("user", user);
-        return recurrent.prepare(std::move(input), 1024);
+        return recurrent.prepare(std::move(input), 1024, nullptr, tyloi::models::captures_system_prefix("qwen4_exp"));
     };
     const auto first = prepare("How many?");
     const auto second = prepare("What changed?");
@@ -319,7 +320,7 @@ int main() try {
         require(rejected, "required prefix accepted insufficient restored tokens");
     }
 
-    TextProcessor processor(fixture.path.string(), fixture.vocabulary, "deepseek_v41");
+    tyloi::text::TextProcessor processor(fixture.path.string(), fixture.vocabulary);
     for (const auto& prompt : std::vector<std::string>{"abc", "<s>abc</s>", std::string(4096, 'a')})
         require(processor.count_tokens(prompt) == processor.tokenizer().tokenize(prompt, false, false).size(),
                 "token count differs from raw scoring tokenization");
@@ -349,7 +350,7 @@ int main() try {
             input.chat_input->template_inputs.add_generation_prompt = true;
             if (images) {
                 input.media.emplace();
-                input.media->processor = MfqMultimodalProcessor::deepseek_v41;
+                input.media->processor = MultimodalProcessor::deepseek_v41;
                 input.media->processor_name = "deepseek_v41";
                 input.media->pixel_shape = {images, 18, 588};
                 input.media->pixel_values.resize(images * 18 * 588);
@@ -357,7 +358,9 @@ int main() try {
                 for (int i = 0; i < images; ++i)
                     input.media->vision_grid.insert(input.media->vision_grid.end(), {3, 6, 1, 2});
             }
-            const auto result = processor.prepare(std::move(input), 1024);
+            auto result = processor.prepare(std::move(input), 1024);
+            tyloi::models::prepare_prompt("deepseek_v41", processor.tokenizer(), fixture.vocabulary, 1024, true, true,
+                                          false, result);
             require(result.cache_plan.stable_prefix_tokens == (enabled ? result.prompt.size() - 1 : 0),
                     "image expansion moved the stable prefix away from its token boundary");
             if (images) {

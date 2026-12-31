@@ -3728,31 +3728,17 @@ void launch_nepq_by_format(int format, Launch && launch) {
 }
 
 int aligned_group_rows_per_block(int format) {
-    const char * value = std::getenv(
-        format == kNvq2JscXLGroupExec
-            ? "TYLOINFER_NVQ_GROUP_ROWS_E8"
-            : "TYLOINFER_NVQ_GROUP_ROWS_D4");
-    if (value == nullptr) value = std::getenv("TYLOINFER_NVQ_GROUP_ROWS");
-    if (value != nullptr && value[0] == '4') return 4;
-    if (value != nullptr && value[0] == '2') return 2;
+    (void)format;
     return 1;
 }
 
 int aligned_group_row_tile(int format) {
-    const char * value = std::getenv(
-        format == kNvq2JscXLGroupExec
-            ? "TYLOINFER_NVQ_ROW_TILE_E8"
-            : "TYLOINFER_NVQ_ROW_TILE_D4");
-    if (value == nullptr) value = std::getenv("TYLOINFER_NVQ_ROW_TILE");
-    return value == nullptr ? 0 : std::atoi(value);
+    (void)format;
+    return 0;
 }
 
 bool aligned_group_e8_down_w32r1_enabled() {
-    static const bool value = [] {
-        const char * text = std::getenv("TYLOINFER_NVQ_E8_STAGE_DOWN_W32R1");
-        return text == nullptr || text[0] != '0';
-    }();
-    return value;
+    return true;
 }
 
 template <
@@ -6233,8 +6219,7 @@ static mfq_tensor_backend::Tensor nvq_moe_grouped_matmul_hetero_impl(
     else {
         // Keep each row's four-warp accumulation and reduction unchanged.
         // The opt-in sweep varies only the number of rows sharing a CTA.
-        const auto* requested=std::getenv("TYLOINFER_NVQ_MOE_ROW_TILE");
-        const int rows=tokens==1 && requested ? std::atoi(requested) : 2;
+        const int rows = 2;
         switch(rows) {
             case 1: NVQ_MOE_HETERO_MMVQ_LAUNCH(4,1);break;
             case 4: NVQ_MOE_HETERO_MMVQ_LAUNCH(4,4);break;
@@ -6410,33 +6395,11 @@ mfq_tensor_backend::Tensor nvq_moe_grouped_matmul_pool_ws_cuda(
     }
 
     if (tokens <= 8) {
-        const char * rows_env = std::getenv("TYLOINFER_NVQ_MOE_ROWS_PER_BLOCK");
-        int rows_per_block = rows_env == nullptr ? 2 : std::atoi(rows_env);
-        if (rows_per_block != 1 && rows_per_block != 2 &&
-                rows_per_block != 4 && rows_per_block != 8) {
-            rows_per_block = 2;
-        }
-        const char * warps_env = std::getenv("TYLOINFER_NVQ_MOE_WARPS");
-        int warps_override = warps_env == nullptr ? 0 : std::atoi(warps_env);
-        if (warps_override != 1 && warps_override != 2 &&
-                warps_override != 4 && warps_override != 8) {
-            warps_override = 0;
-        }
-        const char * exact_reduction_env =
-            std::getenv("TYLOINFER_NVQ_MOE_EXACT_REDUCTION");
-        const bool exact_reduction =
-            exact_reduction_env != nullptr &&
-            std::atoi(exact_reduction_env) != 0;
-        const char * exact_physical_env =
-            std::getenv("TYLOINFER_NVQ_MOE_EXACT_PHYSICAL_WARPS");
-        const int exact_physical_warps =
-            exact_physical_env != nullptr && std::atoi(exact_physical_env) == 4
-            ? 4
-            : 2;
-        const char * share_group_env =
-            std::getenv("TYLOINFER_NVQ_MOE_SHARE_GROUP_STATE");
-        const bool share_group_state =
-            share_group_env != nullptr && std::atoi(share_group_env) != 0;
+        constexpr int rows_per_block = 2;
+        constexpr int warps_override = 0;
+        constexpr bool exact_reduction = false;
+        constexpr int exact_physical_warps = 2;
+        constexpr bool share_group_state = false;
 #define NVQ_MOE_SMALL_LAUNCH(NWARPS_VALUE, ROWS_VALUE, SHARE_VALUE)              \
        hipLaunchKernelGGL(( nvq_moe_mmvq_kernel<F, NWARPS_VALUE, ROWS_VALUE, SHARE_VALUE>),          \
             dim3((static_cast<int>(out_per_expert) + ROWS_VALUE - 1) /          \
@@ -8445,9 +8408,7 @@ void nvq_ffn_swiglu_quant_ws_cuda(
         reinterpret_cast<const __half *>(x.data_ptr<mfq_half>()), input_qx.data_ptr<int8_t>(),
         input_xscale.data_ptr<float>(), 1, K, ng);
     bool aligned_independent_rows = false;
-    const char * vec4_env = std::getenv("TYLOINFER_NVQ_SWIGLU_VEC4");
-    if (vec4_env == nullptr) vec4_env = std::getenv("TYLOINFER_NIQ_SWIGLU_VEC4");
-    const bool use_vec4 = vec4_env == nullptr || vec4_env[0] != '0';
+    const bool use_vec4 = true;
     if (gate_format == kNvq2JscXLGroupExec &&
         gate_sub_bits == 4 && up_sub_bits == 4) {
         launch_aligned_group_multi2_m1<kNvq2JscXLGroupExec>(

@@ -20,11 +20,11 @@ class RouteReadback final : public std::enable_shared_from_this<RouteReadback> {
     // use mapped publication when supported, without a copy-engine round trip.
     // If pinned allocation is exhausted, immediate callers use pageable storage
     // with the same completion event; a later submission retries pinned memory.
-    void submit(const DenseTensor& ids, bool deferred = false);
+    void submit(const tensor::DenseTensor& ids, bool deferred = false);
     void wait();
     void drain() noexcept;
-    DenseTensor host_ids();
-    DenseTensor host_indices(std::int64_t count);
+    tensor::DenseTensor host_ids();
+    tensor::DenseTensor host_indices(std::int64_t count);
     void begin_use();
     void record_use();
 
@@ -37,7 +37,7 @@ class RouteReadbacks final {
   public:
     std::shared_ptr<RouteReadback> acquire(const StreamHandle& stream);
     // An optional ticket is already submitted for these IDs by the producer.
-    std::vector<std::int64_t> read(const DenseTensor& ids, RouteReadback* submitted = nullptr);
+    std::vector<std::int64_t> read(const tensor::DenseTensor& ids, RouteReadback* submitted = nullptr);
     void drain();
     void clear();
 

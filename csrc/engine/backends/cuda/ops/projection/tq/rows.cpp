@@ -1,19 +1,16 @@
 #include "rows.h"
 #include "backend.h"
 
-#include "env.h"
 #include "engine/backends/cuda/ops/row_stage.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "engine/weights/layout/prefetch.h"
 #include "engine/weights/tables/rows.h"
-#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "engine/backends/cuda/native/memory.h"
 
 #include <algorithm>
-#include <atomic>
 #include <climits>
 #include <cstring>
-#include <cstdio>
 #include <stdexcept>
 #include <utility>
 
@@ -30,7 +27,7 @@ void status(int code) {
     TYLOINFER_CUDA_CHECK(static_cast<cudaError_t>(code));
 }
 
-std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
+std::size_t segment_for(const encoding::TqTable& table, std::uint64_t row) {
     std::size_t segment = 0;
     while (segment + 1 < table.segment_count() && table.segment_end(segment) <= row) {
         ++segment;
@@ -38,8 +35,8 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
     return segment;
 }
 
-::tyloi::DenseTensor lookup_tq_rows(const tyloi::TqTable& table, const std::int64_t* ids, std::size_t count,
-                                    const ::tyloi::Device& device) {
+tensor::DenseTensor lookup_tq_rows(const encoding::TqTable& table, const std::int64_t* ids, std::size_t count,
+                                   const tensor::Device& device) {
     if (!device.is_cuda() || !count || !ids) {
         throw std::invalid_argument("TQ table lookup requires CUDA and row IDs");
     }
@@ -47,7 +44,7 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
         // Use the same complete-ring staging path for eager and prefetched
         // lookups, including odd rows and graph replay.
         // The lightweight table copy retains readers, without copying weights.
-        const std::vector<std::shared_ptr<tyloi::TqTable>> tables{std::make_shared<tyloi::TqTable>(table)};
+        const std::vector<std::shared_ptr<encoding::TqTable>> tables{std::make_shared<encoding::TqTable>(table)};
         const std::vector<std::int64_t> shape{static_cast<std::int64_t>(count)};
         const std::vector<std::int64_t> logical(ids, ids + count);
         auto reader = std::make_shared<weights::TqRead>(weights::TqRead::source(tables, table.rows()));
@@ -75,7 +72,7 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
             pieces.push_back(table.segment(segment).slice_rows(selected[run] - start, selected[next - 1] + 1 - start));
             run = next;
         }
-        return to_device_tq(tyloi::join_rows(pieces), table.width(), device.index);
+        return to_device_tq(tyloi::encoding::join_rows(pieces), table.width(), device.index);
     };
     const auto first = segment_for(table, selected.front());
     const auto last = segment_for(table, selected.back());
@@ -88,23 +85,23 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
                 inverse.push_back(std::lower_bound(selected.begin(), selected.end(), ids[i]) - selected.begin());
             }
             const auto index = ::tyloi::cuda::from_blob(inverse.data(), {static_cast<std::int64_t>(count)},
-                                                        ::tyloi::TensorOptions().dtype(::tyloi::kInt64))
+                                                        tensor::TensorOptions().dtype(tensor::kInt64))
                                    .clone()
                                    .to(device, false, false);
             return tyloi::cuda::tq::embedding(weight, index);
         }
         if (count > 65535) {
             return tyloi::cuda::tq::embedding(
-                weight, ::tyloi::cuda::arange(count, weight.image().options().dtype(::tyloi::kInt64)));
+                weight, ::tyloi::cuda::arange(count, weight.image().options().dtype(tensor::kInt64)));
         }
         auto result = ::tyloi::cuda::empty({static_cast<std::int64_t>(count), table.width()},
-                                           weight.image().options().dtype(::tyloi::kFloat16));
+                                           weight.image().options().dtype(tensor::kFloat16));
         status(mfq_tq_embedding(tyloi::cuda::tq::view(weight), nullptr, static_cast<int>(count), result.data_ptr(), 0,
                                 mfq_current_cuda_stream()));
         return result;
     }
     auto result = ::tyloi::cuda::empty({static_cast<std::int64_t>(selected.size()), table.width()},
-                                       ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat16));
+                                       tensor::TensorOptions().device(device).dtype(tensor::kFloat16));
     std::size_t begin = 0;
     for (std::size_t segment = 0; segment < table.segment_count() && begin < selected.size(); ++segment) {
         const auto end = std::lower_bound(selected.begin() + begin, selected.end(), table.segment_end(segment),
@@ -114,7 +111,7 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
             const auto weight = gather(segment, begin, end);
             const auto rows = end - begin;
             if (rows > 65535) {
-                const auto index = ::tyloi::cuda::arange(rows, weight.image().options().dtype(::tyloi::kInt64));
+                const auto index = ::tyloi::cuda::arange(rows, weight.image().options().dtype(tensor::kInt64));
                 result.slice(0, begin, end).copy_(tyloi::cuda::tq::embedding(weight, index));
             } else {
                 status(mfq_tq_embedding(tyloi::cuda::tq::view(weight), nullptr, static_cast<int>(rows),
@@ -132,7 +129,7 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
             inverse.push_back(std::lower_bound(selected.begin(), selected.end(), ids[i]) - selected.begin());
         }
         const auto index = ::tyloi::cuda::from_blob(inverse.data(), {static_cast<std::int64_t>(count)},
-                                                    ::tyloi::TensorOptions().dtype(::tyloi::kInt64))
+                                                    tensor::TensorOptions().dtype(tensor::kInt64))
                                .clone()
                                .to(device, false, false);
         return result.index_select(0, index);
@@ -142,25 +139,25 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
 
 } // namespace
 
-::tyloi::Tensor lookup_rows(const tyloi::TqTable& table, const std::int64_t* ids, std::size_t count,
-                            const ::tyloi::Device& device) {
-    return std::make_shared<::tyloi::DenseTensor>(lookup_tq_rows(table, ids, count, device));
+tensor::Tensor lookup_rows(const encoding::TqTable& table, const std::int64_t* ids, std::size_t count,
+                           const tensor::Device& device) {
+    return std::make_shared<tensor::DenseTensor>(lookup_tq_rows(table, ids, count, device));
 }
 
-::tyloi::Tensor lookup_rows(const tyloi::TqTable& table, const ::tyloi::Tensor& input) {
+tensor::Tensor lookup_rows(const encoding::TqTable& table, const tensor::Tensor& input) {
     const auto& ids = input.dense();
-    auto host = ids.contiguous().cpu().to(::tyloi::kInt64);
+    auto host = ids.contiguous().cpu().to(tensor::kInt64);
     auto shape = ids.sizes().vec();
     shape.push_back(table.width());
     if (!ids.numel())
-        return std::make_shared<::tyloi::DenseTensor>(
-            ::tyloi::cuda::empty(shape, ids.options().dtype(::tyloi::kFloat16)));
-    return std::make_shared<::tyloi::DenseTensor>(
+        return std::make_shared<tensor::DenseTensor>(
+            ::tyloi::cuda::empty(shape, ids.options().dtype(tensor::kFloat16)));
+    return std::make_shared<tensor::DenseTensor>(
         lookup_tq_rows(table, host.data_ptr<std::int64_t>(), host.numel(), ids.device()).reshape(shape));
 }
 
-::tyloi::Tensor lookup_rows(const std::vector<std::shared_ptr<tyloi::TqTable>>& tables, std::int64_t rows_per_shard,
-                            const std::vector<std::int64_t>& ids, const ::tyloi::Device& device) {
+tensor::Tensor lookup_rows(const std::vector<std::shared_ptr<encoding::TqTable>>& tables, std::int64_t rows_per_shard,
+                           const std::vector<std::int64_t>& ids, const tensor::Device& device) {
     if (tables.empty() || !tables.front() || rows_per_shard < 1 || !device.is_cuda()) {
         throw std::invalid_argument("invalid TQ table shard geometry");
     }
@@ -170,14 +167,9 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
             throw std::invalid_argument("TQ table shard widths differ");
         }
     }
-    static std::atomic<bool> reported{false};
-    if (tyloi::cuda::env_lookup("TYLOINFER_TQ_PROFILE_CACHE") && !reported.exchange(true)) {
-        std::fprintf(stderr, "tq_table_shards_dispatch enabled=1 shards=%zu lookups=%zu width=%lld CPU_ids=1\n",
-                     tables.size(), ids.size(), static_cast<long long>(columns));
-    }
     const MfqCudaGuard guard(device);
     auto result = ::tyloi::cuda::empty({static_cast<std::int64_t>(ids.size()), columns},
-                                       ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat16));
+                                       tensor::TensorOptions().device(device).dtype(tensor::kFloat16));
     std::vector<std::vector<std::int64_t>> local(tables.size()), positions(tables.size());
     for (std::size_t index = 0; index < ids.size(); ++index) {
         if (ids[index] < 0 || std::uint64_t(ids[index] / rows_per_shard) >= tables.size()) {
@@ -193,12 +185,12 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
         const auto values = lookup_tq_rows(*tables[shard], local[shard].data(), local[shard].size(), device);
         const auto index =
             ::tyloi::cuda::from_blob(positions[shard].data(), {static_cast<std::int64_t>(positions[shard].size())},
-                                     ::tyloi::TensorOptions().dtype(::tyloi::kInt64))
+                                     tensor::TensorOptions().dtype(tensor::kInt64))
                 .clone()
                 .to(device, false, false);
         result.index_copy_(0, index, values);
     }
-    return std::make_shared<::tyloi::DenseTensor>(std::move(result));
+    return std::make_shared<tensor::DenseTensor>(std::move(result));
 }
 
 namespace {
@@ -208,8 +200,9 @@ struct TqStageLayout {
     std::size_t image_stride = 0, images_offset = 0, bytes = 0;
 };
 
-TqStageLayout tq_stage_layout(const std::vector<std::shared_ptr<tyloi::TqTable>>& tables, std::int64_t rows_per_shard,
-                              const std::vector<std::int64_t>& shape, const ::tyloi::Device& device) {
+TqStageLayout tq_stage_layout(const std::vector<std::shared_ptr<encoding::TqTable>>& tables,
+                              std::int64_t rows_per_shard, const std::vector<std::int64_t>& shape,
+                              const tensor::Device& device) {
     if (tables.empty() || !tables[0] || rows_per_shard < 1 || !device.is_cuda())
         throw std::invalid_argument("invalid TQ row stage geometry");
     TqStageLayout layout;
@@ -235,17 +228,17 @@ TqStageLayout tq_stage_layout(const std::vector<std::shared_ptr<tyloi::TqTable>>
     return layout;
 }
 
-class TqRowStage final : public RowStage {
+class TqRowStage final : public weights::RowStage {
     tyloi::cuda::RowStageFence fence_;
     std::shared_ptr<weights::TqRead> read_;
     std::vector<std::int64_t> shape_;
     std::int64_t count_ = 1, columns_ = 0;
     std::size_t image_stride_ = 0, images_offset_ = 0, bytes_ = 0;
-    ::tyloi::Device device_;
+    tensor::Device device_;
     std::shared_ptr<tyloi::cuda::Context> context_;
     std::unique_ptr<tyloi::cuda::RowStageStorage> host_;
-    ::tyloi::DenseTensor packet_;
-    ::tyloi::Tensor output_;
+    tensor::DenseTensor packet_;
+    tensor::Tensor output_;
     std::uint8_t* packet_address_ = nullptr;
     bool mapped_ = false;
     std::vector<MfqCudaStream> streams_;
@@ -258,8 +251,8 @@ class TqRowStage final : public RowStage {
         }
     }
     TrellisProjectionView pack_row(const std::vector<std::uint8_t>& wire, std::size_t slot) {
-        const tyloi::TqLayout layout(wire.data(), wire.size());
-        const auto image = tq_image(wire, layout);
+        const encoding::TqLayout layout(wire.data(), wire.size());
+        const auto image = weights::tq_image(wire, layout);
         if (layout.rows != 1 || columns_ > layout.width || image.size() > image_stride_) {
             throw std::invalid_argument("TQ stage row exceeds its prepared layout");
         }
@@ -301,8 +294,8 @@ class TqRowStage final : public RowStage {
     }
 
   public:
-    TqRowStage(const std::vector<std::shared_ptr<tyloi::TqTable>>& tables, std::int64_t rows_per_shard,
-               std::vector<std::int64_t> shape, const ::tyloi::Device& device, std::shared_ptr<weights::TqRead> read)
+    TqRowStage(const std::vector<std::shared_ptr<encoding::TqTable>>& tables, std::int64_t rows_per_shard,
+               std::vector<std::int64_t> shape, const tensor::Device& device, std::shared_ptr<weights::TqRead> read)
         : read_(std::move(read)), shape_(std::move(shape)), device_(device) {
         const auto layout = tq_stage_layout(tables, rows_per_shard, shape_, device_);
         if (!read_ || read_->stride() != layout.image_stride)
@@ -317,8 +310,7 @@ class TqRowStage final : public RowStage {
         retain_stream();
         int can_map = 0;
         TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device.index));
-        const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_PLE_MAPPED_ROWS");
-        mapped_ = can_map && (setting ? setting[0] == '1' : bytes_ <= 16u * 1024);
+        mapped_ = can_map && bytes_ <= 16u * 1024;
         host_ = std::make_unique<tyloi::cuda::RowStageStorage>(bytes_, mapped_);
         if (mapped_) {
             void* address = nullptr;
@@ -331,9 +323,9 @@ class TqRowStage final : public RowStage {
                 packet_address_ = static_cast<std::uint8_t*>(address);
             }
         }
-        const auto options = ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat16);
+        const auto options = tensor::TensorOptions().device(device).dtype(tensor::kFloat16);
         if (!mapped_) {
-            packet_ = ::tyloi::cuda::empty({static_cast<std::int64_t>(bytes_)}, options.dtype(::tyloi::kUInt8));
+            packet_ = ::tyloi::cuda::empty({static_cast<std::int64_t>(bytes_)}, options.dtype(tensor::kUInt8));
             packet_address_ = packet_.data_ptr<std::uint8_t>();
         }
         auto output_shape = shape_;
@@ -346,11 +338,11 @@ class TqRowStage final : public RowStage {
         }
         std::vector<std::uint8_t> zero(72 + zero_width / 32 + zero_width / 8);
         std::memcpy(zero.data(), "RTRELL05", 8);
-        tyloi::TqLayout::integer(zero.data() + 8, 5, 4);
-        tyloi::TqLayout::integer(zero.data() + 12, 1, 4);
-        tyloi::TqLayout::integer(zero.data() + 16, zero_width, 4);
-        tyloi::TqLayout::integer(zero.data() + 24, 16, 4);
-        tyloi::TqLayout::integer(zero.data() + 28, zero_width / 8, 4);
+        encoding::TqLayout::integer(zero.data() + 8, 5, 4);
+        encoding::TqLayout::integer(zero.data() + 12, 1, 4);
+        encoding::TqLayout::integer(zero.data() + 16, zero_width, 4);
+        encoding::TqLayout::integer(zero.data() + 24, 16, 4);
+        encoding::TqLayout::integer(zero.data() + 28, zero_width / 8, 4);
         const auto view = pack_row(zero, 0);
         auto* views = static_cast<TrellisProjectionView*>(host_->data());
         std::fill_n(views, count_, view);
@@ -370,7 +362,7 @@ class TqRowStage final : public RowStage {
     ~TqRowStage() override {
         tyloi::cuda::RowStageStorage::retire_streams(*context_, host_, output_, packet_, fence_, streams_);
     }
-    const ::tyloi::Tensor& output() const override { return output_; }
+    const tensor::Tensor& output() const override { return output_; }
     bool mapped_rows() const override { return mapped_; }
     void upload(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) override {
         if (shape != shape_ || ids.size() != std::size_t(count_)) {
@@ -419,10 +411,10 @@ class TqRowStage final : public RowStage {
 
 } // namespace
 
-std::pair<std::size_t, std::size_t> row_stage_growth(const std::vector<std::shared_ptr<tyloi::TqTable>>& tables,
+std::pair<std::size_t, std::size_t> row_stage_growth(const std::vector<std::shared_ptr<encoding::TqTable>>& tables,
                                                      std::int64_t rows_per_shard,
                                                      const std::vector<std::int64_t>& shape,
-                                                     const ::tyloi::Device& device, std::size_t* pinned_bytes) {
+                                                     const tensor::Device& device, std::size_t* pinned_bytes) {
     const auto layout = tq_stage_layout(tables, rows_per_shard, shape, device);
     if (std::uint64_t(layout.count) > SIZE_MAX / std::uint64_t(layout.columns) / sizeof(std::uint16_t))
         throw std::overflow_error("TQ row stage output exceeds bounds");
@@ -441,9 +433,9 @@ std::pair<std::size_t, std::size_t> row_stage_growth(const std::vector<std::shar
     return {layout.bytes + pending, output + layout.bytes};
 }
 
-std::shared_ptr<RowStage> make_row_stage(const std::vector<std::shared_ptr<tyloi::TqTable>>& tables,
-                                         std::int64_t rows_per_shard, const std::vector<std::int64_t>& shape,
-                                         const ::tyloi::Device& device, std::shared_ptr<weights::TqRead> read) {
+std::shared_ptr<weights::RowStage> make_row_stage(const std::vector<std::shared_ptr<encoding::TqTable>>& tables,
+                                                  std::int64_t rows_per_shard, const std::vector<std::int64_t>& shape,
+                                                  const tensor::Device& device, std::shared_ptr<weights::TqRead> read) {
     return std::make_shared<TqRowStage>(tables, rows_per_shard, shape, device, std::move(read));
 }
 

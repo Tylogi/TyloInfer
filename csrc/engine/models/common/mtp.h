@@ -24,28 +24,28 @@ namespace tyloi::models {
 class CausalModel;
 
 struct MtpStep {
-    Tensor sample_hidden;
-    Tensor chain_hidden;
+    tensor::Tensor sample_hidden;
+    tensor::Tensor chain_hidden;
     // Optional last-row vocabulary projection computed in the predictor graph.
-    Tensor sample_logits;
+    tensor::Tensor sample_logits;
     int32_t greedy_token = -1;
-    Tensor sample_compact{};
+    tensor::Tensor sample_compact{};
 };
 
 struct MtpRow {
     MtpState* state = nullptr;
-    Tensor hidden;
-    Tensor ids;
-    Tensor positions;
-    Tensor context = {};
+    tensor::Tensor hidden;
+    tensor::Tensor ids;
+    tensor::Tensor positions;
+    tensor::Tensor context = {};
     bool compact_sampling = false;
 };
 
 struct MtpBlockRow {
     MtpState* state = nullptr;
-    Tensor ids;
+    tensor::Tensor ids;
     int depth = 0;
-    Tensor context;
+    tensor::Tensor context;
 };
 
 // A block predictor may score every edge between consecutive candidate sets.
@@ -53,21 +53,22 @@ struct MtpBlockRow {
 struct ConditionalBlockDraft {
     virtual ~ConditionalBlockDraft() = default;
     // A greedy walk returns one packed (probability, token) per step.
-    virtual Tensor conditional_scores(MtpState&, const Tensor& anchor, int depth, bool greedy = false) const = 0;
+    virtual tensor::Tensor conditional_scores(MtpState&, const tensor::Tensor& anchor, int depth,
+                                              bool greedy = false) const = 0;
 };
 
 struct MtpDraft {
     // The last history ID followed by the device-generated proposals.
-    Tensor ids;
+    tensor::Tensor ids;
     bool initialized = false;
 };
 
 struct MtpGreedyRow {
     MtpState* state = nullptr;
-    Tensor hidden;
+    tensor::Tensor hidden;
     std::int64_t anchor = 0;
     int depth = 0;
-    Tensor context;
+    tensor::Tensor context;
 };
 
 struct MtpTreeInput {
@@ -98,7 +99,7 @@ struct MtpTreePolicy {
 
 struct MtpContextRow {
     MtpState* state = nullptr;
-    Tensor hidden;
+    tensor::Tensor hidden;
     std::int64_t start = 0;
 };
 
@@ -111,8 +112,8 @@ struct Mtp {
     Mtp& operator=(Mtp&&) noexcept = default;
     virtual ~Mtp() = default;
     bool weights_ready() const noexcept { return !weight_loader_ && !loading_weights_; }
-    std::span<const std::pair<Device, std::size_t>> weight_growth() const noexcept { return weight_growth_; }
-    void defer_weights(std::vector<std::pair<Device, std::size_t>> growth,
+    std::span<const std::pair<tensor::Device, std::size_t>> weight_growth() const noexcept { return weight_growth_; }
+    void defer_weights(std::vector<std::pair<tensor::Device, std::size_t>> growth,
                        std::function<void(Mtp&, const std::function<void()>&)> loader) {
         if (!loader || weight_loader_ || loading_weights_)
             throw std::logic_error("invalid deferred predictor weight loader");
@@ -151,7 +152,8 @@ struct Mtp {
     }
     virtual std::unique_ptr<MtpState> make_state() const = 0;
     // Predictors that allocate on reset report new backing before admission.
-    virtual std::vector<std::pair<Device, std::size_t>> reset_growth(const MtpState& state, std::int64_t batch) const {
+    virtual std::vector<std::pair<tensor::Device, std::size_t>> reset_growth(const MtpState& state,
+                                                                             std::int64_t batch) const {
         if (!state.belongs_to(*this) || batch <= 0)
             throw std::invalid_argument("invalid predictor reset state or batch");
         return {};
@@ -161,12 +163,13 @@ struct Mtp {
     // Explicit resets and memory reclamation still release graphs.
     virtual void reset_for_request(MtpState& state, int64_t batch = 1) const { reset(state, batch); }
     // Additional predictor state backing required by the next step or prefill.
-    virtual std::vector<std::pair<Device, std::size_t>> growth(const MtpState&, const Tensor&, const Tensor&,
-                                                               const Tensor&, const ForwardOptions&) const {
+    virtual std::vector<std::pair<tensor::Device, std::size_t>> growth(const MtpState&, const tensor::Tensor&,
+                                                                       const tensor::Tensor&, const tensor::Tensor&,
+                                                                       const ForwardOptions&) const {
         return {};
     }
-    virtual MtpStep step(MtpState& state, const Tensor& previous_hidden, const Tensor& next_ids,
-                         const Tensor& positions = {}, const ForwardOptions& options = {}) const = 0;
+    virtual MtpStep step(MtpState& state, const tensor::Tensor& previous_hidden, const tensor::Tensor& next_ids,
+                         const tensor::Tensor& positions = {}, const ForwardOptions& options = {}) const = 0;
     virtual std::vector<MtpStep> batch_step(std::span<const MtpRow>, const ForwardOptions& = {}) const {
         throw std::logic_error("batched MTP step is unsupported");
     }
@@ -217,11 +220,11 @@ struct Mtp {
     virtual std::size_t predictor_history_flush_threshold() const { return 512; }
     virtual std::size_t predictor_parked_history_flush_threshold() const { return 512; }
     virtual std::size_t prefill_workspace_bytes(std::int64_t) const { return 0; }
-    virtual MtpStep prefill(MtpState& state, const Tensor& hidden, const Tensor& ids, const Tensor& positions,
-                            const ForwardOptions& options) const {
+    virtual MtpStep prefill(MtpState& state, const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                            const tensor::Tensor& positions, const ForwardOptions& options) const {
         return step(state, hidden, ids, positions, options);
     }
-    virtual int maximum_draft_depth() const noexcept { return tyloi::engine::mtp::kMaximumDraftDepth; }
+    virtual int maximum_draft_depth() const noexcept { return tyloi::memory::kMaximumDraftDepth; }
     virtual bool blockwise_drafting() const noexcept { return false; }
     virtual std::string_view session_cache_key() const noexcept { return {}; }
     virtual std::span<const std::int64_t> target_layers() const noexcept { return {}; }
@@ -232,8 +235,8 @@ struct Mtp {
         const auto window = target_context_window();
         return window > 0 ? std::min(tokens, window) : tokens;
     }
-    virtual std::vector<std::pair<Device, std::size_t>> target_context_growth(const MtpState&, std::int64_t,
-                                                                              std::int64_t) const {
+    virtual std::vector<std::pair<tensor::Device, std::size_t>> target_context_growth(const MtpState&, std::int64_t,
+                                                                                      std::int64_t) const {
         return {};
     }
     virtual std::unique_ptr<tyloi::engine::mtp::DepthPolicy>
@@ -242,7 +245,7 @@ struct Mtp {
                                                                     false, 0, blockwise_drafting(),
                                                                     cost.periodic_transfers);
     }
-    virtual MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool) const { return sampling; }
+    virtual engine::SamplingParams draft_sampling(engine::SamplingParams sampling, bool) const { return sampling; }
     virtual bool split_target_verification() const noexcept { return false; }
     virtual bool retains_partial_target_prefix() const noexcept { return false; }
     virtual bool supports_session_state(const MtpState&) const noexcept { return false; }
@@ -254,22 +257,22 @@ struct Mtp {
             throw std::invalid_argument("predictor state belongs to another model");
         return state.prepare_restore(snapshot);
     }
-    virtual MtpSessionState capture_session_state(const MtpState&, std::int64_t, const Tensor&) const {
+    virtual MtpSessionState capture_session_state(const MtpState&, std::int64_t, const tensor::Tensor&) const {
         throw std::runtime_error("this CUDA MTP predictor has no session state");
     }
     virtual std::optional<MtpSessionState> capture_host_session_state(const MtpState&, std::int64_t,
-                                                                      const Tensor&) const {
+                                                                      const tensor::Tensor&) const {
         return {};
     }
     virtual void restore_session_state(MtpState&, const MtpSessionState&) const {
         throw std::runtime_error("this CUDA MTP predictor has no session state");
     }
-    virtual void seed_target_context(MtpState& state, const Tensor& hidden, std::int64_t tokens) const {
+    virtual void seed_target_context(MtpState& state, const tensor::Tensor& hidden, std::int64_t tokens) const {
         if (hidden.dim() != 3 || hidden.size(1) != tokens)
             throw std::runtime_error("this CUDA MTP predictor requires complete prompt context");
         append_target_context(state, hidden, 0);
     }
-    virtual void append_target_context(MtpState&, const Tensor&, std::int64_t) const {
+    virtual void append_target_context(MtpState&, const tensor::Tensor&, std::int64_t) const {
         throw std::runtime_error("this CUDA MTP predictor has no target-context adapter");
     }
     virtual bool batches_target_context() const noexcept { return false; }
@@ -280,11 +283,14 @@ struct Mtp {
             append_target_context(*row.state, row.hidden, row.start);
         }
     }
-    virtual StepSequence<Tensor> draft_block(MtpState&, const Tensor&, int, bool, const Tensor&) const {
+    virtual StepSequence<tensor::Tensor> draft_block(MtpState&, const tensor::Tensor&, int, bool,
+                                                     const tensor::Tensor&) const {
         throw std::runtime_error("this CUDA MTP predictor has no block-draft adapter");
     }
-    virtual StepSequence<std::vector<Tensor>> draft_blocks(std::span<const MtpBlockRow>, bool) const { co_return; }
-    virtual Tensor draft_next(MtpState&, const Tensor&, const Tensor&) const {
+    virtual StepSequence<std::vector<tensor::Tensor>> draft_blocks(std::span<const MtpBlockRow>, bool) const {
+        co_return;
+    }
+    virtual tensor::Tensor draft_next(MtpState&, const tensor::Tensor&, const tensor::Tensor&) const {
         throw std::runtime_error("this CUDA MTP predictor has no block-draft adapter");
     }
 
@@ -301,7 +307,7 @@ struct Mtp {
     }
 
   private:
-    std::vector<std::pair<Device, std::size_t>> weight_growth_;
+    std::vector<std::pair<tensor::Device, std::size_t>> weight_growth_;
     std::function<void(Mtp&, const std::function<void()>&)> weight_loader_;
     bool loading_weights_ = false;
 };

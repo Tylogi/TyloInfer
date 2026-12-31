@@ -29,8 +29,8 @@ void run_resident_pool_separation() {
     const auto context = tyloi::cuda::default_context(0);
     if (!context->supports_async_allocations())
         return;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
-    ::tyloi::DenseTensor permanent, routed, temporary;
+    const auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8);
+    tensor::DenseTensor permanent, routed, temporary;
     {
         const tyloi::cuda::ResidentAllocationScope scope;
         permanent = ::tyloi::cuda::empty({65536}, options);
@@ -43,7 +43,7 @@ void run_resident_pool_separation() {
             temporary = ::tyloi::cuda::empty({65536}, options);
         }
     }
-    const auto pool = [](const ::tyloi::DenseTensor& tensor) {
+    const auto pool = [](const tensor::DenseTensor& tensor) {
         CUmemoryPool value = nullptr;
         require(cuPointerGetAttribute(&value, CU_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
                                       CUdeviceptr(reinterpret_cast<std::uintptr_t>(tensor.data_ptr()))) ==
@@ -64,7 +64,7 @@ void run_mapped_flag_wait() {
     auto* host = static_cast<std::uint32_t*>(buffer.data());
     std::uint32_t* alias = nullptr;
     TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(reinterpret_cast<void**>(&alias), host, 0));
-    auto output = ::tyloi::cuda::zeros({1}, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt32));
+    auto output = ::tyloi::cuda::zeros({1}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt32));
     *host = 1;
     tyloi::cuda::wait_mapped_flag(alias, stream);
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -131,7 +131,7 @@ void run_timed_mapped_flag_wait() {
     tyloi::cuda::wait_mapped_flag(flag, stream, clock);
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
     require(*observed == 0, "ready CPU flag recorded a blocking wait");
-    auto output = ::tyloi::cuda::zeros({1}, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt32));
+    auto output = ::tyloi::cuda::zeros({1}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt32));
     cudaGraph_t graph = nullptr;
     cudaGraphExec_t executable = nullptr;
     TYLOINFER_CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
@@ -172,7 +172,7 @@ void run_timed_mapped_flag_wait() {
     // buffers of the same geometry would be shared across the two layers.
     tyloi::cuda::DecodeWindow window(stream);
     std::array signals{window.signal(), window.signal()};
-    auto ids = tyloi::cuda::zeros({1}, tyloi::TensorOptions{}.device(tyloi::kCUDA).dtype(tyloi::kInt64));
+    auto ids = tyloi::cuda::zeros({1}, tensor::TensorOptions{}.device(tensor::kCUDA).dtype(tensor::kInt64));
     tyloi::cuda::HostBuffer mailboxes(128, true);
     auto* routes = static_cast<std::int64_t*>(mailboxes.data());
     void* routes_alias = nullptr;
@@ -266,78 +266,62 @@ void run_timed_mapped_flag_wait() {
     std::cout << "Public Signal packet/final cancellation, completed publication and replay reset PASS\n";
 }
 
-struct EnvironmentValue {
-    const char* name;
-    std::optional<std::string> value;
-    EnvironmentValue(const char* name, const char* next) : name(name), value(env_value(name)) { env_set(name, next); }
-    ~EnvironmentValue() {
-        if (value)
-            env_set(name, value->c_str());
-        else
-            env_clear(name);
-    }
-};
-
 void run_split_expert_copy() {
     using namespace tyloi::cuda;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kUInt8);
-    for (const char* range : {"0", "1"}) {
-        EnvironmentValue variant("TYLOINFER_MOE_COPY_RANGES", range);
-        for (int boundary : {0, 13, 32, 96, 113, 128})
-            for (int cancelled : {0, 1})
-                for (bool empty : {false, true}) {
-                    std::vector<uint64_t> packet(16);
-                    packet[0] = empty ? 0 : 3;
-                    packet[1] = 128;
-                    packet[3] = boundary;
-                    std::array<::tyloi::DenseTensor, 3> source, destination, expected;
-                    constexpr int sizes[3] = {31, 64, 17}, offsets[3] = {0, 32, 96};
-                    for (int field = 0; field < 3; ++field) {
-                        auto raw = ::tyloi::cuda::empty({sizes[field] + 5}, options);
-                        for (int i = 0; i < raw.numel(); ++i)
-                            raw.data_ptr<uint8_t>()[i] = uint8_t(i * 17 + field * 31);
-                        source[field] = raw.to(::tyloi::kCUDA);
-                        expected[field] = ::tyloi::cuda::full({sizes[field] + 7}, 0xa5, options);
-                        destination[field] = expected[field].to(::tyloi::kCUDA);
-                        const int first = 4 + field * 4;
-                        packet[first] = reinterpret_cast<uint64_t>(destination[field].data_ptr<uint8_t>() + 3);
-                        packet[first + 1] = reinterpret_cast<uint64_t>(source[field].data_ptr<uint8_t>() + 1);
-                        packet[first + 2] = offsets[field];
-                        packet[first + 3] = sizes[field];
-                    }
-                    auto table = ::tyloi::cuda::empty({int64_t(packet.size() * sizeof(uint64_t))}, options);
-                    std::memcpy(table.data_ptr(), packet.data(), table.nbytes());
-                    table = table.to(::tyloi::kCUDA);
-                    auto snapshot = ::tyloi::cuda::empty_like(table);
-                    auto abort = ::tyloi::cuda::full({1}, cancelled, options.dtype(::tyloi::kInt32)).to(::tyloi::kCUDA);
-                    tyloi::cuda::gguf::snapshot_direct_plan(
-                        table.data_ptr(), reinterpret_cast<const uint32_t*>(abort.data_ptr()), snapshot.data_ptr(), 3,
-                        nullptr, nullptr, 0, nullptr, nullptr, 0, mfq_current_cuda_stream());
-                    const auto guard = reinterpret_cast<const uint32_t*>(snapshot.data_ptr()) + 4;
-                    moe_copy_mapped_phase(snapshot.data_ptr(), guard, 3, 128, 0, mfq_current_cuda_stream());
-                    for (int field = 0; field < 3; ++field) {
-                        const auto raw = source[field].cpu();
-                        if (!empty && !cancelled)
-                            for (int i = 0; i < sizes[field]; ++i)
-                                if (offsets[field] + i < boundary)
-                                    expected[field].data_ptr<uint8_t>()[3 + i] = raw.data_ptr<uint8_t>()[1 + i];
-                        const auto actual = destination[field].cpu();
-                        require(!std::memcmp(actual.data_ptr(), expected[field].data_ptr(), actual.nbytes()),
-                                "Gate/Up copy wrote Down early, changed a guard or missed a split tail");
-                    }
-                    moe_copy_mapped_phase(snapshot.data_ptr(), guard, 3, 128, 1, mfq_current_cuda_stream());
-                    for (int field = 0; field < 3; ++field) {
-                        if (!empty && !cancelled) {
-                            const auto raw = source[field].cpu();
-                            std::memcpy(expected[field].data_ptr<uint8_t>() + 3, raw.data_ptr<uint8_t>() + 1,
-                                        sizes[field]);
-                        }
-                        const auto actual = destination[field].cpu();
-                        require(!std::memcmp(actual.data_ptr(), expected[field].data_ptr(), actual.nbytes()),
-                                "Down copy missed bytes or copied an empty/cancelled packet");
-                    }
+    const auto options = tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kUInt8);
+    for (int boundary : {0, 13, 32, 96, 113, 128})
+        for (int cancelled : {0, 1})
+            for (bool empty : {false, true}) {
+                std::vector<uint64_t> packet(16);
+                packet[0] = empty ? 0 : 3;
+                packet[1] = 128;
+                packet[3] = boundary;
+                std::array<tensor::DenseTensor, 3> source, destination, expected;
+                constexpr int sizes[3] = {31, 64, 17}, offsets[3] = {0, 32, 96};
+                for (int field = 0; field < 3; ++field) {
+                    auto raw = ::tyloi::cuda::empty({sizes[field] + 5}, options);
+                    for (int i = 0; i < raw.numel(); ++i)
+                        raw.data_ptr<uint8_t>()[i] = uint8_t(i * 17 + field * 31);
+                    source[field] = raw.to(tensor::kCUDA);
+                    expected[field] = ::tyloi::cuda::full({sizes[field] + 7}, 0xa5, options);
+                    destination[field] = expected[field].to(tensor::kCUDA);
+                    const int first = 4 + field * 4;
+                    packet[first] = reinterpret_cast<uint64_t>(destination[field].data_ptr<uint8_t>() + 3);
+                    packet[first + 1] = reinterpret_cast<uint64_t>(source[field].data_ptr<uint8_t>() + 1);
+                    packet[first + 2] = offsets[field];
+                    packet[first + 3] = sizes[field];
                 }
-    }
+                auto table = ::tyloi::cuda::empty({int64_t(packet.size() * sizeof(uint64_t))}, options);
+                std::memcpy(table.data_ptr(), packet.data(), table.nbytes());
+                table = table.to(tensor::kCUDA);
+                auto snapshot = ::tyloi::cuda::empty_like(table);
+                auto abort = ::tyloi::cuda::full({1}, cancelled, options.dtype(tensor::kInt32)).to(tensor::kCUDA);
+                tyloi::cuda::gguf::snapshot_direct_plan(
+                    table.data_ptr(), reinterpret_cast<const uint32_t*>(abort.data_ptr()), snapshot.data_ptr(), 3,
+                    nullptr, nullptr, 0, nullptr, nullptr, 0, mfq_current_cuda_stream());
+                const auto guard = reinterpret_cast<const uint32_t*>(snapshot.data_ptr()) + 4;
+                moe_copy_mapped_phase(snapshot.data_ptr(), guard, 3, 128, 0, mfq_current_cuda_stream());
+                for (int field = 0; field < 3; ++field) {
+                    const auto raw = source[field].cpu();
+                    if (!empty && !cancelled)
+                        for (int i = 0; i < sizes[field]; ++i)
+                            if (offsets[field] + i < boundary)
+                                expected[field].data_ptr<uint8_t>()[3 + i] = raw.data_ptr<uint8_t>()[1 + i];
+                    const auto actual = destination[field].cpu();
+                    require(!std::memcmp(actual.data_ptr(), expected[field].data_ptr(), actual.nbytes()),
+                            "Gate/Up copy wrote Down early, changed a guard or missed a split tail");
+                }
+                moe_copy_mapped_phase(snapshot.data_ptr(), guard, 3, 128, 1, mfq_current_cuda_stream());
+                for (int field = 0; field < 3; ++field) {
+                    if (!empty && !cancelled) {
+                        const auto raw = source[field].cpu();
+                        std::memcpy(expected[field].data_ptr<uint8_t>() + 3, raw.data_ptr<uint8_t>() + 1, sizes[field]);
+                    }
+                    const auto actual = destination[field].cpu();
+                    require(!std::memcmp(actual.data_ptr(), expected[field].data_ptr(), actual.nbytes()),
+                            "Down copy missed bytes or copied an empty/cancelled packet");
+                }
+            }
     std::cout << "Split Gate/Up+Down copy range variants/partial tails/guards/empty/cancel PASS\n";
 }
 

@@ -17,15 +17,15 @@
 
 namespace {
 
-tyloi::DenseTensor encode(const tyloi::cuda::axial_patch_vision::Encoder& encoder, tyloi::Residency& weights,
-                          const tyloi::cuda::axial_patch_vision::Config& config, tyloi::Tensor patches, int height,
-                          int width) {
+tyloi::tensor::DenseTensor encode(const tyloi::cuda::axial_patch_vision::Encoder& encoder, tyloi::Residency& weights,
+                                  const tyloi::cuda::axial_patch_vision::Config& config, tyloi::tensor::Tensor patches,
+                                  int height, int width) {
     const auto expected_rows =
         tyloi::models::axial_patch_vision::aligned_grid(height, width, static_cast<int>(config.downsample_ratio))
             .count();
     auto steps = encoder.encode(std::move(patches), height, width);
     tyloi::weights::Loan loan(weights);
-    tyloi::Tensor encoded;
+    tyloi::tensor::Tensor encoded;
     while (auto step = steps.next()) {
         if (step.workspace) {
             const auto work = *step.workspace;
@@ -38,19 +38,19 @@ tyloi::DenseTensor encode(const tyloi::cuda::axial_patch_vision::Encoder& encode
     }
     if (!encoded)
         throw std::runtime_error("axial vision produced no output");
-    auto host = encoded.dense().to(tyloi::kFloat32).to(tyloi::Device{tyloi::kCPU}).contiguous();
+    auto host = encoded.dense().to(tyloi::tensor::kFloat32).to(tyloi::tensor::Device{tyloi::tensor::kCPU}).contiguous();
     if (host.dim() != 2 || host.size(0) != expected_rows || host.size(1) != config.output_hidden) {
         throw std::runtime_error("axial vision output geometry mismatch");
     }
     return host;
 }
 
-void test_grids(tyloi::Residency& weights, tyloi::Device device) {
+void test_grids(tyloi::Residency& weights, tyloi::tensor::Device device) {
     const auto source = tyloi::tests::axial_vision::fixture();
     const auto loader = tyloi::weights::Loader(*source, weights, {}, {.target = device});
     const tyloi::cuda::axial_patch_vision::Config config{8, 1, 1, 12, 2, 3, 16};
     const auto encoder = tyloi::cuda::axial_patch_vision::Encoder::load(loader, config);
-    const auto options = tyloi::TensorOptions().dtype(tyloi::kFloat32).device(device);
+    const auto options = tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kFloat32).device(device);
     const auto grid = encode(encoder, weights, config, tyloi::ops::zeros({16, 3, 2, 2}, options), 4, 4);
     const auto full = encode(encoder, weights, config, tyloi::ops::zeros({9, 12}, options), 3, 3);
     const auto corner = encode(encoder, weights, config, tyloi::ops::zeros({1, 12}, options), 1, 1);
@@ -76,7 +76,7 @@ int main() try {
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         return 77;
     }
-    const tyloi::Device device{tyloi::kCUDA, 0};
+    const tyloi::tensor::Device device{tyloi::tensor::kCUDA, 0};
     tyloi::cuda::Executor execution({}, device.index);
     auto scope = execution.enter();
     tyloi::Residency weights;

@@ -34,16 +34,17 @@ void require(bool value, const char* message) {
         throw std::runtime_error(message);
 }
 void exercise_native_quota_classification() {
-    using namespace tyloi::file_read_detail;
+    using namespace tyloi::io;
 #if defined(_WIN32)
     for (const auto code : std::array<int, 3>{ERROR_WORKING_SET_QUOTA, ERROR_PAGEFILE_QUOTA, ERROR_NOT_ENOUGH_QUOTA}) {
         const auto quota = std::error_code(code, std::system_category());
-        require(is_quota_error(quota), "native Windows file-read quota error was not classified");
-        require(!is_quota_error({code, std::generic_category()}), "generic error was classified as a Win32 quota");
+        require(tyloi::io::is_quota_error(quota), "native Windows file-read quota error was not classified");
+        require(!tyloi::io::is_quota_error({code, std::generic_category()}),
+                "generic error was classified as a Win32 quota");
         std::size_t attempts = 0;
         bool failed = false;
         try {
-            read_with_quota_retry(
+            tyloi::io::read_with_quota_retry(
                 16384, 4096, 4096,
                 [&](std::size_t offset, std::size_t) -> ReadAttempt {
                     require(offset == 0, "native quota failure advanced its file offset");
@@ -58,11 +59,11 @@ void exercise_native_quota_classification() {
         }
         require(failed && attempts == 3, "native quota retry lost its floor, numeric code, or failed chunk size");
         attempts = 0;
-        require(read_with_quota_retry(
+        require(tyloi::io::read_with_quota_retry(
                     16384, 4096, 4096,
                     [&](std::size_t, std::size_t count) -> ReadAttempt {
                         ++attempts;
-                        return count > 4096 ? ReadAttempt{0, quota} : ReadAttempt{count, {}};
+                        return count > 4096 ? tyloi::io::ReadAttempt{0, quota} : ReadAttempt{count, {}};
                     },
                     is_quota_error) == 16384 &&
                     attempts == 6,
@@ -70,16 +71,17 @@ void exercise_native_quota_classification() {
     }
     for (const auto code : std::array<int, 5>{ERROR_SUCCESS, ERROR_ACCESS_DENIED, ERROR_IO_PENDING,
                                               ERROR_INVALID_PARAMETER, ERROR_OPERATION_ABORTED})
-        require(!is_quota_error({code, std::system_category()}), "non-quota Win32 error was classified for retry");
+        require(!tyloi::io::is_quota_error({code, std::system_category()}),
+                "non-quota Win32 error was classified for retry");
 #else
     for (int code : {1453, 1454, 1816})
-        require(!is_quota_error({code, std::system_category()}),
+        require(!tyloi::io::is_quota_error({code, std::system_category()}),
                 "Windows-only quota fallback enabled on another platform");
 #endif
 }
 void exercise_quota_reads() {
-    using tyloi::file_read_detail::read_with_quota_retry;
-    using tyloi::file_read_detail::ReadAttempt;
+    using tyloi::io::read_with_quota_retry;
+    using tyloi::io::ReadAttempt;
     const auto quota = std::make_error_code(std::errc::resource_unavailable_try_again);
     const auto is_quota = [&](const auto& error) { return error == quota; };
     constexpr std::size_t alignment = 512, bytes = 12 * alignment;
@@ -87,7 +89,7 @@ void exercise_quota_reads() {
     for (std::size_t i = 0; i < bytes; ++i)
         source[i] = std::byte((i * 71 + i / 13) & 255);
     std::size_t completed = 0, rejected = 0;
-    const auto actual = read_with_quota_retry(
+    const auto actual = tyloi::io::read_with_quota_retry(
         bytes, alignment, alignment,
         [&](std::size_t offset, std::size_t count) -> ReadAttempt {
             require(offset == completed && offset % alignment == 0 && count % alignment == 0,
@@ -112,7 +114,7 @@ void exercise_quota_reads() {
     std::size_t attempts = 0;
     bool failed = false;
     try {
-        read_with_quota_retry(
+        tyloi::io::read_with_quota_retry(
             4 * alignment, alignment, alignment,
             [&](std::size_t offset, std::size_t) -> ReadAttempt {
                 require(offset == 0, "failed quota retry advanced its offset");
@@ -127,7 +129,7 @@ void exercise_quota_reads() {
     attempts = 0;
     failed = false;
     try {
-        read_with_quota_retry(
+        tyloi::io::read_with_quota_retry(
             17, 1, 4096,
             [&](auto, auto) -> ReadAttempt {
                 ++attempts;
@@ -143,7 +145,7 @@ void exercise_quota_reads() {
     attempts = 0;
     failed = false;
     try {
-        read_with_quota_retry(
+        tyloi::io::read_with_quota_retry(
             bytes, alignment, alignment,
             [&](auto, auto) -> ReadAttempt {
                 ++attempts;
@@ -157,7 +159,7 @@ void exercise_quota_reads() {
     attempts = 0;
     failed = false;
     try {
-        read_with_quota_retry(
+        tyloi::io::read_with_quota_retry(
             bytes, alignment, alignment,
             [&](auto, auto) -> ReadAttempt {
                 ++attempts;
@@ -171,7 +173,7 @@ void exercise_quota_reads() {
 
     std::fill(output.begin(), output.end(), std::byte{0x5a});
     constexpr std::size_t end = 2500;
-    const auto short_read = read_with_quota_retry(
+    const auto short_read = tyloi::io::read_with_quota_retry(
         bytes, 1, alignment,
         [&](std::size_t offset, std::size_t count) -> ReadAttempt {
             if (count > 2048)
@@ -185,7 +187,7 @@ void exercise_quota_reads() {
                 output[end + 1] == std::byte{0x5a},
             "quota fallback lost short-read/EOF semantics");
     attempts = 0;
-    require(read_with_quota_retry(
+    require(tyloi::io::read_with_quota_retry(
                 0, 1, alignment,
                 [&](auto, auto) -> ReadAttempt {
                     ++attempts;
@@ -196,7 +198,7 @@ void exercise_quota_reads() {
             "empty quota-aware read submitted I/O");
 }
 void exercise_quota_read_waves() {
-    using namespace tyloi::file_read_detail;
+    using namespace tyloi::io;
 #if defined(_WIN32)
     const auto quota = std::error_code(ERROR_WORKING_SET_QUOTA, std::system_category());
     const auto is_quota = is_quota_error;
@@ -241,7 +243,7 @@ void exercise_quota_read_waves() {
         ++recoveries;
         const std::uint64_t absolute = (1ULL << 32) + index * 8192;
         std::size_t progress = 0;
-        const auto actual = read_with_quota_retry(
+        const auto actual = tyloi::io::read_with_quota_retry(
             bytes, 512, 512,
             [&](std::size_t offset, std::size_t count) -> ReadAttempt {
                 require(offset == progress && (absolute + offset) % 512 == 0,
@@ -257,10 +259,10 @@ void exercise_quota_read_waves() {
         finished[index] = true;
         ++completions[index];
     };
-    submit_file_read_wave(4, serial, submit, complete, retry, is_quota);
+    tyloi::io::submit_file_read_wave(4, serial, submit, complete, retry, is_quota);
     // Reuse only after the earlier wave drained; the backoff applies to the
     // next native wave as well, without rereading its completed predecessor.
-    submit_file_read_wave(
+    tyloi::io::submit_file_read_wave(
         2, serial, [&](auto i) { return submit(i + 4); }, [&](auto i) { complete(i + 4); },
         [&](auto) { throw std::runtime_error("unexpected second-wave retry"); }, is_quota);
     require(serial && peak == 2 && !in_flight && recoveries == 1, "quota wave did not reduce in-flight requests");
@@ -279,7 +281,7 @@ void exercise_quota_read_waves() {
     std::size_t drained = 0, retried = 0, submitted = 0;
     bool failed = false;
     try {
-        submit_file_read_wave(
+        tyloi::io::submit_file_read_wave(
             4, serial,
             [&](auto i) {
                 ++submitted;
@@ -301,7 +303,7 @@ void exercise_quota_read_waves() {
     drained = retried = submitted = 0;
     failed = false;
     try {
-        submit_file_read_wave(
+        tyloi::io::submit_file_read_wave(
             3, serial,
             [&](auto i) {
                 ++submitted;
@@ -312,7 +314,7 @@ void exercise_quota_read_waves() {
                 ++drained;
             },
             [&](auto) {
-                read_with_quota_retry(
+                tyloi::io::read_with_quota_retry(
                     4096, 512, 512,
                     [&](auto offset, auto) -> ReadAttempt {
                         require(offset == 0 && drained == 1 && submitted == 2,
@@ -331,7 +333,7 @@ void exercise_quota_read_waves() {
 
     serial = true;
     drained = retried = submitted = 0;
-    submit_file_read_wave(
+    tyloi::io::submit_file_read_wave(
         3, serial,
         [&](auto i) {
             ++submitted;
@@ -355,7 +357,7 @@ void exercise_quota_read_waves() {
 
     serial = false;
     std::vector<int> order;
-    submit_file_read_wave(
+    tyloi::io::submit_file_read_wave(
         3, serial,
         [&](auto i) {
             order.push_back(int(i));
@@ -371,7 +373,7 @@ void exercise_quota_read_waves() {
     failed = false;
     const auto denied = std::make_error_code(std::errc::permission_denied);
     try {
-        submit_file_read_wave(
+        tyloi::io::submit_file_read_wave(
             3, serial,
             [&](auto i) {
                 ++submitted;
@@ -393,7 +395,7 @@ void exercise_quota_read_waves() {
 }
 void exercise_cached_quota_recovery(const std::filesystem::path& base) {
 #if defined(_WIN32)
-    using namespace tyloi::file_read_detail;
+    using namespace tyloi::io;
     const auto quota = std::error_code(ERROR_WORKING_SET_QUOTA, std::system_category());
     struct Handle {
         HANDLE value = INVALID_HANDLE_VALUE;
@@ -413,9 +415,9 @@ void exercise_cached_quota_recovery(const std::filesystem::path& base) {
     std::vector<std::byte> expected(65543);
     for (std::size_t i = 0; i < expected.size(); ++i)
         expected[i] = std::byte((i * 31 + i / 127) & 255);
-    for (auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct}) {
+    for (auto mode : {tyloi::io::FileReadMode::Buffered, tyloi::io::FileReadMode::Direct}) {
         auto path = base;
-        path += mode == tyloi::FileReadMode::Direct ? L"-quota-direct" : L"-quota-buffered";
+        path += mode == tyloi::io::FileReadMode::Direct ? L"-quota-direct" : L"-quota-buffered";
         auto old = path;
         old += L"-old";
         Cleanup cleanup{path, old};
@@ -424,14 +426,14 @@ void exercise_cached_quota_recovery(const std::filesystem::path& base) {
             file.write(reinterpret_cast<const char*>(expected.data()), expected.size());
             require(bool(file), "cannot write cached quota fixture");
         }
-        tyloi::FileRangeReader primary(path, mode);
+        tyloi::io::FileRangeReader primary(path, mode);
         Handle handle{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                   nullptr, OPEN_EXISTING,
                                   FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS |
-                                      (mode == tyloi::FileReadMode::Direct ? FILE_FLAG_NO_BUFFERING : 0),
+                                      (mode == tyloi::io::FileReadMode::Direct ? FILE_FLAG_NO_BUFFERING : 0),
                                   nullptr)};
         require(handle.value != INVALID_HANDLE_VALUE, "cannot open retained quota fixture");
-        CachedQuotaRead recovery;
+        tyloi::io::CachedQuotaRead recovery;
         // ReOpenFile must select this retained object even on its first use.
         std::filesystem::rename(path, old);
         {
@@ -441,7 +443,7 @@ void exercise_cached_quota_recovery(const std::filesystem::path& base) {
         constexpr std::size_t bytes = 32768, start = 17;
         std::vector<std::byte> output(bytes + 2, std::byte{0x5a});
         std::size_t calls = 0, recovered = 0, prefix = 0;
-        const auto actual = read_with_quota_retry(
+        const auto actual = tyloi::io::read_with_quota_retry(
             bytes, 4096, 4096,
             [&](std::size_t done, std::size_t count) -> ReadAttempt {
                 ++calls;
@@ -492,7 +494,7 @@ void exercise_cached_quota_recovery(const std::filesystem::path& base) {
     std::size_t recoveries = 0;
     bool completion_failed = false;
     try {
-        read_with_quota_retry(
+        tyloi::io::read_with_quota_retry(
             4096, 4096, 4096, [&](auto, auto) -> ReadAttempt { throw std::system_error(quota, "completion failure"); },
             is_quota_error,
             [&](auto, auto, auto) {
@@ -505,11 +507,11 @@ void exercise_cached_quota_recovery(const std::filesystem::path& base) {
     require(completion_failed && !recoveries, "completion quota failure entered submission recovery");
     Handle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     require(event.value && event.value != INVALID_HANDLE_VALUE, "cannot create recovery failure fixture");
-    CachedQuotaRead failed_recovery;
+    tyloi::io::CachedQuotaRead failed_recovery;
     bool retained_errors = false;
     std::array<std::byte, 4096> destination;
     try {
-        read_with_quota_retry(
+        tyloi::io::read_with_quota_retry(
             destination.size(), 4096, 4096, [&](auto, auto) -> ReadAttempt { return {0, quota}; }, is_quota_error,
             [&](auto done, auto count, auto) {
                 ++recoveries;
@@ -540,7 +542,7 @@ void exercise_retained_files(const std::filesystem::path& base) {
         }
     } files;
     std::vector<std::vector<std::byte>> expected(5, std::vector<std::byte>(32771));
-    std::vector<std::shared_ptr<const tyloi::FileRangeReader>> readers;
+    std::vector<std::shared_ptr<const tyloi::io::FileRangeReader>> readers;
     for (std::size_t i = 0; i < expected.size(); ++i) {
         for (std::size_t j = 0; j < expected[i].size(); ++j)
             expected[i][j] = std::byte((i * 97 + j * 13 + j / 71) & 255);
@@ -549,17 +551,18 @@ void exercise_retained_files(const std::filesystem::path& base) {
             std::ofstream file(files.paths.back(), std::ios::binary);
             file.write(reinterpret_cast<const char*>(expected[i].data()), expected[i].size());
         }
-        readers.push_back(std::make_shared<tyloi::FileRangeReader>(files.paths.back(), tyloi::FileReadMode::Buffered));
+        readers.push_back(
+            std::make_shared<tyloi::io::FileRangeReader>(files.paths.back(), tyloi::io::FileReadMode::Buffered));
     }
     const auto check = [&](unsigned seed) {
         std::vector<std::vector<std::byte>> output(193, std::vector<std::byte>(133, std::byte{0x5a}));
-        std::vector<tyloi::FileReadRange> ranges;
+        std::vector<tyloi::io::FileReadRange> ranges;
         for (std::size_t i = 0; i < output.size(); ++i) {
             const auto file = (i * 3 + seed) % readers.size(),
                        offset = (i * 167 + seed * 17) % (expected[file].size() - 131);
             ranges.push_back({readers[file], {offset, output[i].data() + 1, 131}});
         }
-        tyloi::FileRangeReader::read_many(ranges);
+        tyloi::io::FileRangeReader::read_many(ranges);
         for (std::size_t i = 0; i < output.size(); ++i) {
             const auto file = (i * 3 + seed) % readers.size();
             require(output[i].front() == std::byte{0x5a} && output[i].back() == std::byte{0x5a} &&
@@ -581,7 +584,7 @@ void exercise_retained_files(const std::filesystem::path& base) {
     std::byte guard{0x5a};
     bool rejected = false;
     try {
-        tyloi::FileRangeReader::read_many(
+        tyloi::io::FileRangeReader::read_many(
             {{readers[0], {0, &guard, 1}}, {readers[1], {readers[1]->size(), &guard, 1}}});
     } catch (const std::out_of_range&) {
         rejected = true;
@@ -589,7 +592,7 @@ void exercise_retained_files(const std::filesystem::path& base) {
     require(rejected && guard == std::byte{0x5a}, "multi-file validation changed an earlier destination");
     rejected = false;
     try {
-        tyloi::FileRangeReader::read_many({{nullptr, {0, &guard, 1}}});
+        tyloi::io::FileRangeReader::read_many({{nullptr, {0, &guard, 1}}});
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
@@ -620,19 +623,20 @@ void exercise_retained_files(const std::filesystem::path& base) {
         file.write(reinterpret_cast<const char*>(expected[1].data()), expected[1].size());
     }
     check(12);
-    auto direct = std::make_shared<tyloi::FileRangeReader>(files.paths[2], tyloi::FileReadMode::Direct);
+    auto direct = std::make_shared<tyloi::io::FileRangeReader>(files.paths[2], tyloi::io::FileReadMode::Direct);
     std::array<std::byte, 34> output{};
-    tyloi::FileRangeReader::read_many({{direct, {3, output.data(), 17}}, {readers[4], {7, output.data() + 17, 17}}});
+    tyloi::io::FileRangeReader::read_many(
+        {{direct, {3, output.data(), 17}}, {readers[4], {7, output.data() + 17, 17}}});
     require(std::equal(output.begin(), output.begin() + 17, expected[2].begin() + 3) &&
                 std::equal(output.begin() + 17, output.end(), expected[4].begin() + 7),
             "mixed direct/buffered sources changed bytes");
-    tyloi::FileRangeReader::read_many({});
+    tyloi::io::FileRangeReader::read_many({});
 }
 void exercise_scatter(const std::filesystem::path& path, const std::vector<std::byte>& expected,
-                      tyloi::FileReadMode mode) {
-    tyloi::FileRangeReader reader(path, mode);
+                      tyloi::io::FileReadMode mode) {
+    tyloi::io::FileRangeReader reader(path, mode);
     std::vector<std::vector<std::byte>> output(1100, std::vector<std::byte>(9, std::byte{0x5a}));
-    std::vector<tyloi::ReadSpan> destinations;
+    std::vector<tyloi::encoding::ReadSpan> destinations;
     std::uint64_t next = 3;
     for (auto& field : output) {
         destinations.push_back({next, nullptr, 0});
@@ -681,7 +685,7 @@ void exercise_large_batches(const std::filesystem::path& base) {
         stream.write(reinterpret_cast<const char*>(expected.data()), expected.size());
         require(bool(stream), "cannot write large batch fixture");
     }
-    tyloi::FileRangeReader reader(path, tyloi::FileReadMode::Direct);
+    tyloi::io::FileRangeReader reader(path, tyloi::io::FileReadMode::Direct);
     const std::array<std::size_t, 3> offsets{3, 37, 7 * mib + 5};
     const std::array<std::size_t, 3> sizes{17, 11 * mib + 17, 9 * mib + 33};
 #if defined(_WIN32) || defined(__linux__)
@@ -690,7 +694,7 @@ void exercise_large_batches(const std::filesystem::path& base) {
     const auto staging_limit = *std::max_element(sizes.begin(), sizes.end()) + 2 * reader.alignment();
 #endif
     std::array<std::vector<std::byte>, 3> output;
-    std::vector<tyloi::ReadSpan> spans;
+    std::vector<tyloi::encoding::ReadSpan> spans;
     for (std::size_t i = 0; i < sizes.size(); ++i) {
         output[i].resize(sizes[i] + 2);
         spans.push_back({offsets[i], output[i].data() + 1, sizes[i]});
@@ -722,9 +726,9 @@ void exercise_large_batches(const std::filesystem::path& base) {
     }
 }
 void exercise_many_ranges(const std::filesystem::path& path, const std::vector<std::byte>& expected) {
-    tyloi::FileRangeReader reader(path, tyloi::FileReadMode::Direct);
+    tyloi::io::FileRangeReader reader(path, tyloi::io::FileReadMode::Direct);
     std::vector<std::byte> output(769 * 33, std::byte{0x5a});
-    std::vector<tyloi::ReadSpan> spans;
+    std::vector<tyloi::encoding::ReadSpan> spans;
     for (std::size_t i = 0; i < 769; ++i)
         spans.push_back({(i * 9973) % (expected.size() - 31), output.data() + i * 33 + 1, 31});
     reader.read_batch(spans);
@@ -756,11 +760,11 @@ void exercise_coalesced_staging(const std::filesystem::path& base) {
         stream.write(reinterpret_cast<const char*>(expected.data()), expected.size());
         require(bool(stream), "cannot write coalesced staging fixture");
     }
-    tyloi::AsyncRangeReader reader(path, tyloi::FileReadMode::Direct);
+    tyloi::io::AsyncRangeReader reader(path, tyloi::io::FileReadMode::Direct);
     const std::array<std::size_t, 3> offsets{3, mib + 20, 2 * mib + 11};
     const std::array<std::size_t, 3> sizes{mib + 17, mib - 9, mib - 1};
     std::array<std::vector<std::byte>, 3> output;
-    std::vector<tyloi::ReadSpan> spans;
+    std::vector<tyloi::encoding::ReadSpan> spans;
     for (std::size_t i = 0; i < output.size(); ++i) {
         output[i].assign(sizes[i] + 2, std::byte{0x5a});
         spans.push_back({offsets[i], output[i].data() + 1, sizes[i]});
@@ -785,8 +789,8 @@ void exercise_coalesced_staging(const std::filesystem::path& base) {
         stream.write(reinterpret_cast<const char*>(expected.data()), tail_size);
         require(bool(stream), "cannot write coalesced EOF fixture");
     }
-    for (auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct}) {
-        tyloi::AsyncRangeReader tail(tail_path, mode);
+    for (auto mode : {tyloi::io::FileReadMode::Buffered, tyloi::io::FileReadMode::Direct}) {
+        tyloi::io::AsyncRangeReader tail(tail_path, mode);
         std::vector<std::byte> first(mib + 19, std::byte{0x5a});
         std::vector<std::byte> second(tail_size - mib - 18, std::byte{0x5a});
         tail.read({{3, first.data() + 1, mib + 17}, {mib + 20, second.data() + 1, tail_size - mib - 20}});
@@ -798,7 +802,7 @@ void exercise_coalesced_staging(const std::filesystem::path& base) {
                 "coalesced EOF read changed bytes");
         require(tail.stats().staging_peak_bytes <= tail_size + (128u << 10),
                 "unaligned EOF retained another full coalesced payload");
-        tyloi::FileRangeReader grouped(path, mode);
+        tyloi::io::FileRangeReader grouped(path, mode);
         std::vector<std::byte> actual(4002, std::byte{0x5a}), reference = actual;
         std::copy_n(expected.begin() + 100, 3000, reference.begin() + 1);
         std::copy_n(expected.begin() + 200, 3000, reference.begin() + 1001);
@@ -806,7 +810,7 @@ void exercise_coalesced_staging(const std::filesystem::path& base) {
         require(actual == reference && grouped.stats().logical_bytes == 6000,
                 "coalesced reads changed caller order or duplicate-byte accounting");
     }
-    tyloi::FileRangeReader aligned(path, tyloi::FileReadMode::Direct);
+    tyloi::io::FileRangeReader aligned(path, tyloi::io::FileReadMode::Direct);
     const auto alignment = aligned.alignment();
     struct AlignedOutput {
         std::size_t alignment;
@@ -845,7 +849,7 @@ void exercise_shared_staging(const std::filesystem::path& base) {
         stream.write(reinterpret_cast<const char*>(expected[shard].data()), expected[shard].size());
         require(bool(stream), "cannot write shared staging fixture");
     }
-    auto check = [&](tyloi::FileRangeReader& reader, std::size_t shard, std::size_t offset) {
+    auto check = [&](tyloi::io::FileRangeReader& reader, std::size_t shard, std::size_t offset) {
         std::vector<std::byte> actual(bytes + 2, std::byte{0x5a});
         reader.read(offset, actual.data() + 1, bytes);
         require(actual.front() == std::byte{0x5a} && actual.back() == std::byte{0x5a},
@@ -854,11 +858,11 @@ void exercise_shared_staging(const std::filesystem::path& base) {
                 "shared staging reused another shard's contents");
         require(!reader.stats().staging_bytes, "shared staging retained an active read");
     };
-    auto first = std::make_unique<tyloi::FileRangeReader>(fixtures.paths[0], tyloi::FileReadMode::Direct);
+    auto first = std::make_unique<tyloi::io::FileRangeReader>(fixtures.paths[0], tyloi::io::FileReadMode::Direct);
     check(*first, 0, 3);
     require(first->stats().staging_cached_bytes >= bytes, "large expert staging was not cached");
     {
-        tyloi::FileRangeReader second(fixtures.paths[1], tyloi::FileReadMode::Direct);
+        tyloi::io::FileRangeReader second(fixtures.paths[1], tyloi::io::FileReadMode::Direct);
         check(second, 1, 5);
         require(!second.stats().staging_allocations && !first->stats().staging_cached_bytes &&
                     second.stats().staging_cached_bytes >= bytes,
@@ -868,9 +872,10 @@ void exercise_shared_staging(const std::filesystem::path& base) {
     check(*first, 0, 7);
     require(first->stats().staging_allocations == allocations,
             "closing the previous reader discarded reusable shared staging");
-    std::vector<std::unique_ptr<tyloi::FileRangeReader>> readers;
+    std::vector<std::unique_ptr<tyloi::io::FileRangeReader>> readers;
     for (int i = 0; i < 12; ++i)
-        readers.push_back(std::make_unique<tyloi::FileRangeReader>(fixtures.paths[i % 2], tyloi::FileReadMode::Direct));
+        readers.push_back(
+            std::make_unique<tyloi::io::FileRangeReader>(fixtures.paths[i % 2], tyloi::io::FileReadMode::Direct));
     std::vector<std::future<void>> jobs;
     for (int i = 0; i < 12; ++i)
         jobs.push_back(std::async(std::launch::async, [&, i] {
@@ -884,10 +889,10 @@ void exercise_shared_staging(const std::filesystem::path& base) {
         cached += reader->stats().staging_cached_bytes;
     require(cached > 0 && cached <= (128u << 20), "shared staging exceeded its process-wide idle budget");
 }
-void exercise(const std::filesystem::path& path, const std::vector<std::byte>& expected, tyloi::FileReadMode mode) {
-    auto reader = std::make_shared<tyloi::FileRangeReader>(path, mode);
+void exercise(const std::filesystem::path& path, const std::vector<std::byte>& expected, tyloi::io::FileReadMode mode) {
+    auto reader = std::make_shared<tyloi::io::FileRangeReader>(path, mode);
     const auto alignment = reader->alignment();
-    if (mode == tyloi::FileReadMode::Direct)
+    if (mode == tyloi::io::FileReadMode::Direct)
         require(alignment > 1, "direct reader did not query sector alignment");
     const std::vector<std::size_t> offsets = {0, 1, 17, 511, 512, 4095, 4096, 4097, expected.size() - 7};
     for (auto offset : offsets) {
@@ -936,7 +941,7 @@ void exercise(const std::filesystem::path& path, const std::vector<std::byte>& e
             "read accounting differs");
     require(stats.logical_bytes > 0 && stats.physical_bytes >= stats.logical_bytes, "read byte accounting differs");
     require(stats.staging_bytes == 0, "aligned staging leaked after read");
-    if (mode == tyloi::FileReadMode::Direct)
+    if (mode == tyloi::io::FileReadMode::Direct)
         require(stats.staging_peak_bytes >= alignment, "aligned staging was not charged");
     else
         require(stats.staging_peak_bytes == 0, "buffered reader allocated unnecessary staging");
@@ -949,16 +954,17 @@ int main(int argc, char** argv) {
         return 2;
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto name = "mfq-file-读取-" + std::to_string(nonce) + ".bin";
-    const auto path = std::filesystem::temp_directory_path() / tyloi::path_from_utf8(name);
+    const auto path = std::filesystem::temp_directory_path() / tyloi::io::path_from_utf8(name);
     try {
         const auto utf8 = path.filename().u8string();
         require(std::string(utf8.begin(), utf8.end()) == name, "UTF-8 filename changed");
-        require(tyloi::path_from_utf8({}).empty(), "empty UTF-8 path changed");
+        require(tyloi::io::path_from_utf8({}).empty(), "empty UTF-8 path changed");
         const std::string non_bmp = "\xf0\x90\x80\x80";
-        require(tyloi::path_to_utf8(tyloi::path_from_utf8(non_bmp)) == non_bmp, "UTF-8 path lost a surrogate pair");
+        require(tyloi::io::path_to_utf8(tyloi::io::path_from_utf8(non_bmp)) == non_bmp,
+                "UTF-8 path lost a surrogate pair");
 #ifdef _WIN32
         try {
-            (void)tyloi::path_from_utf8("\xc0\x80");
+            (void)tyloi::io::path_from_utf8("\xc0\x80");
             throw std::runtime_error("invalid UTF-8 path accepted");
         } catch (const std::system_error& error) {
             require(error.code().value() == ERROR_NO_UNICODE_TRANSLATION, "unexpected UTF-8 conversion error");
@@ -976,9 +982,9 @@ int main(int argc, char** argv) {
                 require(bool(stream), "cannot write large sparse range fixture");
             }
             auto output = std::make_unique_for_overwrite<std::byte[]>(bytes + 2);
-            for (const auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct}) {
+            for (const auto mode : {tyloi::io::FileReadMode::Buffered, tyloi::io::FileReadMode::Direct}) {
                 output[0] = output[bytes + 1] = std::byte{0x73};
-                tyloi::FileRangeReader reader(path, mode);
+                tyloi::io::FileRangeReader reader(path, mode);
                 reader.read(0, output.get() + 1, bytes);
                 for (const auto offset : {std::size_t(0), boundary - 1, boundary, bytes - 1})
                     require(output[offset + 1] == std::byte{0x5a}, "large read lost a chunk boundary or its tail");
@@ -1008,7 +1014,7 @@ int main(int argc, char** argv) {
         exercise_coalesced_staging(path);
         exercise_large_batches(path);
         {
-            const auto sector = tyloi::FileRangeReader(path, tyloi::FileReadMode::Direct).alignment();
+            const auto sector = tyloi::io::FileRangeReader(path, tyloi::io::FileReadMode::Direct).alignment();
             std::vector<std::byte> large(256 * sector + 13);
             for (std::size_t i = 0; i < large.size(); ++i)
                 large[i] = std::byte((i * 31 + i / 19) & 255);
@@ -1018,9 +1024,9 @@ int main(int argc, char** argv) {
                 require(bool(stream), "cannot write sparse row fixture");
             }
             {
-                tyloi::AsyncRangeReader rows(path, tyloi::FileReadMode::Direct);
+                tyloi::io::AsyncRangeReader rows(path, tyloi::io::FileReadMode::Direct);
                 std::vector<std::byte> output(96 * 9, std::byte{0x5a});
-                std::vector<tyloi::ReadSpan> spans;
+                std::vector<tyloi::encoding::ReadSpan> spans;
                 for (std::size_t i = 0; i < 96; ++i)
                     spans.push_back({i * 2 * sector + 3, output.data() + i * 9 + 1, 7});
                 rows.read(spans);
@@ -1042,13 +1048,13 @@ int main(int argc, char** argv) {
                 require(bool(stream), "cannot restore fixture");
             }
         }
-        exercise(path, expected, tyloi::FileReadMode::Buffered);
-        exercise(path, expected, tyloi::FileReadMode::Direct);
-        for (auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct}) {
+        exercise(path, expected, tyloi::io::FileReadMode::Buffered);
+        exercise(path, expected, tyloi::io::FileReadMode::Direct);
+        for (auto mode : {tyloi::io::FileReadMode::Buffered, tyloi::io::FileReadMode::Direct}) {
             {
-                tyloi::AsyncRangeReader disjoint(path, mode);
+                tyloi::io::AsyncRangeReader disjoint(path, mode);
                 std::vector<std::byte> output(8 * 9, std::byte{0x5a});
-                std::vector<tyloi::ReadSpan> spans;
+                std::vector<tyloi::encoding::ReadSpan> spans;
                 for (std::size_t i = 0; i < 8; ++i)
                     spans.push_back({i * 8192 + 3, output.data() + i * 9 + 1, 7});
                 disjoint.read(spans);
@@ -1065,17 +1071,17 @@ int main(int argc, char** argv) {
                         "disjoint direct ranges allocated a redundant staging copy");
             }
             {
-                tyloi::FileRangeReader batched(path, mode);
+                tyloi::io::FileRangeReader batched(path, mode);
                 std::uint64_t first_allocations = 0;
                 for (int round = 0; round < 4; ++round) {
                     std::vector<std::byte> output(384 * 33, std::byte{0x5a});
-                    std::vector<tyloi::ReadSpan> spans;
+                    std::vector<tyloi::encoding::ReadSpan> spans;
                     for (std::size_t i = 0; i < 384; ++i)
                         spans.push_back({i * 167 + std::size_t(round), output.data() + i * 33 + 1, 31});
                     batched.read_batch(spans);
                     if (!round)
                         first_allocations = batched.stats().staging_allocations;
-                    if (mode == tyloi::FileReadMode::Direct)
+                    if (mode == tyloi::io::FileReadMode::Direct)
                         require(batched.stats().staging_allocations == first_allocations &&
                                     batched.stats().staging_cached_bytes <= (8u << 20),
                                 "repeated Direct batches did not reuse bounded aligned arenas");
@@ -1089,14 +1095,14 @@ int main(int argc, char** argv) {
                 }
                 require(!batched.stats().staging_bytes && !batched.stats().errors,
                         "event reuse leaked request staging");
-                if (mode == tyloi::FileReadMode::Direct)
+                if (mode == tyloi::io::FileReadMode::Direct)
                     require(batched.stats().staging_peak_bytes <= std::max<std::size_t>(8u << 20, batched.alignment()),
                             "direct row batches allocated unbounded aligned staging");
             }
             {
-                tyloi::FileRangeReader growing(path, mode);
+                tyloi::io::FileRangeReader growing(path, mode);
                 std::vector<std::vector<std::byte>> output;
-                std::vector<tyloi::ReadSpan> spans;
+                std::vector<tyloi::encoding::ReadSpan> spans;
                 std::size_t logical = 0;
                 for (std::size_t i = 0; i < 192; ++i) {
                     const std::size_t bytes = i < 64 ? 31 : (i < 128 ? 8193 : 7);
@@ -1115,11 +1121,11 @@ int main(int argc, char** argv) {
                 const auto stats = growing.stats();
                 require(!stats.staging_bytes && !stats.errors && stats.logical_bytes == logical,
                         "growing batch staging accounting differs");
-                if (mode == tyloi::FileReadMode::Direct)
+                if (mode == tyloi::io::FileReadMode::Direct)
                     require(stats.staging_peak_bytes <= std::max<std::size_t>(8u << 20, growing.alignment()),
                             "growing batch retained more than one wave");
             }
-            auto reader = std::make_shared<tyloi::AsyncRangeReader>(path, mode);
+            auto reader = std::make_shared<tyloi::io::AsyncRangeReader>(path, mode);
             std::vector<std::future<void>> jobs;
             for (int client = 0; client < 4; ++client)
                 jobs.push_back(std::async(std::launch::async, [&, reader, client] {
@@ -1130,7 +1136,7 @@ int main(int argc, char** argv) {
                         for (auto at : offsets)
                             buffers.emplace_back(std::min<std::size_t>(4177, expected.size() - at) + 2,
                                                  std::byte{0x5a});
-                        std::vector<tyloi::ReadSpan> spans;
+                        std::vector<tyloi::encoding::ReadSpan> spans;
                         for (std::size_t i = 0; i < offsets.size(); ++i)
                             spans.push_back({offsets[i], buffers[i].data() + 1, buffers[i].size() - 2});
                         reader->read(spans);
@@ -1156,7 +1162,7 @@ int main(int argc, char** argv) {
             }
             require(invalid, "MFQ batch accepted a range outside the file");
             std::vector<std::byte> many(400 * 4, std::byte{0x5a});
-            std::vector<tyloi::ReadSpan> spans;
+            std::vector<tyloi::encoding::ReadSpan> spans;
             for (std::size_t i = 0; i < 400; ++i)
                 spans.push_back({i * 127, many.data() + i * 4 + 1, 2});
             reader->read(spans);
@@ -1180,13 +1186,13 @@ int main(int argc, char** argv) {
         }
 #if defined(__linux__)
         {
-            auto reader = std::make_shared<tyloi::FileRangeReader>(path, tyloi::FileReadMode::Direct);
+            auto reader = std::make_shared<tyloi::io::FileRangeReader>(path, tyloi::io::FileReadMode::Direct);
             std::vector<std::future<void>> jobs;
             for (int client = 0; client < 8; ++client)
                 jobs.push_back(std::async(std::launch::async, [&, client] {
                     for (int round = 0; round < 12; ++round) {
                         std::vector<std::byte> output(96 * 33, std::byte{0x5a});
-                        std::vector<tyloi::ReadSpan> spans;
+                        std::vector<tyloi::encoding::ReadSpan> spans;
                         for (std::size_t i = 0; i < 96; ++i)
                             spans.push_back({i * 167 + std::size_t(round + client), output.data() + i * 33 + 1, 31});
                         reader->read_batch(spans);
@@ -1227,12 +1233,12 @@ int main(int argc, char** argv) {
         exercise_retained_files(path);
         exercise_shared_staging(path);
         exercise_many_ranges(path, expected);
-        exercise_scatter(path, expected, tyloi::FileReadMode::Buffered);
-        exercise_scatter(path, expected, tyloi::FileReadMode::Direct);
+        exercise_scatter(path, expected, tyloi::io::FileReadMode::Buffered);
+        exercise_scatter(path, expected, tyloi::io::FileReadMode::Direct);
         std::filesystem::remove(path);
         bool rejected = false;
         try {
-            tyloi::FileRangeReader missing(path, tyloi::FileReadMode::Direct);
+            tyloi::io::FileRangeReader missing(path, tyloi::io::FileReadMode::Direct);
         } catch (const std::system_error&) {
             rejected = true;
         }

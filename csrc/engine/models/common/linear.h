@@ -11,14 +11,14 @@
 namespace tyloi::models {
 
 struct LinearInputs {
-    Tensor qk, value, qkv, gate, beta;
+    tensor::Tensor qk, value, qkv, gate, beta;
     std::int64_t batch = 0, tokens = 0;
     bool split = false;
-    Tensor updates, next_recurrent;
+    tensor::Tensor updates, next_recurrent;
 };
 
 struct LinearProjection {
-    Tensor qkv, qk, value, z, alpha, beta;
+    tensor::Tensor qkv, qk, value, z, alpha, beta;
     std::array<ops::ScaledProjection, 2> scaled;
 
     // Select tokens from the [1, total, channels] packed projection.
@@ -29,41 +29,41 @@ struct LinearProjection {
 using LinearView = state::RecurrentView;
 
 struct LinearOutput {
-    Tensor residual, output, normalized;
+    tensor::Tensor residual, output, normalized;
 };
 
 struct LinearAttention {
     std::int64_t key_heads = 0, value_heads = 0, key_dim = 0, value_dim = 0;
     std::int64_t conv_kernel = 0;
     double rms_norm_eps = 1e-6, norm_weight_offset = 1.0;
-    Tensor attn_norm, conv_weight, conv_bias, dt_bias, a_log, linear_norm;
+    tensor::Tensor attn_norm, conv_weight, conv_bias, dt_bias, a_log, linear_norm;
     bool split_in_proj = false, split_dense_zab = false, dense_ab_tail = false;
     bool ab_is_nint = false, dense_out_proj = false, tiled_v_heads = false;
-    std::vector<Tensor> in_proj, qkv_proj, ab_nint_proj;
-    Tensor ab_proj, zab_proj, z_proj, out_proj, out_proj_dense;
+    std::vector<tensor::Tensor> in_proj, qkv_proj, ab_nint_proj;
+    tensor::Tensor ab_proj, zab_proj, z_proj, out_proj, out_proj_dense;
 
-    LinearOutput forward(const Tensor& input, LinearView state, LinearInputs* captured = nullptr,
-                         const Tensor& ffn_norm = {}) const;
-    LinearProjection project_inputs(const Tensor& input, bool capture_recurrent = false,
-                                    const Tensor& ffn_norm = {}) const;
-    LinearOutput forward_gated(const Tensor& input, LinearView state, LinearProjection projection,
+    LinearOutput forward(const tensor::Tensor& input, LinearView state, LinearInputs* captured = nullptr,
+                         const tensor::Tensor& ffn_norm = {}) const;
+    LinearProjection project_inputs(const tensor::Tensor& input, bool capture_recurrent = false,
+                                    const tensor::Tensor& ffn_norm = {}) const;
+    LinearOutput forward_gated(const tensor::Tensor& input, LinearView state, LinearProjection projection,
                                LinearInputs* captured = nullptr) const;
-    LinearOutput forward_verify_rows(const Tensor& input, LinearView first, LinearProjection projection,
-                                     LinearInputs& journal, const Tensor& addresses) const;
-    Tensor project_output(const Tensor& gated) const;
-    Tensor prepare_decode_rows(std::span<const LinearView> states) const;
-    LinearOutput forward_rows(const Tensor& input, LinearView first, const Tensor& addresses) const;
+    LinearOutput forward_verify_rows(const tensor::Tensor& input, LinearView first, LinearProjection projection,
+                                     LinearInputs& journal, const tensor::Tensor& addresses) const;
+    tensor::Tensor project_output(const tensor::Tensor& gated) const;
+    tensor::Tensor prepare_decode_rows(std::span<const LinearView> states) const;
+    LinearOutput forward_rows(const tensor::Tensor& input, LinearView first, const tensor::Tensor& addresses) const;
     bool verify_window(std::int64_t batch, std::int64_t tokens) const;
     bool decode_window() const;
     void replay(LinearView state, const LinearInputs& inputs, std::int64_t retained_tokens) const;
 
   private:
-    bool prefill(const Tensor& input, bool capture_recurrent) const;
-    bool prefill_readout(const Tensor& input, bool capture_recurrent, const Tensor& ffn_norm) const;
-    LinearOutput run(const Tensor& input, LinearView state, LinearInputs* captured, const Tensor& ffn_norm,
-                     const Tensor& addresses) const;
-    LinearOutput run_projected(const Tensor& input, LinearView state, LinearProjection projection,
-                               LinearInputs* captured, const Tensor& ffn_norm, const Tensor& addresses,
+    bool prefill(const tensor::Tensor& input, bool capture_recurrent) const;
+    bool prefill_readout(const tensor::Tensor& input, bool capture_recurrent, const tensor::Tensor& ffn_norm) const;
+    LinearOutput run(const tensor::Tensor& input, LinearView state, LinearInputs* captured,
+                     const tensor::Tensor& ffn_norm, const tensor::Tensor& addresses) const;
+    LinearOutput run_projected(const tensor::Tensor& input, LinearView state, LinearProjection projection,
+                               LinearInputs* captured, const tensor::Tensor& ffn_norm, const tensor::Tensor& addresses,
                                bool output_projection) const;
 };
 

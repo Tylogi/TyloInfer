@@ -6,7 +6,6 @@
 #include <mlx/backend/metal/device.h>
 #include <mach-o/dyld.h>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
@@ -38,38 +37,12 @@ std::filesystem::path executable_path() {
 }
 } // namespace
 
-void self_test() {
-    initialize();
-    using namespace mlx::core;
-    const array left({1.f, 2.f, 3.f, 4.f}, Shape{2, 2});
-    const array right({5.f, 6.f, 7.f, 8.f}, Shape{2, 2});
-    auto result = matmul(left, right);
-    result.eval();
-    const float expected[] = {19.f, 22.f, 43.f, 50.f};
-    const auto* values = result.data<float>();
-    for (size_t i = 0; i < 4; ++i) {
-        if (values[i] != expected[i]) {
-            throw std::runtime_error("MLX Metal self-test returned wrong data");
-        }
-    }
-}
-
 void initialize() {
     static std::once_flag initialized;
     std::call_once(initialized, [] {
-        if (std::getenv("MLX_MAX_MB_PER_BUFFER") == nullptr) {
-            ::setenv("MLX_MAX_MB_PER_BUFFER", "512", 0);
-        }
         std::vector<std::filesystem::path> candidates;
-        if (const char* configured = std::getenv("TYLOINFER_MLX_METALLIB")) {
-            if (*configured != '\0') {
-                candidates.emplace_back(configured);
-            }
-        }
         candidates.push_back(executable_path().parent_path() / "lib" / "mlx.metallib");
-#ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        candidates.emplace_back(TYLOINFER_MLX_METALLIB_DEFAULT);
-#endif
+        candidates.push_back(executable_path().parent_path() / ".." / "Resources" / "mlx.metallib");
         for (const auto& candidate : candidates) {
             std::error_code error;
             if (std::filesystem::is_regular_file(candidate, error) && !error) {
@@ -95,8 +68,7 @@ void initialize() {
                 return;
             }
         }
-        throw std::runtime_error("cannot locate mlx.metallib; set TYLOINFER_MLX_METALLIB or keep "
-                                 "lib/mlx.metallib beside the runtime executable");
+        throw std::runtime_error("cannot locate mlx.metallib beside the runtime executable");
     });
 }
 

@@ -4,6 +4,8 @@
 #include <iostream>
 #include <limits>
 
+namespace tyloi::test {
+
 void check_probability_depth_policy() {
     using namespace tyloi::engine::mtp;
     const std::array<float, 3> probabilities{.8f, .8f, .8f};
@@ -59,3 +61,5 @@ void check_probability_depth_policy() {
     require(chain.kept == 7);
     std::cout << "MTP probability thresholds, chain confidence and native cost policy checks passed\n";
 }
+
+} // namespace tyloi::test

@@ -186,12 +186,13 @@ std::string gguf_name(const std::string& name, std::string_view arch) {
     return found == names.end() ? name : "model.block." + name.substr(4, dot - 4) + "." + found->second;
 }
 
-static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shapes, const std::string& arch) {
+static weights::Metadata gguf_config_metadata(const weights::Metadata& meta, const weights::Metadata& shapes,
+                                              const std::string& arch) {
     if (arch == "deepseek41") {
         const auto& embedded = meta.at("deepseek41.config");
         if (!embedded.is_string())
             throw std::runtime_error("DeepSeek GGUF config must be a JSON string");
-        auto config = Metadata::parse(embedded.get<std::string>());
+        auto config = weights::Metadata::parse(embedded.get<std::string>());
         if (!config.is_object() || config.value("model_type", std::string{}) != "deepseek_v41" ||
             !config.contains("text_config") || !config.at("text_config").is_object() ||
             config.at("text_config").value("model_type", std::string{}) != "deepseek_v41_text")
@@ -201,14 +202,15 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
             text.value("num_hidden_layers", std::int64_t{0}) <= 0)
             throw std::runtime_error("DeepSeek GGUF embedded dimensions are invalid");
         if (shapes.contains("model.token_embedding.weight")) {
-            const auto expected = Metadata(Metadata::Array{text.at("vocab_size"), text.at("hidden_size")});
+            const auto expected =
+                weights::Metadata(weights::Metadata::Array{text.at("vocab_size"), text.at("hidden_size")});
             if (shapes.at("model.token_embedding.weight") != expected)
                 throw std::runtime_error("DeepSeek GGUF embedding geometry disagrees with config");
         }
         return config;
     }
     const auto key = [&](const char* suffix) { return arch + "." + suffix; };
-    const auto number = [&](const char* suffix, Metadata fallback = {}) -> Metadata {
+    const auto number = [&](const char* suffix, weights::Metadata fallback = {}) -> weights::Metadata {
         const auto* value = meta.find(key(suffix));
         return value == nullptr ? std::move(fallback) : *value;
     };
@@ -226,7 +228,7 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
             throw std::runtime_error("invalid GGUF layer pattern: " + key(name));
         return value;
     };
-    Metadata config = Metadata::object();
+    weights::Metadata config = weights::Metadata::object();
     config["model_type"] = arch == "qwen35" ? "qwen3_5_text" : arch;
     for (const auto& [dst, src] :
          std::map<std::string, std::string>{{"hidden_size", "embedding_length"},
@@ -252,11 +254,11 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
         const auto attention_pattern = pattern("attention.sliding_window_pattern", blocks);
         config["num_hidden_layers"] = plan.execution_layers();
         config["num_weight_layers"] = plan.weight_layers();
-        config["loop"] = Metadata{{"start", first},
-                                  {"end", end},
-                                  {"count", passes},
-                                  {"block_numbering", "physical"},
-                                  {"varying", number("loop.varying", false)}};
+        config["loop"] = weights::Metadata{{"start", first},
+                                           {"end", end},
+                                           {"count", passes},
+                                           {"block_numbering", "physical"},
+                                           {"varying", number("loop.varying", false)}};
         config["sliding_window"] = integer("attention.sliding_window");
         config["loop"]["gate_rank"] = integer("loop.gate_rank");
         const auto residual_block_size = integer("attn_res.block_size");
@@ -264,21 +266,21 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
             residual_block_size <= 0 || first <= 0 || first % residual_block_size || end % residual_block_size ||
             !config["loop"]["varying"].is_boolean() || (!config["loop"]["varying"].get<bool>() && passes < 2))
             throw std::runtime_error("invalid Inkling GGUF loop or sliding-window geometry");
-        Metadata::Array layers;
+        weights::Metadata::Array layers;
         for (int64_t visit = 0; visit < plan.execution_layers(); ++visit)
             layers.push_back(attention_pattern.at(plan.source_layer(visit)).get<bool>() ? "sliding_attention"
                                                                                         : "full_attention");
-        config["layer_types"] = Metadata(std::move(layers));
+        config["layer_types"] = weights::Metadata(std::move(layers));
         config["rotary_dim"] = 0;
         config["loop"]["residual_block_size"] = residual_block_size;
         config["visible_vocab_size"] = number("vocab_size_unpadded", config.value("vocab_size", int64_t{0}));
         config["head_dim"] = integer("attention.key_length");
-        config["relative_attention"] = Metadata{{"key_dim", integer("attention.relative_length")},
-                                                {"extent", integer("attention.relative_extent")},
-                                                {"clip", number("attention.relative_clip")},
-                                                {"query_key_clip", number("attention.qk_clip")},
-                                                {"log_scale_floor", integer("attention.log_scale_floor")},
-                                                {"log_scale_alpha", number("attention.log_scale_alpha")}};
+        config["relative_attention"] = weights::Metadata{{"key_dim", integer("attention.relative_length")},
+                                                         {"extent", integer("attention.relative_extent")},
+                                                         {"clip", number("attention.relative_clip")},
+                                                         {"query_key_clip", number("attention.qk_clip")},
+                                                         {"log_scale_floor", integer("attention.log_scale_floor")},
+                                                         {"log_scale_alpha", number("attention.log_scale_alpha")}};
         config["short_convolution_width"] = integer("shortconv.l_cache");
         config["num_experts"] = integer("expert_count");
         config["num_experts_per_tok"] = number("expert_used_count");
@@ -288,10 +290,10 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
         config["situ_linear_beta"] = number("activation.situ_linear_beta");
         config["final_logit_softcapping"] = number("final_logit_softcapping", 0.0);
         for (const auto* name : {"num_attention_heads", "num_key_value_heads"}) {
-            const auto heads = config.value(name, Metadata{});
+            const auto heads = config.value(name, weights::Metadata{});
             if (heads.is_array() && !heads.elements().empty() &&
                 std::all_of(heads.elements().begin(), heads.elements().end(),
-                            [&](const Metadata& value) { return value == heads.at(0); }))
+                            [&](const weights::Metadata& value) { return value == heads.at(0); }))
                 config[name] = heads.at(0);
         }
         int64_t convolution_elements = 0;
@@ -324,7 +326,7 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
             (keep_tail.get<bool>() && top_k / pool_size < 2) || rotary_width < 0 || index_width <= rotary_width ||
             sliding_window <= 0)
             throw std::runtime_error("invalid Hy4 GGUF sliding window or IndexPool geometry");
-        Metadata::Array layers;
+        weights::Metadata::Array layers;
         for (int64_t layer = 0; layer < backbone; ++layer) {
             if (window.at(layer).get<bool>() && sparse.at(layer).get<bool>())
                 throw std::runtime_error("Hy4 GGUF sliding-window layer cannot own an indexer");
@@ -334,7 +336,7 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
         }
         config["num_hidden_layers"] = backbone;
         config["mtp_num_hidden_layers"] = predictors;
-        config["layer_types"] = Metadata(std::move(layers));
+        config["layer_types"] = weights::Metadata(std::move(layers));
         config["sliding_window"] = sliding_window;
         const auto copy_if_present = [&](const char* target, const char* field) {
             if (meta.contains(key(field)))
@@ -356,25 +358,25 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
         config["router_activation"] = number("expert_gating_func");
         config["swiglu_clamp_exp"] = number("swiglu_clamp_exp", 0.0);
         if (meta.contains(key("hyper_connection.count")))
-            config["hyper_connection"] = Metadata{{"streams", integer("hyper_connection.count")},
-                                                  {"epsilon", number("hyper_connection.epsilon")},
-                                                  {"magnitude", number("hyper_connection.magnitude")}};
+            config["hyper_connection"] = weights::Metadata{{"streams", integer("hyper_connection.count")},
+                                                           {"epsilon", number("hyper_connection.epsilon")},
+                                                           {"magnitude", number("hyper_connection.magnitude")}};
         if (meta.contains(key("ple.layers"))) {
-            config["engram"] = Metadata{{"layers", number("ple.layers")},
-                                        {"ngram_size", integer("ple.ngram_size")},
-                                        {"heads_per_ngram", integer("ple.heads_per_ngram")},
-                                        {"row_width", integer("embedding_length_per_layer_input")},
-                                        {"multipliers", number("ple.layer_multipliers")},
-                                        {"head_offsets", number("ple.head_offsets")},
-                                        {"head_vocab_sizes", number("ple.head_vocab_sizes")},
-                                        {"pad_token", integer("engram.pad_token_id")},
-                                        {"token_map", number("engram.token_map")}};
+            config["engram"] = weights::Metadata{{"layers", number("ple.layers")},
+                                                 {"ngram_size", integer("ple.ngram_size")},
+                                                 {"heads_per_ngram", integer("ple.heads_per_ngram")},
+                                                 {"row_width", integer("embedding_length_per_layer_input")},
+                                                 {"multipliers", number("ple.layer_multipliers")},
+                                                 {"head_offsets", number("ple.head_offsets")},
+                                                 {"head_vocab_sizes", number("ple.head_vocab_sizes")},
+                                                 {"pad_token", integer("engram.pad_token_id")},
+                                                 {"token_map", number("engram.token_map")}};
         }
-        config["index_pool"] = Metadata{{"group_size", pool_size},
-                                        {"token_budget", top_k},
-                                        {"select_tail", keep_tail},
-                                        {"key_head_dim", index_width},
-                                        {"num_heads", integer("attention.indexer.head_count")}};
+        config["index_pool"] = weights::Metadata{{"group_size", pool_size},
+                                                 {"token_budget", top_k},
+                                                 {"select_tail", keep_tail},
+                                                 {"key_head_dim", index_width},
+                                                 {"num_heads", integer("attention.indexer.head_count")}};
         if (config["index_pool"]["num_heads"].get<int64_t>() <= 0)
             throw std::runtime_error("invalid Hy4 GGUF indexer head count");
     }
@@ -410,24 +412,24 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
         config["num_hidden_layers"] = plan.execution_layers();
         config["mtp_num_hidden_layers"] = predictors;
         config["mtp_use_dedicated_embeddings"] = shapes.contains("predictor.token_embedding.weight");
-        config["loop"] = Metadata{{"start", first},
-                                  {"end", end},
-                                  {"count", passes},
-                                  {"mhc", Metadata{{"start", start},
-                                                   {"end", stop},
-                                                   {"streams", streams},
-                                                   {"iterations", iterations},
-                                                   {"pre_scale", scale},
-                                                   {"fixed_identity", identity}}}};
-        config["layer_types"] = Metadata::Array{};
+        config["loop"] = weights::Metadata{{"start", first},
+                                           {"end", end},
+                                           {"count", passes},
+                                           {"mhc", weights::Metadata{{"start", start},
+                                                                     {"end", stop},
+                                                                     {"streams", streams},
+                                                                     {"iterations", iterations},
+                                                                     {"pre_scale", scale},
+                                                                     {"fixed_identity", identity}}}};
+        config["layer_types"] = weights::Metadata::Array{};
         auto& layer_types = config["layer_types"].elements();
         for (std::int64_t visit = 0; visit < plan.execution_layers(); ++visit)
             layer_types.push_back(pattern.at(visit).get<bool>() ? "linear_attention" : "full_attention");
         config["rope_parameters"] =
-            Metadata{{"rope_type", number("rope.scaling.type", "default")},
-                     {"factor", number("rope.scaling.factor", 1.0)},
-                     {"original_max_position_embeddings",
-                      number("rope.scaling.original_context_length", config.value("max_position_embeddings", 0))}};
+            weights::Metadata{{"rope_type", number("rope.scaling.type", "default")},
+                              {"factor", number("rope.scaling.factor", 1.0)},
+                              {"original_max_position_embeddings", number("rope.scaling.original_context_length",
+                                                                          config.value("max_position_embeddings", 0))}};
     }
     if (arch == "qwen35" || arch == "qwen4exp" || loop) {
         const auto heads = config.value("num_attention_heads", int64_t{0});
@@ -448,7 +450,7 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
         config["linear_value_head_dim"] = number("ssm.state_size", 128);
         config["linear_num_key_heads"] = number("ssm.group_count", 0);
         config["linear_num_value_heads"] = number("ssm.time_step_rank", 0);
-        Metadata::Array layers;
+        weights::Metadata::Array layers;
         const auto count = config.value("num_hidden_layers", int64_t{0});
         for (int64_t i = 0; i < count; ++i) {
             const auto prefix = "model.block." + std::to_string(i) + ".";
@@ -458,8 +460,8 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
         if (!loop)
             config["layer_types"] = std::move(layers);
         if (arch == "qwen4exp" || (arch == "qwen35" && shapes.contains("vision.patch_embedding.weight"))) {
-            config["rope_parameters"] = Metadata{{"rope_theta", config.at("rope_theta")},
-                                                 {"partial_rotary_factor", config.at("partial_rotary_factor")}};
+            config["rope_parameters"] = weights::Metadata{
+                {"rope_theta", config.at("rope_theta")}, {"partial_rotary_factor", config.at("partial_rotary_factor")}};
             if (const auto sections = number("rope.dimension_sections"); !sections.is_null()) {
                 auto dimensions = sections.get<std::vector<int64_t>>();
                 if (dimensions.size() == 4 && dimensions.back() == 0)
@@ -529,7 +531,7 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
                 config[dst] = meta[key(src.c_str())];
             }
             int64_t ratio = 0;
-            const auto ratios = number("attention.compress_ratios", Metadata::Array{});
+            const auto ratios = number("attention.compress_ratios", weights::Metadata::Array{});
             for (const auto& value : ratios.elements()) {
                 const auto current = value.get<int64_t>();
                 if (current <= 0)
@@ -544,8 +546,8 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
             config["indexer_kv_heads"] = 1;
             config["ple_embed_dim"] = hidden;
             config["split_ngram_parts"] = 1;
-            config["ple_layer_ids"] = Metadata::Array{};
-            const auto ple_layers = number("ple.layers", Metadata::Array{});
+            config["ple_layer_ids"] = weights::Metadata::Array{};
+            const auto ple_layers = number("ple.layers", weights::Metadata::Array{});
             for (const auto& layer : ple_layers.elements())
                 config["ple_layer_ids"].elements().push_back(layer.get<int64_t>() + 1);
             const auto vocab = number("ple.head_vocab_sizes");
@@ -598,7 +600,7 @@ static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shape
     return config;
 }
 
-Metadata gguf_config(const Metadata& meta, const Metadata& shapes, const std::string& arch) {
+weights::Metadata gguf_config(const weights::Metadata& meta, const weights::Metadata& shapes, const std::string& arch) {
     return gguf_config_metadata(meta, shapes, arch);
 }
 

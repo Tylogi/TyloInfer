@@ -19,11 +19,11 @@
 namespace tyloi::weights {
 
 namespace {
-void require_target(Device target) {
-    if (target != Device{} && target != Device(DeviceType::metal))
+void require_target(tensor::Device target) {
+    if (target != tensor::Device{} && target != tensor::Device(tensor::DeviceType::metal))
         throw std::invalid_argument("Metal loader requires CPU or Metal device 0");
 }
-Tensor materialize_weight(Tensor value) {
+tensor::Tensor materialize_weight(tensor::Tensor value) {
     if (value.is_metal()) {
         auto array = metal::as_array(value);
         metal::eval(array);
@@ -33,11 +33,11 @@ Tensor materialize_weight(Tensor value) {
 }
 } // namespace
 
-Tensor Loader::native(const std::string& name) const {
+tensor::Tensor Loader::native(const std::string& name) const {
     require_target(placement.target);
     auto cpu = read_host_value(name);
     if (placement.target.is_cpu()) {
-        Tensor result(std::move(cpu));
+        tensor::Tensor result(std::move(cpu));
         observe_weight(result);
         return result;
     }
@@ -46,8 +46,8 @@ Tensor Loader::native(const std::string& name) const {
     return result;
 }
 
-Tensor Loader::weight(const std::string& name, std::optional<TensorParallelAxis> axis,
-                      const std::vector<TensorParallelSlice>* slices) const {
+tensor::Tensor Loader::weight(const std::string& name, std::optional<TensorParallelAxis> axis,
+                              const std::vector<TensorParallelSlice>* slices) const {
     require_target(placement.target);
     if ((placement.tensor.enabled() && axis != TensorParallelAxis::Mirrored) || slices)
         throw std::invalid_argument("Metal weight loading does not support tensor-parallel slices");
@@ -63,27 +63,27 @@ Tensor Loader::weight(const std::string& name, std::optional<TensorParallelAxis>
     return value;
 }
 
-Tensor Loader::tensor(const std::string& name) const {
+tensor::Tensor Loader::tensor(const std::string& name) const {
     const auto* record = source.find_tensor(name);
     const bool encoded = (!record && is_tq_table(source, name)) || (record && is_quant_dtype(record->dtype));
     if (!encoded) {
         auto value = native(name);
-        if (value.scalar_type() == kFloat16 || value.scalar_type() == kBFloat16)
-            value = ops::contiguous(ops::cast(value, kFloat32));
+        if (value.scalar_type() == tensor::kFloat16 || value.scalar_type() == tensor::kBFloat16)
+            value = ops::contiguous(ops::cast(value, tensor::kFloat32));
         return materialize_weight(std::move(value));
     }
     const auto value = weight(name);
     if (value.dim() != 2)
         throw std::invalid_argument("dense parameter requires a matrix: " + name);
     const auto ids = ops::arange(0, value.size(0), placement.target);
-    return materialize_weight(ops::contiguous(ops::cast(ops::embedding(ids, value), kFloat32)));
+    return materialize_weight(ops::contiguous(ops::cast(ops::embedding(ids, value), tensor::kFloat32)));
 }
 
-Tensor Loader::norm(const std::string& name, std::int64_t width) const {
+tensor::Tensor Loader::norm(const std::string& name, std::int64_t width) const {
     auto value = tensor(name);
     if (value.dim() != 1 || value.size(0) != width)
         throw std::invalid_argument("normalization width mismatch: " + name);
-    return materialize_weight(ops::contiguous(ops::cast(value, kFloat32)));
+    return materialize_weight(ops::contiguous(ops::cast(value, tensor::kFloat32)));
 }
 
 BiasWeight Loader::biased(const std::string& weight_name, const std::string& bias_name) const {
@@ -107,18 +107,18 @@ BiasWeight bias_rows(const BiasWeight& value, std::int64_t begin, std::int64_t c
     return result;
 }
 
-std::vector<Tensor> Loader::group(const std::vector<std::string>& names, std::size_t prefix,
-                                  const std::vector<TensorParallelSlice>* slices, bool) const {
+std::vector<tensor::Tensor> Loader::group(const std::vector<std::string>& names, std::size_t prefix,
+                                          const std::vector<TensorParallelSlice>* slices, bool) const {
     if (names.empty() || prefix > names.size())
         throw std::invalid_argument("invalid projection group");
-    std::vector<Tensor> result;
+    std::vector<tensor::Tensor> result;
     result.reserve(names.size());
     for (const auto& name : names)
         result.push_back(weight(name, std::nullopt, slices));
     return metal::ops::prepare_projection_group(std::move(result));
 }
-std::vector<Tensor> Loader::gate_up(const std::vector<std::string>& names, const Tensor& down, std::size_t prefix,
-                                    bool preserve_boundaries) const {
+std::vector<tensor::Tensor> Loader::gate_up(const std::vector<std::string>& names, const tensor::Tensor& down,
+                                            std::size_t prefix, bool preserve_boundaries) const {
     auto result = group(names, std::min(prefix, names.size()), nullptr, preserve_boundaries);
     if (auto* preparation = metal::MlxKernelPreparation::current();
         preparation && result.size() == 2 && down && down.dim() == 2 && result[0].size(0) == result[1].size(0) &&
@@ -135,15 +135,15 @@ std::vector<Tensor> Loader::gate_up(const std::vector<std::string>& names, const
         });
     return result;
 }
-std::vector<Tensor> pack_projections(std::vector<Tensor> weights, bool, bool) {
+std::vector<tensor::Tensor> pack_projections(std::vector<tensor::Tensor> weights, bool, bool) {
     return metal::ops::prepare_projection_group(std::move(weights));
 }
 
-Tensor Loader::embedding(const std::string& name, bool, std::size_t* host_bytes, EmbeddingMode) const {
+tensor::Tensor Loader::embedding(const std::string& name, bool, std::size_t* host_bytes, EmbeddingMode) const {
     if (host_bytes)
         *host_bytes = 0;
     const auto* record = source.find_tensor(name);
-    Tensor value;
+    tensor::Tensor value;
     if (placement.target.is_metal() &&
         ((!record && is_tq_table(source, name)) || (record && is_quant_dtype(record->dtype)))) {
         value = encoding::load_metal_encoded(source, name, false);
@@ -154,7 +154,7 @@ Tensor Loader::embedding(const std::string& name, bool, std::size_t* host_bytes,
     if (auto* preparation = metal::MlxKernelPreparation::current(); preparation && value.is_metal())
         preparation->collect([&] {
             // Small and buffered index arrays use different Metal argument bindings.
-            for (const auto type : {kFloat16, kBFloat16, kFloat32})
+            for (const auto type : {tensor::kFloat16, tensor::kBFloat16, tensor::kFloat32})
                 for (const int count : {1, 8}) {
                     const std::vector<std::int32_t> indices(count, 0);
                     const auto ids = metal::tensor(mlx::core::array(indices.data(), {1, count}));
@@ -163,7 +163,7 @@ Tensor Loader::embedding(const std::string& name, bool, std::size_t* host_bytes,
         });
     return value;
 }
-Tensor Loader::rows(const std::string& name) const {
+tensor::Tensor Loader::rows(const std::string& name) const {
     if (is_tq_table(source, name))
         return std::make_shared<Rows>(tq_table(source, name));
     const auto& dtype = require_tensor(source, name).dtype;
@@ -173,13 +173,14 @@ Tensor Loader::rows(const std::string& name) const {
         return load_gguf_rows(source, name, true);
     return weight(name);
 }
-Tensor Loader::dense(const std::string& name) const {
+tensor::Tensor Loader::dense(const std::string& name) const {
     const auto& dtype = require_tensor(source, name).dtype;
     if (dtype == "F32" || dtype == "F16" || dtype == "BF16")
         return native(name);
     throw std::invalid_argument("expected a dense parameter: " + name);
 }
-Tensor Loader::experts(const std::string& name, bool, int layer, const std::string& role, bool cpu_offloaded) const {
+tensor::Tensor Loader::experts(const std::string& name, bool, int layer, const std::string& role,
+                               bool cpu_offloaded) const {
     require_target(placement.target);
     if (cpu_offloaded || placement.target.is_cpu())
         throw std::invalid_argument("Metal CPU-offloaded expert banks are not available");
@@ -191,8 +192,8 @@ Tensor Loader::experts(const std::string& name, bool, int layer, const std::stri
         source.drop_file_cache();
     return value;
 }
-Tensor Loader::routed(const std::string& name, int layer, std::int64_t experts, std::int64_t output, std::int64_t input,
-                      const std::string& role) const {
+tensor::Tensor Loader::routed(const std::string& name, int layer, std::int64_t experts, std::int64_t output,
+                              std::int64_t input, const std::string& role) const {
     auto value = this->experts(name, true, layer, role);
     if (value.dim() != 3 || value.size(0) != experts || value.size(1) != output || value.size(2) != input)
         throw std::invalid_argument("routed expert bank shape mismatch: " + name);
@@ -204,8 +205,8 @@ std::size_t Loader::routed_resident_bytes(const std::string& name) const {
         throw std::overflow_error("routed tensor storage is too large: " + name);
     return static_cast<std::size_t>(bytes);
 }
-std::vector<Tensor> Loader::routed_gate_up(const std::string& prefix, int layer, std::int64_t experts,
-                                           std::int64_t width, std::int64_t input, const std::string&) const {
+std::vector<tensor::Tensor> Loader::routed_gate_up(const std::string& prefix, int layer, std::int64_t experts,
+                                                   std::int64_t width, std::int64_t input, const std::string&) const {
     const auto base = prefix + ".experts";
     const auto gate = base + ".gate.weight", up = base + ".up.weight";
     if (has(gate) != has(up))
@@ -218,5 +219,5 @@ std::vector<Tensor> Loader::routed_gate_up(const std::string& prefix, int layer,
 } // namespace tyloi::weights
 
 namespace tyloi::weights {
-Tensor Loader::host(const std::string& name) const { return read_host(name); }
+tensor::Tensor Loader::host(const std::string& name) const { return read_host(name); }
 } // namespace tyloi::weights

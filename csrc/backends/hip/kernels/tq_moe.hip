@@ -1230,17 +1230,11 @@ __global__ void embedding(ProjectionView weight,const ProjectionView* views,cons
 template<int D,bool Pair>void launch_decode(ProjectionView m,ProjectionView up,const void* x,void* y,
     int rows,TqMoeRoutePlan plan,bool routed,float limit,hipStream_t stream) {
     if constexpr(D==0 && Pair) {
-        static const bool pair_shared=[] {
-            const char* value=std::getenv("TYLOINFER_HIP_TQ_PAIR_SHARED");return !value || value[0]!='0';
-        }();
+        constexpr bool pair_shared = true;
         if(pair_shared && plan.tokens==1 && !routed && rows==2304 && m.input_columns==5120 &&
                 m.columns==2 && up.columns==2 && (reinterpret_cast<uintptr_t>(x)&15)==0) {
             decode_pair_shared<<<dim3((rows+3)/4,plan.routes),256,0,stream>>>(m,up,
                 static_cast<const uint16_t*>(x),static_cast<uint16_t*>(y),rows,plan,limit);
-            static const bool log=std::getenv("TYLOINFER_HIP_TQ_PAIR_SHARED_LOG")!=nullptr;
-            static std::atomic_flag logged=ATOMIC_FLAG_INIT;
-            if(log && !logged.test_and_set(std::memory_order_relaxed))
-                std::fprintf(stderr,"native_tq_pair_shared rows=2304 width=5120 wave=64 vector=16\n");
             return;
         }
         // Wider vectors reduce decode-loop iterations on measured expert shapes.
@@ -1262,9 +1256,7 @@ template<bool Pair>int launch(ProjectionView m,ProjectionView up,const void* x,v
         plan.expert_count<1 || int64_t(rows)*plan.expert_count!=m.rows || m.input_columns<1 ||
         dtype<0 || dtype>2 || !std::isfinite(limit) || limit<0 ||
         (Pair && (up.rows!=m.rows || up.input_columns!=m.input_columns)))return int(hipErrorInvalidValue);
-    static const bool cached=[] {const char* value=std::getenv("TYLOINFER_HIP_TQ_PREFILL_DESCRIPTORS");return !value || value[0]!='0';}();
-    static const bool cached_log=std::getenv("TYLOINFER_HIP_TQ_PREFILL_DESCRIPTORS_LOG")!=nullptr;
-    static std::atomic_flag cached_logged=ATOMIC_FLAG_INIT;
+    constexpr bool cached = true;
     if constexpr(Pair) {
         if(cached && dtype==0 && plan.pairs && plan.tile_rows==16 && m.columns==2 && up.columns==2) {
             const bool direct=(m.input_columns&63)==0 && uint64_t(plan.tokens)*m.input_columns*2<=UINT32_MAX;
@@ -1277,12 +1269,9 @@ template<bool Pair>int launch(ProjectionView m,ProjectionView up,const void* x,v
                 }
             else
                 grouped_pair_small_vector<0,true,16,true><<<4096,256,0,stream>>>(m,up,static_cast<const uint16_t*>(x),static_cast<uint16_t*>(y),rows,plan,false,limit);
-            static std::atomic_flag logged=ATOMIC_FLAG_INIT;
-            if(cached_log && !logged.test_and_set(std::memory_order_relaxed))
-                std::fprintf(stderr,"native_tq_small_pair parallel_roles=%d async_eligible=%d threads=%d full_tiles=%d prepared=%d pipeline=0\n",direct?2:1,int(direct),direct?512:256,int(direct && (rows&63)==0),int(direct && (rows&63)==0));
             return int(hipGetLastError());
         }
-        static const bool parallel=[] {const char* value=std::getenv("TYLOINFER_HIP_TQ_GROUPED_PAIR_PARALLEL");return !value || value[0]!='0';}();
+        constexpr bool parallel = true;
         if(parallel && dtype==0 && plan.pairs && plan.tile_rows==64 && m.columns==2 && up.columns==2) {
             if(cached) {
                 if((m.input_columns&63)==0 && uint64_t(plan.tokens)*m.input_columns*2<=UINT32_MAX)
@@ -1290,22 +1279,13 @@ template<bool Pair>int launch(ProjectionView m,ProjectionView up,const void* x,v
                     if((rows&63)==0)
                         {
                             grouped_parallel_pair_prepared<64,true,true,true><<<4096,512,0,stream>>>(m,up,static_cast<const uint16_t*>(x),static_cast<uint16_t*>(y),rows,plan,limit);
-                            static std::atomic_flag prepared_logged=ATOMIC_FLAG_INIT;
-                            if(cached_log && !prepared_logged.test_and_set(std::memory_order_relaxed))
-                                std::fprintf(stderr,"native_tq_raw_prefetch bm=64 pipeline=1 compressed=1\n");
                         }
                     else
                         grouped_parallel_pair_cached<64,true><<<4096,512,0,stream>>>(m,up,static_cast<const uint16_t*>(x),static_cast<uint16_t*>(y),rows,plan,limit);
                 }
                 else
                     grouped_parallel_pair_cached<64><<<4096,512,0,stream>>>(m,up,static_cast<const uint16_t*>(x),static_cast<uint16_t*>(y),rows,plan,limit);
-                if(cached_log && !cached_logged.test_and_set(std::memory_order_relaxed))
-                    std::fprintf(stderr,"native_tq_prefill_descriptors cached_rows=2 bits=2,3\n");
             } else grouped_parallel_pair<64><<<4096,512,0,stream>>>(m,up,static_cast<const uint16_t*>(x),static_cast<uint16_t*>(y),rows,plan,limit);
-            static const bool log=std::getenv("TYLOINFER_HIP_TQ_GROUPED_PAIR_PARALLEL_LOG")!=nullptr;
-            static std::atomic_flag logged=ATOMIC_FLAG_INIT;
-            if(log && !logged.test_and_set(std::memory_order_relaxed))
-                std::fprintf(stderr,"native_tq_grouped_parallel_pair bm=64 threads=512\n");
             return int(hipGetLastError());
         }
     }
@@ -1317,24 +1297,16 @@ template<bool Pair>int launch(ProjectionView m,ProjectionView up,const void* x,v
             if(plan.tile_rows==64){
                 if((m.input_columns&63)==0 && uint64_t(plan.tokens)*(routed?plan.routes:1)*m.input_columns*2<=UINT32_MAX){CACHED(64,true);}
                 else{CACHED(64,false);}
-                static std::atomic_flag swizzle_logged=ATOMIC_FLAG_INIT;
-                if(cached_log && !swizzle_logged.test_and_set(std::memory_order_relaxed))
-                    std::fprintf(stderr,"native_tq_down_swizzle bm=64 granule=4 input_swizzle=1 async_eligible=1\n");
             }else if(plan.tile_rows==32){CACHED(32,false);}
             else if((m.input_columns&63)==0 && uint64_t(plan.tokens)*(routed?plan.routes:1)*m.input_columns*2<=UINT32_MAX){
                 CACHED(16,true);
-                static std::atomic_flag small_logged=ATOMIC_FLAG_INIT;
-                if(cached_log && !small_logged.test_and_set(std::memory_order_relaxed))
-                    std::fprintf(stderr,"native_tq_small_down bm=16 input_swizzle=1 async_eligible=1\n");
             }else{CACHED(16,false);}
             #undef CACHED
             #undef CACHED_FULL
-            if(cached_log && !cached_logged.test_and_set(std::memory_order_relaxed))
-                std::fprintf(stderr,"native_tq_prefill_descriptors cached_rows=2 bits=2,3\n");
             return int(hipGetLastError());
         }
     }
-    static const bool uniform=[] {const char* value=std::getenv("TYLOINFER_HIP_TQ_GROUPED_BLOCK2");return !value || value[0]!='0';}();
+    constexpr bool uniform = true;
     #define GROUP(D,M,U) grouped<D,Pair,M,U><<<4096,256,0,stream>>>(m,up,static_cast<const S<D>*>(x),static_cast<S<D>*>(y),rows,plan,routed,limit)
     #define TILES(D,U) if(plan.tile_rows==64){GROUP(D,64,U);}else if(plan.tile_rows==32){GROUP(D,32,U);}else{GROUP(D,16,U);}
     #define RUN(D) \
@@ -1346,12 +1318,6 @@ template<bool Pair>int launch(ProjectionView m,ProjectionView up,const void* x,v
     #undef RUN
     #undef TILES
     #undef GROUP
-    if(plan.pairs && dtype==0 && uniform) {
-        static const bool log=std::getenv("TYLOINFER_HIP_TQ_GROUPED_BLOCK2_LOG")!=nullptr;
-        static std::atomic_flag logged=ATOMIC_FLAG_INIT;
-        if(log && !logged.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr,"native_tq_grouped_block2 uniform_rows=64 bits=2\n");
-    }
     return int(hipGetLastError());
 }
 }
@@ -1427,11 +1393,7 @@ extern "C" int mfq_tq_embedding_rows_hip(const ProjectionView* views,int count,i
 
 extern "C" uint64_t mfq_tq_moe_wide128_workspace(ProjectionView g,ProjectionView u,int rows,
  TqMoeRoutePlan plan,int dtype,float limit){
- static const bool enabled=[] {
-  const char*a=std::getenv("TYLOINFER_HIP_TQ_PREFILL_DESCRIPTORS"),*b=std::getenv("TYLOINFER_HIP_TQ_GROUPED_PAIR_PARALLEL");
-  return (!a||a[0]!='0')&&(!b||b[0]!='0');
- }();
- if(!enabled||dtype!=0||limit!=0.f||rows!=640||plan.tokens!=4096||plan.routes!=10||plan.expert_count!=512||
+ if(dtype!=0||limit!=0.f||rows!=640||plan.tokens!=4096||plan.routes!=10||plan.expert_count!=512||
   plan.tile_rows!=64||plan.expert_offset||!plan.pairs||!plan.bounds||!plan.tiles||!plan.experts||
   g.columns!=2||u.columns!=2||g.input_columns!=2560||u.input_columns!=2560||g.rows!=512*640||u.rows!=g.rows)return 0;
  int device=0;if(hipGetDevice(&device)!=hipSuccess||!mfq_tq_prefill_f32_supported(device))return 0;

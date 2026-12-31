@@ -193,7 +193,7 @@ bool CapturedGraph::wait_ms(int timeout_ms) const {
         // Keep short graph waits on the serving thread without an OS reschedule.
         // The deadline remains wall-clock based even when a device stops progressing.
         for (int pause = 0; pause < 64; ++pause)
-            cpu::spin_pause();
+            memory::spin_pause();
     }
 }
 void GraphRegistry::begin(std::uint64_t identity, int tokens) {

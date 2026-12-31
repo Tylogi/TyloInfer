@@ -48,23 +48,18 @@
 #include "engine/tensor/encoding/dense/blob.h"
 #include "engine/weights/moe/spec.h"
 
-#include <numeric>
-#include <atomic>
-#include <limits>
-#include <iostream>
-#include <unordered_map>
 
 namespace tyloi::cuda::test {
 
-void RoutedLoaderSource::add_dense(std::string name, const DenseTensor& data) {
+void RoutedLoaderSource::add_dense(std::string name, const tensor::DenseTensor& data) {
     if (!data.data_ptr())
         throw std::runtime_error("Routed loader fixture tensor has no CPU storage");
     auto shape = data.sizes().vec();
-    const auto header = dense::prefix(shape);
+    const auto header = encoding::dense::prefix(shape);
     Bytes bytes(header.size() + data.nbytes());
     std::memcpy(bytes.data(), header.data(), header.size());
     std::memcpy(bytes.data() + header.size(), data.data_ptr(), data.nbytes());
-    add(std::move(name), data.scalar_type() == kFloat16 ? "F16" : "F32", std::move(shape), std::move(bytes));
+    add(std::move(name), data.scalar_type() == tensor::kFloat16 ? "F16" : "F32", std::move(shape), std::move(bytes));
 }
 
 void RoutedLoaderSource::add(std::string name, const std::string& dtype, std::vector<std::int64_t> shape, Bytes bytes) {
@@ -73,8 +68,8 @@ void RoutedLoaderSource::add(std::string name, const std::string& dtype, std::ve
 }
 const std::vector<std::filesystem::path>& RoutedLoaderSource::source_paths() const noexcept { return paths_; }
 const std::unordered_map<std::string, std::string>& RoutedLoaderSource::metadata() const noexcept { return metadata_; }
-const std::vector<TensorMetadata>& RoutedLoaderSource::tensors() const noexcept { return records_; }
-const TensorMetadata* RoutedLoaderSource::find_tensor(std::string_view name) const noexcept {
+const std::vector<weights::TensorMetadata>& RoutedLoaderSource::tensors() const noexcept { return records_; }
+const weights::TensorMetadata* RoutedLoaderSource::find_tensor(std::string_view name) const noexcept {
     for (const auto& record : records_)
         if (record.name == name)
             return &record;
@@ -101,7 +96,8 @@ std::vector<std::byte> RoutedLoaderSource::read_asset(std::string_view) const {
     throw std::out_of_range("routed Loader fixture has no assets");
 }
 
-void verify_routed_host_only_budget(Device device, const std::shared_ptr<TqTable>& table, Executor& executor) {
+void verify_routed_host_only_budget(tensor::Device device, const std::shared_ptr<encoding::TqTable>& table,
+                                    Executor& executor) {
     const auto require = [](bool value, const char* message) {
         if (!value)
             throw std::runtime_error(message);
@@ -146,7 +142,7 @@ void verify_routed_host_only_budget(Device device, const std::shared_ptr<TqTable
         bool rejected = false;
         try {
             (void)add(cache, existing ? 1 : 4096, false);
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             rejected = true;
         }
         require(rejected, "host-only registration exceeded its RAM budget");
@@ -190,7 +186,7 @@ void verify_routed_host_only_budget(Device device, const std::shared_ptr<TqTable
     // publication asks the common cache to materialize its fixed CPU payload.
     const auto wire = std::make_shared<RoutedLoaderSource::Bytes>(table->slice_rows(0, 256));
     const auto fail_read = std::make_shared<std::atomic_bool>(false);
-    const auto segment = std::make_shared<TqRows>(
+    const auto segment = std::make_shared<encoding::TqRows>(
         wire->size(), [wire, fail_read](std::uint64_t offset, std::byte* output, std::size_t bytes) {
             if (fail_read->load(std::memory_order_relaxed))
                 throw std::runtime_error("host-only injected TQ failure");
@@ -198,9 +194,9 @@ void verify_routed_host_only_budget(Device device, const std::shared_ptr<TqTable
                 throw std::out_of_range("host-only TQ fixture source bounds");
             std::memcpy(output, wire->data() + offset, bytes);
         });
-    const auto source = std::make_shared<TqTable>(std::vector{segment}, 256, 256, wire->size());
+    const auto source = std::make_shared<encoding::TqTable>(std::vector{segment}, 256, 256, wire->size());
     source->prepare_routed_metadata();
-    const auto bytes = (::tq_image_bytes(source->expert_layout(0, 256)) + 15) & ~std::size_t{15};
+    const auto bytes = (weights::tq_image_bytes(source->expert_layout(0, 256)) + 15) & ~std::size_t{15};
     auto cache = std::make_shared<weights::RoutedExpertCache>(bytes, bytes, 0);
     auto tq = std::make_shared<TqCache>(cache, executor.tq());
     fail_read->store(true, std::memory_order_relaxed);
@@ -223,7 +219,7 @@ void verify_routed_host_only_budget(Device device, const std::shared_ptr<TqTable
             "TQ host-only publication retry retained an empty bank or permanent GPU views");
 }
 
-void verify_late_residency(Device device, Executor& executor) {
+void verify_late_residency(tensor::Device device, Executor& executor) {
     constexpr std::size_t bytes = 2 * 128 * sizeof(block_q8_0);
     for (bool automatic : {true, false}) {
         RoutedLoaderSource source;
@@ -280,7 +276,7 @@ void verify_late_residency(Device device, Executor& executor) {
     }
 }
 
-void verify_optional_source_registration(Device device, Executor& executor) {
+void verify_optional_source_registration(tensor::Device device, Executor& executor) {
     const auto require = [](bool value, const char* message) {
         if (!value)
             throw std::runtime_error(message);
@@ -317,7 +313,7 @@ void verify_optional_source_registration(Device device, Executor& executor) {
             auto images = cache->prepare(*bank, ids);
             images.wait_for_uploads();
             for (std::size_t i = 0; i < ids.size(); ++i) {
-                const auto image = images.images.at(i).to(kCPU);
+                const auto image = images.images.at(i).to(tensor::kCPU);
                 require(image.data_ptr<std::uint8_t>()[0] == 0x40 + i &&
                             image.data_ptr<std::uint8_t>()[image_bytes - 1] == 0x40 + i,
                         "optional source commit changed cached image bytes");
@@ -335,10 +331,9 @@ void verify_optional_source_registration(Device device, Executor& executor) {
     }
 }
 
-void verify_required_source_registration(Residency& owner,
-                                         const std::shared_ptr<weights::RoutedExpertCache>& storage,
-                                         std::span<const weights::RoutedExpertBank* const> old_banks, Device device,
-                                         Executor& executor) {
+void verify_required_source_registration(Residency& owner, const std::shared_ptr<weights::RoutedExpertCache>& storage,
+                                         std::span<const weights::RoutedExpertBank* const> old_banks,
+                                         tensor::Device device, Executor& executor) {
     const auto require = [](bool value, const char* message) {
         if (!value)
             throw std::runtime_error(message);
@@ -391,7 +386,7 @@ void verify_required_source_registration(Residency& owner,
         auto images = storage->prepare(*late, ids);
         images.wait_for_uploads();
         for (std::size_t i = 0; i < ids.size(); ++i) {
-            const auto value = images.images.at(i).to(kCPU);
+            const auto value = images.images.at(i).to(tensor::kCPU);
             require(value.data_ptr<std::uint8_t>()[0] == 0x70 + i && value.data_ptr<std::uint8_t>()[4095] == 0x70 + i,
                     "late source changed resident image bytes");
         }
@@ -450,7 +445,7 @@ void verify_required_source_registration(Residency& owner,
         auto registration = owner.begin_source_registration();
         auto excess = add("late.no-room", std::make_shared<std::atomic_size_t>(0), allow, host_budget + 1);
         registration.commit();
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         failed = true;
     }
     require(failed && storage->cache_demand() == capacity_demand && storage->uncovered_bytes(device) == 0,
@@ -468,11 +463,11 @@ void verify_required_source_registration(Residency& owner,
     require(failed && reads->load() == before_read, "new source transaction allowed an old required source miss");
 }
 
-void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Executor& executor) {
+void verify_routed_loader_integration(const std::shared_ptr<encoding::TqTable>& table, Executor& executor) {
     constexpr int width = 256, experts = 4, routes = 2;
     using Bytes = RoutedLoaderSource::Bytes;
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     const std::string prefix = "model.block.0.mlp.";
     const auto require = [](bool value, const char* message) {
         if (!value)
@@ -518,10 +513,10 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                 std::memcpy(wire.data(), "RTQEXP01", 8);
                 for (const auto [offset, value] : std::array<std::pair<int, int>, 5>{
                          {{8, 1}, {12, experts}, {16, outputs}, {20, columns}, {24, 16}}})
-                    TqLayout::integer(wire.data() + offset, value, 4);
+                    encoding::TqLayout::integer(wire.data() + offset, value, 4);
                 for (int expert = 0; expert < experts; ++expert) {
-                    TqLayout::integer(wire.data() + 64 + expert * 16, wire.size(), 8);
-                    TqLayout::integer(wire.data() + 72 + expert * 16, images[expert].size(), 8);
+                    encoding::TqLayout::integer(wire.data() + 64 + expert * 16, wire.size(), 8);
+                    encoding::TqLayout::integer(wire.data() + 72 + expert * 16, images[expert].size(), 8);
                     wire.insert(wire.end(), images[expert].begin(), images[expert].end());
                 }
                 source.add(name, "TQ", shape, std::move(wire));
@@ -547,10 +542,10 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
             add_bank("up", test.gate_up[1], width);
         }
         add_bank("down", test.down, width);
-        const auto host = TensorOptions{}.device(kCPU).dtype(kFloat16);
+        const auto host = tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat16);
         for (const auto* role : {"gate", "up", "down"})
             source.add_dense(prefix + "shared_expert." + role + ".weight", cuda::full({width, width}, .01, host));
-        auto router = cuda::empty({experts, width}, host.dtype(kFloat32));
+        auto router = cuda::empty({experts, width}, host.dtype(tensor::kFloat32));
         if (test.grouped_wave) {
             router.zero_();
             const std::array<std::array<int, 2>, 3> routed{{{1, 2}, {0, 2}, {0, 1}}};
@@ -609,8 +604,9 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
             // The public request owns this journal. GPU cache demand and
             // budget can both be zero while fixed CPU routes still need heat.
             storage->resize(0);
-            const auto ids =
-                cuda::tensor(std::vector<std::int32_t>{0}, TensorOptions{}.device(kCPU).dtype(kInt32)).reshape({1, 1});
+            const auto ids = cuda::tensor(std::vector<std::int32_t>{0},
+                                          tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32))
+                                 .reshape({1, 1});
             require(storage->budget() == 0 && storage->cache_demand() == 0 && storage->has_streamed_sources(),
                     "host-only public route fixture must have no GPU cache demand");
             for (const int completion : {0, 1, 2}) {
@@ -646,7 +642,7 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
             verify_host_only();
             require(storage->streamed_bytes() == startup_uploads, "startup uploaded unselected host-only experts");
         }
-        DenseTensor loan_expected;
+        tensor::DenseTensor loan_expected;
         for (const int tokens : test.offloaded ? std::vector<int>{1, 3, 64} : std::vector<int>{3, 64}) {
             const bool check_deferred = test.offloaded && tokens == 3 && test.gate_up.size() == 2 &&
                                         test.gate_up[0] == 1 && test.gate_up[1] == 1 && test.down == 1;
@@ -661,8 +657,8 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                 input.narrow(0, 54, 10).narrow(1, 2, 1).fill_(.125);
             }
             auto project = executor.projector(Executor::current_ffn());
-            const auto selected =
-                tyloi::ops::topk(Tensor(project.run(model.router, input.to(kFloat32))), routes, model.routing);
+            const auto selected = tyloi::ops::topk(
+                tensor::Tensor(project.run(model.router, input.to(tensor::kFloat32))), routes, model.routing);
             const auto ids = selected.ids.dense(), scores = selected.weights.dense();
             const auto host_ids = ids.cpu();
             std::vector<std::int32_t> unique(host_ids.data_ptr<std::int32_t>(),
@@ -679,16 +675,16 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                 packed = cuda::cat({packed, project.run(model.gate_up[1], input, ids)}, -1).contiguous();
             const auto hidden = moe_swiglu_split_cuda(packed);
             const auto expected = (moe_weighted_reduce_cuda(project.run(model.down, hidden, ids), scores) +
-                                   models::mlp(model.shared, Tensor(input)).dense())
-                                      .to(kFloat32)
+                                   models::mlp(model.shared, tensor::Tensor(input)).dense())
+                                      .to(tensor::kFloat32)
                                       .cpu();
             if (test.offloaded && tokens == 1)
                 loan_expected = expected;
             float expected_peak = 0;
             for (std::int64_t i = 0; i < expected.numel(); ++i)
                 expected_peak = std::max(expected_peak, std::abs(expected.data_ptr<float>()[i]));
-            const auto check_output = [&](const DenseTensor& output) {
-                const auto actual = output.to(kFloat32).cpu();
+            const auto check_output = [&](const tensor::DenseTensor& output) {
+                const auto actual = output.to(tensor::kFloat32).cpu();
                 require(actual.sizes() == expected.sizes(), "Loader/model/FFN output shape differs");
                 for (std::int64_t i = 0; i < expected.numel(); ++i)
                     require(std::isfinite(actual.data_ptr<float>()[i]) &&
@@ -714,13 +710,13 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                 const auto host_ids = ids.cpu();
                 for (int expert = 0; expert < experts; ++expert)
                     require(std::abs(heat.scores[expert] -
-                                     engine::expert_prefill_usage(
+                                     weights::expert_prefill_usage(
                                          std::count(host_ids.data_ptr<std::int32_t>(),
                                                     host_ids.data_ptr<std::int32_t>() + host_ids.numel(), expert),
                                          tokens)) < 1e-6f,
                             "Loader/model route heat differs");
             };
-            const auto run = [&] { return models::moe(model, Tensor(input)).dense(); };
+            const auto run = [&] { return models::moe(model, tensor::Tensor(input)).dense(); };
             const auto check_request = [&](auto work, bool replay = false) {
                 const auto reads = source.reads();
                 const auto transferred = storage->streamed_bytes();
@@ -785,8 +781,8 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                     const auto* down = model.down.representation<GgmlExpertBank>();
                     require(gate != nullptr, "mixed Loader grouped fixture lost its GGUF gate");
                     const auto available = [&](const GgmlExpertBank* bank) {
-                        return bank &&
-                               gguf::grouped_routed_scratch(bank->image, 54, kFloat16, device.index).has_value();
+                        return bank && gguf::grouped_routed_scratch(bank->image, 54, tensor::kFloat16, device.index)
+                                           .has_value();
                     };
                     require(calls("moe.prefill.grouped_projection") == int(available(gate)) + int(available(down)),
                             "mixed Loader did not execute the available wave-wide math in each role");
@@ -846,9 +842,9 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
             const std::array<std::uint16_t, experts> ranks{3, 2, 1, 0};
             const std::array<std::int64_t, 2> selected{3, 2};
             const std::array<std::size_t, experts> counts{0, 0, 1, 1};
-            const auto sample =
-                cuda::tensor(std::vector<std::int32_t>{3, 2}, TensorOptions{}.device(kCPU).dtype(kInt32))
-                    .reshape({1, 2});
+            const auto sample = cuda::tensor(std::vector<std::int32_t>{3, 2},
+                                             tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32))
+                                    .reshape({1, 2});
             const std::array request_rows{1};
             weights::PrefillRouteJournal journal(request_rows);
             storage->attach_prefill(journal);
@@ -915,7 +911,7 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                 throw;
             }
             storage->restore_decode(device, 0, true);
-            const auto after_loan = models::moe(model, Tensor(cuda::full({1, width}, .0125, options))).dense();
+            const auto after_loan = models::moe(model, tensor::Tensor(cuda::full({1, width}, .0125, options))).dense();
             resident_overlap_detail::close(after_loan, loan_expected);
             executor.drain();
             require(storage->resident_bytes() <= 4096 && storage->cache_demand() == 4096 &&
@@ -935,7 +931,7 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
             const auto permanent = metric("routed_permanent_expert_bytes");
             const auto source_reads = metric("ssd_expert_bytes_read");
             const auto old_id = down_images->source_id;
-            std::array<std::weak_ptr<const TensorImpl>, 2> retired;
+            std::array<std::weak_ptr<const tensor::TensorImpl>, 2> retired;
             std::array<std::uint32_t, 2> rolled_back{};
             std::shared_ptr<TqCache> tq;
             std::uint64_t retired_tq = 0;

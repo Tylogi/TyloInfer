@@ -4,12 +4,9 @@
 #include "attention_window_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
-#include "engine/backends/cuda/native/env.h"
 
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -21,54 +18,36 @@ namespace tb = ::tyloi::cuda;
 using attention_window::data;
 
 void gdn_core_q8_case() {
-    const auto set_tiles = [](const char* value) {
-#ifdef _WIN32
-        _putenv_s("TYLOINFER_GDN_DECODE_TILES", value ? value : "");
-#else
-        if (value)
-            setenv("TYLOINFER_GDN_DECODE_TILES", value, 1);
-        else
-            unsetenv("TYLOINFER_GDN_DECODE_TILES");
-#endif
-    };
-    const auto* old_tiles = tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES");
-    const std::optional<std::string> saved_tiles = old_tiles ? std::optional<std::string>(old_tiles) : std::nullopt;
-    struct RestoreTiles {
-        const decltype(set_tiles)& set;
-        const std::optional<std::string>& saved;
-        ~RestoreTiles() { set(saved ? saved->c_str() : nullptr); }
-    } restore_tiles{set_tiles, saved_tiles};
-    const auto bits = [](const tyloi::DenseTensor& a, const tyloi::DenseTensor& b, const char* label) {
+    const auto bits = [](const tensor::DenseTensor& a, const tensor::DenseTensor& b, const char* label) {
         const auto x = a.cpu().contiguous(), y = b.cpu().contiguous();
         if (x.sizes() != y.sizes() || x.scalar_type() != y.scalar_type() ||
             std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()))
             throw std::runtime_error(label);
     };
     int checked = 0;
-    for (const char* tiles : {"1", "2", "4"})
+    for (const bool inplace : {false, true})
         for (int width : {32, 64, 128})
             for (bool half : {false, true})
                 for (bool output_half : {false, true})
                     for (bool transpose : {false, true}) {
                         const bool snapshot = (half != output_half) != transpose;
-                        set_tiles(tiles);
                         const int batch = width == 64 ? 2 : 1, nk = 2, nv = 6, channels = (2 * nk + nv) * width;
-                        const bool tiled = half, silu = output_half, inplace = *tiles != '1';
-                        const auto dtype = half ? tyloi::kFloat16 : tyloi::kFloat32;
+                        const bool tiled = half, silu = output_half;
+                        const auto dtype = half ? tensor::kFloat16 : tensor::kFloat32;
                         auto qkv = data({batch, 1, channels + 17}, 491, .4f).to(dtype).narrow(2, 0, channels);
                         auto gate = data({batch, 1, nv * width + 13}, 492, 2.f)
-                                        .to(half ? tyloi::kFloat32 : tyloi::kFloat16)
+                                        .to(half ? tensor::kFloat32 : tensor::kFloat16)
                                         .narrow(2, 0, nv * width);
                         auto alpha = data({batch, 1, nv + 3}, 493, .3f).to(gate.scalar_type()).narrow(2, 0, nv);
                         auto beta = data({batch, 1, nv + 3}, 494, .3f).to(gate.scalar_type()).narrow(2, 0, nv);
-                        auto initial_conv = data({batch, 3, channels}, 495, .3f).to(tyloi::kFloat32),
-                             initial_state = data({batch, nv, width, width}, 496, .1f).to(tyloi::kFloat32);
+                        auto initial_conv = data({batch, 3, channels}, 495, .3f).to(tensor::kFloat32),
+                             initial_state = data({batch, nv, width, width}, 496, .1f).to(tensor::kFloat32);
                         auto conv = initial_conv.clone(), state = initial_state.clone();
                         auto reference_conv = initial_conv.clone(), reference_state = initial_state.clone();
-                        auto weight = data({channels, 1, 4}, 497, .2f).to(tyloi::kFloat32),
-                             bias = data({nv}, 498, .1f).to(tyloi::kFloat32),
-                             a = data({nv}, 499, .2f).to(tyloi::kFloat32),
-                             norm = data({width}, 500, 1.3f).to(tyloi::kFloat32);
+                        auto weight = data({channels, 1, 4}, 497, .2f).to(tensor::kFloat32),
+                             bias = data({nv}, 498, .1f).to(tensor::kFloat32),
+                             a = data({nv}, 499, .2f).to(tensor::kFloat32),
+                             norm = data({width}, 500, 1.3f).to(tensor::kFloat32);
                         auto workspace = tb::zeros({batch, nv, width + 1}, state.options()),
                              reference_workspace = tb::zeros_like(workspace);
                         auto saved_conv = tb::empty_like(conv), saved_state = tb::empty_like(state);
@@ -94,17 +73,17 @@ void gdn_core_q8_case() {
                             reference_state.copy_(initial_state);
                             reference_workspace.zero_();
                         };
-                        std::vector<tyloi::DenseTensor> actual;
+                        std::vector<tensor::DenseTensor> actual;
                         DecodeWindow graph(mfq_current_cuda_stream());
                         tyloi::cuda::test::capture_test_window(
                             graph, [&] { actual = decode(true); }, reset, [&] { actual.clear(); });
-                        const int repeats = width == 128 && *tiles == '4' ? 3 : 1;
+                        const int repeats = width == 128 && inplace ? 3 : 1;
                         for (int replay = 0; replay < repeats; ++replay) {
                             reset();
                             qkv.copy_(data(qkv.sizes().vec(), 501 + replay, .3f).to(dtype));
                             const auto expected = decode(false);
                             auto prepared = tb::empty({int64_t(batch * tyloi::cuda::gguf::q8_row_bytes(nv * width))},
-                                                      qkv.options().dtype(tyloi::kUInt8));
+                                                      qkv.options().dtype(tensor::kUInt8));
                             if (output_half)
                                 tyloi::cuda::gguf::quantize_input_f16(expected[0].data_ptr(), batch, nv * width,
                                                                       prepared.data_ptr(), mfq_current_cuda_stream());

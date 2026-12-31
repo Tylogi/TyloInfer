@@ -4,7 +4,7 @@ import { selectRuntime } from '@contracts/format/runtime';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../api/client';
 import { cached, invalidateNativeState, nativeStatus, modelObjects } from '../api/state';
-import { canonicalJson, inspect, modelsApi } from '../api/models';
+import { canonicalJson, inspect, modelsApi, nativeLoadOptions } from '../api/models';
 import { getOperation, operationList, startOperation } from '../api/operations';
 import { resolveRuntimeHero } from '@ui/features/runtime/runtimeHeroState';
 import { runtimeApi } from '../api/runtime';
@@ -329,13 +329,7 @@ it.each(['metal', 'cuda'])('normalizes relative KV on %s for preview and load', 
     return base(path, method, body);
   };
   expect(await runtimeApi.runtimeStatus()).toMatchObject({ backend, runtime_state: 'idle' });
-  const plan = await modelsApi.modelLoadPlan(model.id, {
-    precision: 8,
-    preallocate: false,
-    reserve: 10,
-    streamed_jev: false,
-  });
-  expect(plan.precisions).toEqual(backend === 'cuda' ? [8] : []);
+  await modelsApi.loadPlan(model.id, await nativeLoadOptions(model.id, { kvQuantizationBits: 8 }));
   const accepted = await modelsApi.loadModel(model.name);
   await vi.waitFor(async () =>
     expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'),
@@ -360,13 +354,10 @@ it('does not request a persistent KV format for a D1 decision worker', async () 
     if (path.endsWith('/load')) return { ...model, state: 'loaded' };
     return base(path, method, body);
   };
-  const preview = await modelsApi.modelLoadPlan('model-a', {
-    precision: 8,
-    preallocate: true,
-    reserve: 10,
-    streamed_jev: false,
-  });
-  expect(preview.precisions).toEqual([]);
+  await modelsApi.loadPlan(
+    'model-a',
+    await nativeLoadOptions('model-a', { kvQuantizationBits: 8 }),
+  );
   const accepted = await modelsApi.loadModel('Sample');
   await vi.waitFor(async () =>
     expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'),
@@ -450,14 +441,11 @@ it('uses the same encoded QSA precision for the load preview and actual loading'
     if (path.endsWith('/load')) return { ...model, state: 'loaded' };
     return base(path, method, body);
   };
-  const preview = await modelsApi.modelLoadPlan('model-a', {
-    context_size: 262144,
-    precision: 8,
-    preallocate: true,
-    reserve: 10,
-    streamed_jev: false,
-  });
-  expect(preview).toMatchObject({ context_size: 262144, precision: 8 });
+  const preview = await modelsApi.loadPlan(
+    'model-a',
+    await nativeLoadOptions('model-a', { contextSize: 262144, kvQuantizationBits: 8 }),
+  );
+  expect(preview).toMatchObject({ contextSize: 262144, precision: 8 });
   const accepted = await modelsApi.loadModel('Sample', 262144, 'auto', {
     context_management: { precision: 8, vram_preallocated: false },
   });
@@ -589,7 +577,16 @@ it('clears an explicit null context and uses INT8 when no precision is selected'
     if (path.endsWith('/load')) return { ...saved, state: 'loaded' };
     return base(path, method, body);
   };
-  await modelsApi.modelLoadPlan('model-a', { reserve: 10, preallocate: true, streamed_jev: true });
+  await modelsApi.loadPlan(
+    'model-a',
+    await nativeLoadOptions('model-a', {
+      automaticContext: true,
+      kvQuantizationBits: 8,
+      streamLayerWeights: true,
+      reservePercent: 10,
+      kvVramPreallocated: true,
+    }),
+  );
   const accepted = await modelsApi.loadModel('Sample', null, 'auto', {
     jev_weights: 'stream',
     context_management: { precision: null, reserve_percent: 10, vram_preallocated: true },
@@ -681,25 +678,23 @@ it('keeps ordinary KV quantization on the ordinary native option', async () => {
     settings: {},
   };
   vi.spyOn(modelObjects, 'analysis').mockResolvedValue(analysisWithoutQsa);
-  const plan = vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue(loadPlan);
+  const base = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/load-plan')) return loadPlan;
+    return base(path, method, body);
+  };
   const { signal } = new AbortController();
-  await modelsApi.modelLoadPlan(
+  await modelsApi.loadPlan(
     'model-a',
-    { precision: 8, preallocate: false, reserve: 10, streamed_jev: false },
+    await nativeLoadOptions('model-a', { kvQuantizationBits: 8 }),
     signal,
   );
-  expect(plan).toHaveBeenCalledWith(
-    'model-a',
-    expect.objectContaining({ kvQuantizationBits: 8 }),
-    signal,
-  );
-  expect(itemAt(plan.mock.calls, 0)[1]).not.toHaveProperty('qsaMode');
+  const planCall = calls.find((call) => call.path.endsWith('/load-plan'));
+  expect(planCall?.body).toMatchObject({ kvQuantizationBits: 8 });
+  expect(field(planCall?.body, 'qsaMode')).toBeUndefined();
 });
 
-it.each([
-  [true, 262144],
-  [false, 32768],
-])('uses the displayed default context for sparse=%s', async (sparse, contextSize) => {
+it.each([true, false])('uses native defaults for sparse=%s', async (sparse) => {
   const base = handler;
   handler = (path, method, body) => {
     if (path === '/api/models/model-a/analysis')
@@ -716,7 +711,6 @@ it.each([
     expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded');
   });
   expect(calls.find((c) => c.path.endsWith('/load'))?.body).toMatchObject({
-    contextSize,
     ...(sparse ? { qsaMode: 'affine8', kvPlacement: 'auto_ssd' } : { kvQuantizationBits: 8 }),
   });
 });
@@ -1134,26 +1128,6 @@ it('separates repository metadata for different server instances on the same add
   setApiServerInstance(source);
   expect((await read()).description).toBe('second');
   expect(calls).toHaveLength(2);
-});
-
-it.each([
-  [undefined, null],
-  ['model_context_limit', 'model_limit'],
-  ['device_memory_unavailable', 'memory_unavailable'],
-  ['kv_memory_insufficient', 'memory_limit'],
-  ['unknown', null],
-])('maps native plan reason %s to %s', async (reason, expected) => {
-  const base = handler;
-  handler = (path, method, body) =>
-    path.endsWith('/load-plan')
-      ? { contextSize: 512, cacheMode: 'legacy', usable: !reason, reason }
-      : base(path, method, body);
-  const result = await modelsApi.modelLoadPlan(model.id, {
-    reserve: 10,
-    preallocate: false,
-    streamed_jev: false,
-  });
-  expect(result.reason).toBe(expected);
 });
 
 it.each([false, true])(

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { version } from './package.json';
 
 const webRoot = new URL('./app/web/', import.meta.url);
-const uiRoot = fileURLToPath(new URL('../ui/', webRoot)).replaceAll('\\', '/');
+const uiRoot = fileURLToPath(new URL('../shared/ui/', webRoot)).replaceAll('\\', '/');
 
 function git(...args: string[]) {
   try {
@@ -26,8 +26,8 @@ export default defineConfig({
   root: fileURLToPath(webRoot),
   resolve: {
     alias: {
-      '@contracts': fileURLToPath(new URL('../contracts', webRoot)),
-      '@ui': fileURLToPath(new URL('../ui', webRoot)),
+      '@contracts': fileURLToPath(new URL('../shared/contracts', webRoot)),
+      '@ui': fileURLToPath(new URL('../shared/ui', webRoot)),
     },
   },
   plugins: [react()],

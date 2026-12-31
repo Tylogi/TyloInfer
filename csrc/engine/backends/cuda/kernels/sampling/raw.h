@@ -16,7 +16,7 @@ void compact(const void*, int64_t*, int64_t*, int64_t*, int rows, int vocab, int
              NumericType, cudaStream_t);
 /** Execute one of the original top-k/top-p sampling strategies. */
 void topk(const void*, const float*, int64_t*, void*, void*, void*, void*, int rows, int vocab, int top_k,
-          float temperature, float top_p, bool radix, bool keys, int items, bool bitonic, NumericType, cudaStream_t);
+          float temperature, float top_p, bool radix, bool keys, int items, NumericType, cudaStream_t);
 /** Increment a device token-count vector in place. */
 void counts(int32_t*, const int64_t*, int64_t count, int vocab, cudaStream_t);
 /** Apply penalties to logits in place. */

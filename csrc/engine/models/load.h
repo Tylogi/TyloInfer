@@ -11,8 +11,9 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
-
+namespace tyloi::weights {
 struct LayerPlacementConfig;
+}
 
 namespace tyloi {
 class ModelSource;
@@ -24,7 +25,7 @@ namespace models {
 class CausalModel;
 
 /** Return an explanation when the graph has no loader for the requested device. */
-std::string unavailable_reason(const ModelSource& source, Device target);
+std::string unavailable_reason(const ModelSource& source, tensor::Device target);
 
 struct LoadOptions {
     std::int64_t context = 0;
@@ -51,10 +52,10 @@ struct LoadOptions {
 
 /** Assemble the model into an owner retained by the caller. */
 void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource> source, std::string_view definition,
-          const weights::Loader& weights, LayerPlacementConfig& placement, LoadOptions options = {});
+          const weights::Loader& weights, weights::LayerPlacementConfig& placement, LoadOptions options = {});
 
 std::unique_ptr<CausalModel> load(std::shared_ptr<const ModelSource> source, std::string_view definition,
-                                  const weights::Loader& weights, LayerPlacementConfig& placement,
+                                  const weights::Loader& weights, weights::LayerPlacementConfig& placement,
                                   LoadOptions options = {});
 
 } // namespace models

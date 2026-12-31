@@ -6,10 +6,13 @@
 #include <cmath>
 
 namespace mfq_glm5_next {
-using ::tyloi::DenseTensor;
+using tyloi::tensor::DenseTensor;
 
-std::vector<DenseTensor> mhc_pre(const DenseTensor& input, const DenseTensor& function, const DenseTensor& base,
-                                 const DenseTensor& scale, int64_t iterations, double hc_eps, double rms_eps) {
+std::vector<tyloi::tensor::DenseTensor> mhc_pre(const tyloi::tensor::DenseTensor& input,
+                                                const tyloi::tensor::DenseTensor& function,
+                                                const tyloi::tensor::DenseTensor& base,
+                                                const tyloi::tensor::DenseTensor& scale, int64_t iterations,
+                                                double hc_eps, double rms_eps) {
     mfq_selected_attention::values({&input, &function, &base, &scale});
     if (!(input.dim() == 4 && input.size(2) > 0 && input.size(3) > 0))
         throw std::runtime_error("GLM mHC requires [B,T,C,H] input");
@@ -19,9 +22,9 @@ std::vector<DenseTensor> mhc_pre(const DenseTensor& input, const DenseTensor& fu
           base.size(0) == mix && scale.dim() == 1 && scale.size(0) == 3 && iterations > 0))
         throw std::runtime_error("GLM mHC parameters disagree");
     MfqCudaGuard guard(input.device());
-    auto flat = input.to(::tyloi::kFloat32).reshape({input.size(0), input.size(1), streams * hidden});
+    auto flat = input.to(tyloi::tensor::kFloat32).reshape({input.size(0), input.size(1), streams * hidden});
     flat = flat * ::tyloi::cuda::rsqrt((flat * flat).mean(-1, true) + rms_eps);
-    auto logits = ::tyloi::cuda::matmul(flat, function.to(::tyloi::kFloat32).transpose(-1, -2));
+    auto logits = ::tyloi::cuda::matmul(flat, function.to(tyloi::tensor::kFloat32).transpose(-1, -2));
     auto pre = ::tyloi::cuda::sigmoid(logits.narrow(-1, 0, streams) * scale.select(0, 0) + base.narrow(0, 0, streams)) +
                hc_eps;
     auto post = 2.0 * ::tyloi::cuda::sigmoid(logits.narrow(-1, streams, streams) * scale.select(0, 1) +
@@ -40,8 +43,9 @@ std::vector<DenseTensor> mhc_pre(const DenseTensor& input, const DenseTensor& fu
     return {post, combination, collapsed};
 }
 
-DenseTensor mhc_post(const DenseTensor& branch, const DenseTensor& residual, const DenseTensor& post,
-                     const DenseTensor& combination) {
+tyloi::tensor::DenseTensor mhc_post(const tyloi::tensor::DenseTensor& branch,
+                                    const tyloi::tensor::DenseTensor& residual, const tyloi::tensor::DenseTensor& post,
+                                    const tyloi::tensor::DenseTensor& combination) {
     mfq_selected_attention::values({&branch, &residual, &post, &combination});
     if (!(residual.dim() == 4 && branch.dim() == 3 && branch.size(0) == residual.size(0) &&
           branch.size(1) == residual.size(1) && branch.size(2) == residual.size(3)))
@@ -55,9 +59,11 @@ DenseTensor mhc_post(const DenseTensor& branch, const DenseTensor& residual, con
     return post.to(residual.scalar_type()).unsqueeze(-1) * branch.unsqueeze(-2) + mixed;
 }
 
-DenseTensor kda_forget_gate(const DenseTensor& input, const DenseTensor& fa, const DenseTensor& fb,
-                            const DenseTensor& bias, const DenseTensor& a_log, int64_t heads, int64_t width,
-                            double lower_bound) {
+tyloi::tensor::DenseTensor kda_forget_gate(const tyloi::tensor::DenseTensor& input,
+                                           const tyloi::tensor::DenseTensor& fa, const tyloi::tensor::DenseTensor& fb,
+                                           const tyloi::tensor::DenseTensor& bias,
+                                           const tyloi::tensor::DenseTensor& a_log, int64_t heads, int64_t width,
+                                           double lower_bound) {
     mfq_selected_attention::values({&input, &fa, &fb, &bias, &a_log});
     if (!(input.dim() >= 1 && heads > 0 && width > 0 && fa.dim() == 2 && fa.size(0) == width &&
           fa.size(1) == input.size(-1) && fb.dim() == 2 && fb.size(0) == heads * width && fb.size(1) == width &&
@@ -66,30 +72,33 @@ DenseTensor kda_forget_gate(const DenseTensor& input, const DenseTensor& fa, con
         throw std::runtime_error("GLM KDA forget-gate dimensions disagree");
     MfqCudaGuard guard(input.device());
     auto reduced = mfq_selected_attention::promoted_matmul(input, fa.transpose(-1, -2));
-    auto gate = mfq_selected_attention::promoted_matmul(reduced, fb.transpose(-1, -2)).to(::tyloi::kFloat32) +
-                bias.to(::tyloi::kFloat32);
+    auto gate = mfq_selected_attention::promoted_matmul(reduced, fb.transpose(-1, -2)).to(tyloi::tensor::kFloat32) +
+                bias.to(tyloi::tensor::kFloat32);
     auto shape = input.sizes().vec();
     shape.back() = heads;
     shape.push_back(width);
     gate = gate.reshape(shape);
     std::vector<int64_t> rate_shape(shape.size(), 1);
     rate_shape[shape.size() - 2] = heads;
-    auto rate = a_log.to(::tyloi::kFloat32).exp().reshape(rate_shape);
+    auto rate = a_log.to(tyloi::tensor::kFloat32).exp().reshape(rate_shape);
     return lower_bound * ::tyloi::cuda::sigmoid(rate * gate);
 }
 
-DenseTensor kpool_scores(const DenseTensor& query, const DenseTensor& pooled, const DenseTensor& weights) {
+tyloi::tensor::DenseTensor kpool_scores(const tyloi::tensor::DenseTensor& query,
+                                        const tyloi::tensor::DenseTensor& pooled,
+                                        const tyloi::tensor::DenseTensor& weights) {
     mfq_selected_attention::values({&query, &pooled, &weights});
     if (!(query.dim() == 4 && weights.dim() == 3 && weights.size(0) == query.size(0) &&
           weights.size(1) == query.size(1) && weights.size(2) == query.size(2)))
         throw std::runtime_error("GLM k-pool head weights disagree");
     MfqCudaGuard guard(query.device());
     auto scores = mfq_selected_attention::dots(query, pooled) / std::sqrt(double(query.size(3)));
-    auto head_weights = weights.to(::tyloi::kFloat32) / std::sqrt(double(query.size(2)));
+    auto head_weights = weights.to(tyloi::tensor::kFloat32) / std::sqrt(double(query.size(2)));
     return (scores * head_weights.unsqueeze(-1)).sum(-2);
 }
 
-DenseTensor kpool_states(const DenseTensor& keys, const DenseTensor& gates, const DenseTensor& ape, int64_t pool) {
+tyloi::tensor::DenseTensor kpool_states(const tyloi::tensor::DenseTensor& keys, const tyloi::tensor::DenseTensor& gates,
+                                        const tyloi::tensor::DenseTensor& ape, int64_t pool) {
     mfq_selected_attention::values({&keys, &gates, &ape});
     if (!(keys.dim() == 3 && gates.sizes() == keys.sizes() && pool > 0 && ape.dim() == 2 && ape.size(0) == pool &&
           ape.size(1) == keys.size(2)))
@@ -102,12 +111,13 @@ DenseTensor kpool_states(const DenseTensor& keys, const DenseTensor& gates, cons
     auto grouped_keys = keys.narrow(1, 0, complete * pool).reshape(shape);
     auto grouped_gates = gates.narrow(1, 0, complete * pool).reshape(shape);
     auto probabilities =
-        ::tyloi::cuda::softmax(grouped_gates.to(::tyloi::kFloat32) + ape.unsqueeze(0).unsqueeze(0), -2);
+        ::tyloi::cuda::softmax(grouped_gates.to(tyloi::tensor::kFloat32) + ape.unsqueeze(0).unsqueeze(0), -2);
     return (probabilities.to(keys.scalar_type()) * grouped_keys).sum(-2);
 }
 
-DenseTensor dense_mla_attention(const DenseTensor& query, const DenseTensor& cache, int64_t offset,
-                                std::optional<double> scale) {
+tyloi::tensor::DenseTensor dense_mla_attention(const tyloi::tensor::DenseTensor& query,
+                                               const tyloi::tensor::DenseTensor& cache, int64_t offset,
+                                               std::optional<double> scale) {
     mfq_selected_attention::values({&query, &cache});
     if (!(query.dim() == 4 && cache.dim() == 3))
         throw std::runtime_error("GLM MLA requires [B,H,T,D] query and [B,K,D] cache");
@@ -115,8 +125,10 @@ DenseTensor dense_mla_attention(const DenseTensor& query, const DenseTensor& cac
                                          scale.value_or(1.0 / std::sqrt(double(query.size(3)))));
 }
 
-DenseTensor sparse_mla_attention(const DenseTensor& query, const DenseTensor& cache, const DenseTensor& indices,
-                                 std::optional<double> scale) {
+tyloi::tensor::DenseTensor sparse_mla_attention(const tyloi::tensor::DenseTensor& query,
+                                                const tyloi::tensor::DenseTensor& cache,
+                                                const tyloi::tensor::DenseTensor& indices,
+                                                std::optional<double> scale) {
     mfq_selected_attention::values({&query, &cache});
     if (!(query.dim() == 4 && cache.dim() == 3))
         throw std::runtime_error("GLM MLA requires [B,H,T,D] query and [B,K,D] cache");

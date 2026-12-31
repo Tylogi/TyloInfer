@@ -3,7 +3,6 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/weights/moe/metrics.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
@@ -21,19 +20,8 @@
 
 namespace tyloi::cuda::test {
 
-void verify_accepted_prompt_exchange(Device device) {
+void verify_accepted_prompt_exchange(tensor::Device device) {
     using namespace routed_coverage_fixture;
-    struct TestInterval {
-        const char* name = "TYLOINFER_MOE_RESIDENCY_INTERVAL";
-        std::optional<std::string> previous = cuda::env_value(name);
-        TestInterval() { cuda::env_set(name, "4"); }
-        ~TestInterval() {
-            if (previous)
-                cuda::env_set(name, previous->c_str());
-            else
-                cuda::env_clear(name);
-        }
-    } test_interval;
     // A complete expert fits on the GPU. Both experts have retained sources.
     Fixture fixture(device, 2, 2, 4);
     auto& cache = *fixture.cache;
@@ -52,14 +40,15 @@ void verify_accepted_prompt_exchange(Device device) {
         return found;
     };
     const auto observe = [&](std::int32_t expert) {
-        const auto id = cuda::full({1, 1}, expert, TensorOptions{}.device(kCPU).dtype(kInt32));
+        const auto id = cuda::full({1, 1}, expert, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
         cache.observe_routes(fixture.roles, id, 0, 1, false, 0, 1);
         cache.admit_routes(device, 0);
     };
     const auto submit_prompt = [&](bool accepted) {
         const std::array rows{16};
         weights::PrefillRouteJournal journal(rows);
-        const auto ids = cuda::full({rows[0], 1}, 1, TensorOptions{}.device(kCPU).dtype(kInt32));
+        const auto ids =
+            cuda::full({rows[0], 1}, 1, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
         cache.attach_prefill(journal);
         try {
             cache.observe_routes(fixture.roles, ids, 0, rows[0], true, 0, 1);
@@ -78,7 +67,7 @@ void verify_accepted_prompt_exchange(Device device) {
     const auto initial_reads = metric(cache, "ssd_expert_read_count");
     check(cache.resident_bytes() == slot && resident(0) && !resident(1),
           "prompt exchange fixture did not begin with a full device slot");
-    const auto interval = options::residency_interval();
+    constexpr int interval = 4;
     for (int i = 0; i < interval; ++i)
         observe(0);
     const auto initial_transfer = cache.streamed_bytes();

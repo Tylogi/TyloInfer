@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
-using test_check::require;
+using tyloi::test::require;
 
 namespace {
 std::vector<std::uint8_t> make_table() {
@@ -34,8 +34,9 @@ std::vector<std::uint8_t> make_table() {
     return data;
 }
 
-tyloi::NintRowBatch read(const std::vector<std::uint8_t>& data, bool parallel, int threads, std::atomic<int>& calls) {
-    tyloi::NintRows table(
+tyloi::encoding::NintRowBatch read(const std::vector<std::uint8_t>& data, bool parallel, int threads,
+                                   std::atomic<int>& calls) {
+    tyloi::encoding::NintRows table(
         data.size(),
         [&data, &calls](std::size_t offset, std::uint8_t* output, std::size_t bytes) {
             ++calls;
@@ -43,7 +44,7 @@ tyloi::NintRowBatch read(const std::vector<std::uint8_t>& data, bool parallel, i
         },
         parallel);
     const std::int64_t selected[] = {3, 0, 2, 1};
-    tyloi::NintRowBatch result;
+    tyloi::encoding::NintRowBatch result;
     tyloi::weights::append_nint_rows(table, selected, 4, result, threads);
     result.validate();
     return result;
@@ -59,7 +60,7 @@ int main() {
     require(serial.descriptors() == parallel.descriptors());
     require(serial.source_bytes_read() == parallel.source_bytes_read());
     require(parallel_calls > 0 && parallel_calls.load() == serial_calls.load());
-    const tyloi::NintRows table(data.data(), data.size());
+    const tyloi::encoding::NintRows table(data.data(), data.size());
     const std::int64_t invalid[] = {0, table.rows()};
     auto existing = serial;
     try {

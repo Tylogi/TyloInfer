@@ -16,24 +16,24 @@
 
 namespace {
 
-using tyloi::DenseTensor;
-using tyloi::Device;
-using tyloi::DeviceType;
-using tyloi::TensorOptions;
+using tyloi::tensor::DenseTensor;
+using tyloi::tensor::Device;
+using tyloi::tensor::DeviceType;
+using tyloi::tensor::TensorOptions;
 
 void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
 
-std::vector<float> float_values(const DenseTensor& tensor) {
-    auto host = tensor.to(tyloi::kCPU, tyloi::kFloat32).contiguous();
+std::vector<float> float_values(const tyloi::tensor::DenseTensor& tensor) {
+    auto host = tensor.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
     return std::vector<float>(host.data_ptr<float>(), host.data_ptr<float>() + host.numel());
 }
 
 void check_view_publication() {
     using tyloi::state::PagedKv;
-    const Device gpu{DeviceType::cuda, mfq_current_cuda_device()};
+    const tyloi::tensor::Device gpu{tyloi::tensor::DeviceType::cuda, mfq_current_cuda_device()};
     PagedKv pool({{gpu, 1, 64}, {gpu, 2, 64}}, 2048, 2, false);
     PagedKv::Sequence first, second;
     PagedKv::ViewBinding first_binding, second_binding;
@@ -69,7 +69,7 @@ void check_kernels() {
     constexpr int Page = 8;
     constexpr int PagesPerChunk = 8;
     constexpr int LogicalPages = 5;
-    const Device gpu{DeviceType::cuda, 0};
+    const tyloi::tensor::Device gpu{tyloi::tensor::DeviceType::cuda, 0};
 
     std::vector<float> k_host(B * Hk * T * D);
     std::vector<float> v_host(k_host.size());
@@ -81,11 +81,11 @@ void check_kernels() {
     for (size_t index = 0; index < q_host.size(); ++index) {
         q_host[index] = static_cast<float>(static_cast<int>((index * 11 + 7) % 79) - 39) / 67.0f;
     }
-    auto k = tyloi::cuda::tensor<float>(k_host).reshape({B, Hk, T, D}).to(gpu).to(tyloi::kFloat16).contiguous();
-    auto v = tyloi::cuda::tensor<float>(v_host).reshape({B, Hk, T, D}).to(gpu).to(tyloi::kFloat16).contiguous();
-    auto q = tyloi::cuda::tensor<float>(q_host).reshape({B, Hq, 1, D}).to(gpu).to(tyloi::kFloat16).contiguous();
-    auto k_chunk_0 =
-        tyloi::cuda::empty({PagesPerChunk, Hk, Page, D}, TensorOptions().device(gpu).dtype(tyloi::kFloat16));
+    auto k = tyloi::cuda::tensor<float>(k_host).reshape({B, Hk, T, D}).to(gpu).to(tyloi::tensor::kFloat16).contiguous();
+    auto v = tyloi::cuda::tensor<float>(v_host).reshape({B, Hk, T, D}).to(gpu).to(tyloi::tensor::kFloat16).contiguous();
+    auto q = tyloi::cuda::tensor<float>(q_host).reshape({B, Hq, 1, D}).to(gpu).to(tyloi::tensor::kFloat16).contiguous();
+    auto k_chunk_0 = tyloi::cuda::empty({PagesPerChunk, Hk, Page, D},
+                                        tyloi::tensor::TensorOptions().device(gpu).dtype(tyloi::tensor::kFloat16));
     auto v_chunk_0 = tyloi::cuda::empty_like(k_chunk_0);
     auto k_chunk_1 = tyloi::cuda::empty_like(k_chunk_0);
     auto v_chunk_1 = tyloi::cuda::empty_like(k_chunk_0);
@@ -119,7 +119,8 @@ void check_kernels() {
     paged_kv_cache_write_cuda(k_chunks, v_chunks, page_table, k.narrow(2, 0, 3).contiguous(),
                               v.narrow(2, 0, 3).contiguous(), positions.narrow(1, 0, 3).contiguous(), Page,
                               PagesPerChunk);
-    auto first_k = tyloi::cuda::empty({B, Hk, 3, D}, TensorOptions().device(gpu).dtype(tyloi::kFloat16));
+    auto first_k =
+        tyloi::cuda::empty({B, Hk, 3, D}, tyloi::tensor::TensorOptions().device(gpu).dtype(tyloi::tensor::kFloat16));
     auto first_v = tyloi::cuda::empty_like(first_k);
     paged_kv_cache_gather_cuda(k_chunks, v_chunks, page_table, first_k, first_v, Page, PagesPerChunk);
     require(float_values(first_k) == float_values(k.narrow(2, 0, 3)),
@@ -136,8 +137,10 @@ void check_kernels() {
     require(float_values(gathered_v) == float_values(v), "Paged complete-prefix value gather differs from source");
 
     auto lengths = tyloi::cuda::tensor<std::int64_t>({33, 17}).to(gpu);
-    auto partial_o = tyloi::cuda::empty({B * Hq, 4, D}, TensorOptions().device(gpu).dtype(tyloi::kFloat32));
-    auto partial_m = tyloi::cuda::empty({B * Hq, 4}, TensorOptions().device(gpu).dtype(tyloi::kFloat32));
+    auto partial_o =
+        tyloi::cuda::empty({B * Hq, 4, D}, tyloi::tensor::TensorOptions().device(gpu).dtype(tyloi::tensor::kFloat32));
+    auto partial_m =
+        tyloi::cuda::empty({B * Hq, 4}, tyloi::tensor::TensorOptions().device(gpu).dtype(tyloi::tensor::kFloat32));
     auto partial_l = tyloi::cuda::empty_like(partial_m);
     constexpr double Scale = 0.0625;
     auto direct = attention_paged_cache_decode_cuda(q, k_chunks, v_chunks, page_table, lengths, Scale, Page,
@@ -197,12 +200,14 @@ void check_kernels() {
         std::vector<float> host_query(B * WindowHeads * steps * D);
         for (size_t index = 0; index < host_query.size(); ++index)
             host_query[index] = static_cast<float>(static_cast<int>((index * 23) % 103) - 51) / 89;
-        auto queries =
-            tyloi::cuda::tensor<float>(host_query).reshape({B, WindowHeads, steps, D}).to(gpu).to(tyloi::kFloat16);
+        auto queries = tyloi::cuda::tensor<float>(host_query)
+                           .reshape({B, WindowHeads, steps, D})
+                           .to(gpu)
+                           .to(tyloi::tensor::kFloat16);
         if (!paged_attention_window_available_cuda(queries, 4))
             break;
 
-        const auto options = TensorOptions().device(gpu).dtype(tyloi::kFloat32);
+        const auto options = tyloi::tensor::TensorOptions().device(gpu).dtype(tyloi::tensor::kFloat32);
         auto window_o = tyloi::cuda::empty({B * WindowHeads * steps, 4, D}, options);
         auto window_m = tyloi::cuda::empty({B * WindowHeads * steps, 4}, options);
         auto window_l = tyloi::cuda::empty_like(window_m);

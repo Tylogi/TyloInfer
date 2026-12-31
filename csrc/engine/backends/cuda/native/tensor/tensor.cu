@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 #include "tensor.h"
 #include "pinned_copy.h"
 #include "inline_values.h"
@@ -103,8 +102,8 @@ void copy_recurrent_states(const DmaCopy* copies, std::size_t count, cudaStream_
 }
 namespace {
 
-std::shared_ptr<TensorStorage> allocate_cuda_storage(std::size_t bytes, const Device& device,
-                                                     bool routed_segment = false) {
+std::shared_ptr<tensor::TensorStorage> allocate_cuda_storage(std::size_t bytes, const tensor::Device& device,
+                                                             bool routed_segment = false) {
     auto context = default_context(device.index);
     const auto allocation_stream = current_stream(device.index);
     struct StreamUses {
@@ -138,7 +137,7 @@ std::shared_ptr<TensorStorage> allocate_cuda_storage(std::size_t bytes, const De
         else
             context->release(value, bytes, allocation_stream.stream());
     });
-    auto storage = std::make_shared<TensorStorage>();
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->owner = std::move(owner);
     storage->base = pointer;
     storage->bytes = bytes;
@@ -157,17 +156,18 @@ std::shared_ptr<TensorStorage> allocate_cuda_storage(std::size_t bytes, const De
         else if (lifetime && !found->lifetime)
             found->lifetime = std::move(lifetime);
     };
-    if (storage->device.is_cuda()) weights::AllocationScope::record(storage);
+    if (storage->device.is_cuda())
+        weights::AllocationScope::record(storage);
     return storage;
 }
 
-std::shared_ptr<TensorStorage> allocate_pinned_storage(std::size_t bytes, bool upload = false) {
+std::shared_ptr<tensor::TensorStorage> allocate_pinned_storage(std::size_t bytes, bool upload = false) {
     void* pointer = nullptr;
     auto source = PinnedHostSource::allocated;
     if (bytes != 0) {
         cudaError_t result;
         {
-            const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_allocate);
+            const memory::TimingScope timing(memory::TimingOperation::host_allocate);
             result = allocate_pinned_host(&pointer, bytes, cudaHostAllocDefault, upload ? "upload" : "tensor",
                                           upload ? &source : nullptr);
         }
@@ -175,41 +175,41 @@ std::shared_ptr<TensorStorage> allocate_pinned_storage(std::size_t bytes, bool u
             // Allocation rejection is recoverable. Do not leave the driver's
             // last error for an unrelated kernel launch or state restoration.
             (void)cudaGetLastError();
-            throw ResourceExhausted("CUDA pinned allocation failed: requested=" + std::to_string(bytes) +
-                                    " host_allocated=" + std::to_string(tensor_host_bytes.load()) +
-                                    " error=" + cudaGetErrorName(result));
+            throw engine::ResourceExhausted("CUDA pinned allocation failed: requested=" + std::to_string(bytes) +
+                                            " host_allocated=" + std::to_string(memory::tensor_host_bytes.load()) +
+                                            " error=" + cudaGetErrorName(result));
         }
         TYLOINFER_NATIVE_CUDA_CHECK(result);
     }
     auto working_set = [&] {
-        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_retain);
+        const memory::TimingScope timing(memory::TimingOperation::host_retain);
         try {
-            return retain_host_working_set(pointer, bytes);
+            return memory::retain_host_working_set(pointer, bytes);
         } catch (...) {
             (void)release_pinned_host(pointer, bytes, source);
             throw;
         }
     }();
-    charge_tensor_host_bytes(bytes);
+    memory::charge_tensor_host_bytes(bytes);
     auto owner =
         std::shared_ptr<void>(pointer, [bytes, source, working_set = std::move(working_set)](void* value) mutable {
             working_set.reset();
             if (value != nullptr) {
-                const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_free);
+                const memory::TimingScope timing(memory::TimingOperation::host_free);
                 (void)release_pinned_host(value, bytes, source);
             }
-            tensor_host_bytes.fetch_sub(bytes);
+            memory::tensor_host_bytes.fetch_sub(bytes);
         });
-    auto storage = std::make_shared<TensorStorage>();
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->owner = std::move(owner);
     storage->base = pointer;
     storage->bytes = bytes;
-    storage->device = Device{DeviceType::cpu, 0};
+    storage->device = tensor::Device{tensor::DeviceType::cpu, 0};
     storage->pinned = true;
     return storage;
 }
 
-__device__ std::int64_t strided_offset(const TensorView& view, std::int64_t linear) {
+__device__ std::int64_t strided_offset(const tensor::TensorView& view, std::int64_t linear) {
     std::int64_t offset = 0;
     for (std::size_t reverse = view.rank; reverse > 0; --reverse) {
         const auto dimension = reverse - 1;
@@ -231,6 +231,9 @@ template <typename Value> __device__ double numeric_value(Value value) {
 }
 
 template <typename Destination, typename Source> __device__ Destination convert_value(Source value) {
+    // A strided copy must preserve NaN payloads and all 64 integer bits.
+    if constexpr (std::is_same_v<Destination, Source>)
+        return value;
     const auto promoted = numeric_value(value);
     if constexpr (std::is_same_v<Destination, __half>) {
         return __float2half_rn(static_cast<float>(promoted));
@@ -257,7 +260,8 @@ __global__ void convert_contiguous_kernel(Destination* __restrict__ output, cons
 }
 
 template <typename Destination, typename Source>
-__global__ void convert_strided_kernel(TensorView destination, TensorView source, std::int64_t elements) {
+__global__ void convert_strided_kernel(tensor::TensorView destination, tensor::TensorView source,
+                                       std::int64_t elements) {
     const auto* input = static_cast<const Source*>(source.data);
     auto* output = static_cast<Destination*>(destination.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -270,8 +274,8 @@ __global__ void convert_strided_kernel(TensorView destination, TensorView source
 
 // Copy contiguous inner spans with one outer-index calculation per warp.
 // This also handles slices, broadcast outer axes and arbitrary axis orders.
-__global__ void copy_strided_inner_kernel(TensorView source, void* destination, std::int64_t rows, std::int64_t packs,
-                                          int outer_rank, int element_bytes) {
+__global__ void copy_strided_inner_kernel(tensor::TensorView source, void* destination, std::int64_t rows,
+                                          std::int64_t packs, int outer_rank, int element_bytes) {
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     auto* output = static_cast<uint4*>(destination);
     for (auto row = std::int64_t(blockIdx.x) * 4 + warp; row < rows; row += std::int64_t(gridDim.x) * 4) {
@@ -314,7 +318,7 @@ __global__ void materialize_bf16_head_to_token_d128_kernel(const uint4* source, 
 }
 
 template <typename Destination>
-__global__ void fill_kernel(TensorView destination, double value, std::int64_t elements) {
+__global__ void fill_kernel(tensor::TensorView destination, double value, std::int64_t elements) {
     auto* output = static_cast<Destination*>(destination.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
          linear += static_cast<std::int64_t>(blockDim.x) * gridDim.x) {
@@ -346,7 +350,7 @@ __global__ void row_mean_f32_kernel(const float* __restrict__ input, float* __re
     }
 }
 
-template <> __global__ void fill_kernel<__half>(TensorView destination, double value, std::int64_t elements) {
+template <> __global__ void fill_kernel<__half>(tensor::TensorView destination, double value, std::int64_t elements) {
     auto* output = static_cast<__half*>(destination.data);
     const auto converted = __float2half_rn(static_cast<float>(value));
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -355,7 +359,8 @@ template <> __global__ void fill_kernel<__half>(TensorView destination, double v
     }
 }
 
-template <> __global__ void fill_kernel<__nv_bfloat16>(TensorView destination, double value, std::int64_t elements) {
+template <>
+__global__ void fill_kernel<__nv_bfloat16>(tensor::TensorView destination, double value, std::int64_t elements) {
     auto* output = static_cast<__nv_bfloat16*>(destination.data);
     const auto converted = __float2bfloat16_rn(static_cast<float>(value));
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -365,15 +370,14 @@ template <> __global__ void fill_kernel<__nv_bfloat16>(TensorView destination, d
 }
 
 template <typename Destination, typename Source>
-void launch_convert(DenseTensor& destination, const DenseTensor& source, cudaStream_t stream) {
+void launch_convert(tensor::DenseTensor& destination, const tensor::DenseTensor& source, cudaStream_t stream) {
     if (source.numel() == 0) {
         return;
     }
     constexpr int threads = 256;
     const auto blocks = static_cast<int>(std::min<std::int64_t>(4096, (source.numel() + threads - 1) / threads));
     if constexpr (std::is_same_v<Destination, __half> && std::is_same_v<Source, __nv_bfloat16>) {
-        const char* disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_BF16_TO_F16");
-        if (source.is_contiguous() && destination.is_contiguous() && (disabled == nullptr || disabled[0] != '1')) {
+        if (source.is_contiguous() && destination.is_contiguous()) {
             convert_contiguous_bf16_to_f16_kernel<<<blocks, threads, 0, stream>>>(
                 reinterpret_cast<const __nv_bfloat16*>(source.data_ptr()),
                 reinterpret_cast<__half*>(destination.data_ptr()), source.numel());
@@ -407,9 +411,7 @@ void launch_convert(DenseTensor& destination, const DenseTensor& source, cudaStr
             return;
         }
     }
-    const char* contiguous_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT");
-    if (source.is_contiguous() && destination.is_contiguous() &&
-        (contiguous_disabled == nullptr || contiguous_disabled[0] != '1')) {
+    if (source.is_contiguous() && destination.is_contiguous()) {
         convert_contiguous_kernel<Destination, Source>
             <<<blocks, threads, 0, stream>>>(static_cast<Destination*>(destination.data_ptr()),
                                              static_cast<const Source*>(source.data_ptr()), source.numel());
@@ -451,81 +453,81 @@ void launch_convert(DenseTensor& destination, const DenseTensor& source, cudaStr
 }
 
 template <typename Destination>
-void dispatch_source(DenseTensor& destination, const DenseTensor& source, cudaStream_t stream) {
+void dispatch_source(tensor::DenseTensor& destination, const tensor::DenseTensor& source, cudaStream_t stream) {
     switch (source.scalar_type()) {
-    case ScalarType::boolean:
+    case tensor::ScalarType::boolean:
         launch_convert<Destination, bool>(destination, source, stream);
         break;
-    case ScalarType::uint8:
+    case tensor::ScalarType::uint8:
         launch_convert<Destination, std::uint8_t>(destination, source, stream);
         break;
-    case ScalarType::int8:
+    case tensor::ScalarType::int8:
         launch_convert<Destination, std::int8_t>(destination, source, stream);
         break;
-    case ScalarType::int16:
+    case tensor::ScalarType::int16:
         launch_convert<Destination, std::int16_t>(destination, source, stream);
         break;
-    case ScalarType::int32:
+    case tensor::ScalarType::int32:
         launch_convert<Destination, std::int32_t>(destination, source, stream);
         break;
-    case ScalarType::int64:
+    case tensor::ScalarType::int64:
         launch_convert<Destination, std::int64_t>(destination, source, stream);
         break;
-    case ScalarType::float16:
+    case tensor::ScalarType::float16:
         launch_convert<Destination, __half>(destination, source, stream);
         break;
-    case ScalarType::bfloat16:
+    case tensor::ScalarType::bfloat16:
         launch_convert<Destination, __nv_bfloat16>(destination, source, stream);
         break;
-    case ScalarType::float32:
+    case tensor::ScalarType::float32:
         launch_convert<Destination, float>(destination, source, stream);
         break;
-    case ScalarType::float64:
+    case tensor::ScalarType::float64:
         launch_convert<Destination, double>(destination, source, stream);
         break;
-    case ScalarType::float8_e4m3fn:
+    case tensor::ScalarType::float8_e4m3fn:
         throw std::invalid_argument("native Float8 conversion requires a format-specific kernel");
     }
 }
 
-void dispatch_convert(DenseTensor& destination, const DenseTensor& source, cudaStream_t stream) {
+void dispatch_convert(tensor::DenseTensor& destination, const tensor::DenseTensor& source, cudaStream_t stream) {
     switch (destination.scalar_type()) {
-    case ScalarType::boolean:
+    case tensor::ScalarType::boolean:
         dispatch_source<bool>(destination, source, stream);
         break;
-    case ScalarType::uint8:
+    case tensor::ScalarType::uint8:
         dispatch_source<std::uint8_t>(destination, source, stream);
         break;
-    case ScalarType::int8:
+    case tensor::ScalarType::int8:
         dispatch_source<std::int8_t>(destination, source, stream);
         break;
-    case ScalarType::int16:
+    case tensor::ScalarType::int16:
         dispatch_source<std::int16_t>(destination, source, stream);
         break;
-    case ScalarType::int32:
+    case tensor::ScalarType::int32:
         dispatch_source<std::int32_t>(destination, source, stream);
         break;
-    case ScalarType::int64:
+    case tensor::ScalarType::int64:
         dispatch_source<std::int64_t>(destination, source, stream);
         break;
-    case ScalarType::float16:
+    case tensor::ScalarType::float16:
         dispatch_source<__half>(destination, source, stream);
         break;
-    case ScalarType::bfloat16:
+    case tensor::ScalarType::bfloat16:
         dispatch_source<__nv_bfloat16>(destination, source, stream);
         break;
-    case ScalarType::float32:
+    case tensor::ScalarType::float32:
         dispatch_source<float>(destination, source, stream);
         break;
-    case ScalarType::float64:
+    case tensor::ScalarType::float64:
         dispatch_source<double>(destination, source, stream);
         break;
-    case ScalarType::float8_e4m3fn:
+    case tensor::ScalarType::float8_e4m3fn:
         throw std::invalid_argument("native Float8 conversion requires a format-specific kernel");
     }
 }
 
-cudaMemcpyKind copy_kind(const DenseTensor& destination, const DenseTensor& source) {
+cudaMemcpyKind copy_kind(const tensor::DenseTensor& destination, const tensor::DenseTensor& source) {
     if (destination.is_cuda() && source.is_cuda())
         return cudaMemcpyDeviceToDevice;
     if (destination.is_cuda() && source.is_cpu())
@@ -537,45 +539,45 @@ cudaMemcpyKind copy_kind(const DenseTensor& destination, const DenseTensor& sour
 
 } // namespace
 
-DenseTensor empty_cuda(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::DenseTensor empty_cuda(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
     if (!options.target_device().is_cuda()) {
         throw std::invalid_argument("empty_cuda requires a CUDA device");
     }
     auto descriptor =
-        make_contiguous_view(reinterpret_cast<void*>(1), shape, options.scalar_type(), options.target_device());
+        tensor::make_contiguous_view(reinterpret_cast<void*>(1), shape, options.scalar_type(), options.target_device());
     auto storage = allocate_cuda_storage(descriptor.nbytes(), options.target_device());
     descriptor.data = storage->base;
-    return DenseTensor(std::move(storage), descriptor);
+    return tensor::DenseTensor(std::move(storage), descriptor);
 }
 
-DenseTensor allocate_routed_segment(Device device, std::size_t bytes) {
+tensor::DenseTensor allocate_routed_segment(tensor::Device device, std::size_t bytes) {
     if (!device.is_cuda() || !bytes || bytes > std::size_t(INT64_MAX))
         throw std::invalid_argument("invalid CUDA routed segment geometry");
     const std::array shape{static_cast<std::int64_t>(bytes)};
     const RoutedWeightAllocationScope routed;
     auto storage = allocate_cuda_storage(bytes, device, true);
-    auto descriptor = make_contiguous_view(storage->base, shape, kUInt8, device);
-    return DenseTensor(std::move(storage), descriptor);
+    auto descriptor = tensor::make_contiguous_view(storage->base, shape, tensor::kUInt8, device);
+    return tensor::DenseTensor(std::move(storage), descriptor);
 }
 
-DenseTensor allocate_pinned_upload(std::size_t bytes) {
+tensor::DenseTensor allocate_pinned_upload(std::size_t bytes) {
     if (!bytes || bytes > std::size_t(INT64_MAX))
         throw std::invalid_argument("invalid pinned upload size");
     const std::array shape{static_cast<std::int64_t>(bytes)};
     auto storage = allocate_pinned_storage(bytes, true);
-    auto descriptor = make_contiguous_view(storage->base, shape, kUInt8, Device{kCPU});
-    return DenseTensor(std::move(storage), descriptor);
+    auto descriptor = tensor::make_contiguous_view(storage->base, shape, tensor::kUInt8, tensor::Device{tensor::kCPU});
+    return tensor::DenseTensor(std::move(storage), descriptor);
 }
 
-DenseTensor empty_pinned(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::DenseTensor empty_pinned(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
     if (!options.target_device().is_cpu()) {
         throw std::invalid_argument("empty_pinned requires a CPU device");
     }
     auto descriptor =
-        make_contiguous_view(reinterpret_cast<void*>(1), shape, options.scalar_type(), options.target_device());
+        tensor::make_contiguous_view(reinterpret_cast<void*>(1), shape, options.scalar_type(), options.target_device());
     auto storage = allocate_pinned_storage(descriptor.nbytes());
     descriptor.data = storage->base;
-    return DenseTensor(std::move(storage), descriptor);
+    return tensor::DenseTensor(std::move(storage), descriptor);
 }
 
 namespace {
@@ -598,7 +600,7 @@ __global__ void copy_pinned_ranges(PinnedCopyBatch batch) {
 }
 } // namespace
 
-void copy_pinned_batch(std::span<DenseTensor> destinations, std::span<const DenseTensor> sources) {
+void copy_pinned_batch(std::span<tensor::DenseTensor> destinations, std::span<const tensor::DenseTensor> sources) {
     if (sources.empty() || sources.size() > pinned_copy_capacity || destinations.size() != sources.size())
         throw std::invalid_argument("invalid pinned transfer batch");
     const auto device = destinations.front().device();
@@ -628,7 +630,7 @@ void copy_pinned_batch(std::span<DenseTensor> destinations, std::span<const Dens
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
-void copy_inline_values(DenseTensor& destination, std::span<const std::byte> values) {
+void copy_inline_values(tensor::DenseTensor& destination, std::span<const std::byte> values) {
     destination.require_dense();
     if (!destination.is_cuda() || !destination.is_contiguous() || destination.nbytes() != values.size() ||
         values.size() > inline_tensor_bytes)
@@ -647,7 +649,7 @@ void copy_inline_values(DenseTensor& destination, std::span<const std::byte> val
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
-void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blocking) {
+void copy_cuda(tensor::DenseTensor& destination, const tensor::DenseTensor& source, bool non_blocking) {
     destination.require_dense();
     source.require_dense();
     if (destination.numel() != source.numel()) {
@@ -665,7 +667,7 @@ void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blo
     if (destination.is_cuda() && source.is_cuda() && destination.device().index != source.device().index) {
         const int source_device = source.device().index;
         const int destination_device = destination.device().index;
-        DenseTensor staged_source;
+        tensor::DenseTensor staged_source;
         StreamHandle source_stream;
         {
             DeviceGuard source_guard(source_device);
@@ -675,8 +677,8 @@ void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blo
             }
             source_stream = current_stream(source_device);
         }
-        DenseTensor staged_destination;
-        DenseTensor* peer_destination = &destination;
+        tensor::DenseTensor staged_destination;
+        tensor::DenseTensor* peer_destination = &destination;
         if (!destination.is_contiguous()) {
             staged_destination = empty(destination.sizes(), destination.options());
             peer_destination = &staged_destination;
@@ -743,14 +745,14 @@ void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blo
     dispatch_convert(destination, source, stream.stream());
 }
 
-DenseTensor copy_or_convert_cuda(const DenseTensor& source, const TensorOptions& options) {
+tensor::DenseTensor copy_or_convert_cuda(const tensor::DenseTensor& source, const tensor::TensorOptions& options) {
     source.require_dense();
     auto destination = empty(source.sizes(), options);
     copy_cuda(destination, source);
     return destination;
 }
 
-void fill_cuda(DenseTensor& destination, double value) {
+void fill_cuda(tensor::DenseTensor& destination, double value) {
     destination.require_dense();
     if (!destination.is_cuda()) {
         throw std::invalid_argument("fill_cuda requires a CUDA tensor");
@@ -773,43 +775,43 @@ void fill_cuda(DenseTensor& destination, double value) {
             <<<blocks, threads, 0, stream.stream()>>>(destination.view_descriptor(), value, destination.numel());
     };
     switch (destination.scalar_type()) {
-    case ScalarType::boolean:
+    case tensor::ScalarType::boolean:
         launch(bool{});
         break;
-    case ScalarType::uint8:
+    case tensor::ScalarType::uint8:
         launch(std::uint8_t{});
         break;
-    case ScalarType::int8:
+    case tensor::ScalarType::int8:
         launch(std::int8_t{});
         break;
-    case ScalarType::int16:
+    case tensor::ScalarType::int16:
         launch(std::int16_t{});
         break;
-    case ScalarType::int32:
+    case tensor::ScalarType::int32:
         launch(std::int32_t{});
         break;
-    case ScalarType::int64:
+    case tensor::ScalarType::int64:
         launch(std::int64_t{});
         break;
-    case ScalarType::float16:
+    case tensor::ScalarType::float16:
         launch(__half{});
         break;
-    case ScalarType::bfloat16:
+    case tensor::ScalarType::bfloat16:
         launch(__nv_bfloat16{});
         break;
-    case ScalarType::float32:
+    case tensor::ScalarType::float32:
         launch(float{});
         break;
-    case ScalarType::float64:
+    case tensor::ScalarType::float64:
         launch(double{});
         break;
-    case ScalarType::float8_e4m3fn:
+    case tensor::ScalarType::float8_e4m3fn:
         throw std::invalid_argument("native Float8 fill is unsupported");
     }
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
-DenseTensor make_contiguous_cuda(const DenseTensor& source) {
+tensor::DenseTensor make_contiguous_cuda(const tensor::DenseTensor& source) {
     source.require_dense();
     if (!source.is_cuda()) {
         throw std::invalid_argument("make_contiguous_cuda requires a CUDA tensor");
@@ -819,9 +821,9 @@ DenseTensor make_contiguous_cuda(const DenseTensor& source) {
     return destination;
 }
 
-DenseTensor mean_cuda(const DenseTensor& source, std::int64_t dimension, bool keep_dimension) {
+tensor::DenseTensor mean_cuda(const tensor::DenseTensor& source, std::int64_t dimension, bool keep_dimension) {
     source.require_dense();
-    if (!source.is_cuda() || !source.is_contiguous() || source.scalar_type() != ScalarType::float32 ||
+    if (!source.is_cuda() || !source.is_contiguous() || source.scalar_type() != tensor::ScalarType::float32 ||
         source.dim() == 0) {
         throw std::invalid_argument("native mean currently requires a contiguous CUDA f32 tensor");
     }

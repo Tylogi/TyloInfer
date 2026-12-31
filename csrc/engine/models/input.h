@@ -16,18 +16,18 @@
 namespace tyloi::models {
 
 struct Input {
-    using Trace = std::vector<Tensor>;
+    using Trace = std::vector<tensor::Tensor>;
 
-    Tensor ids, embeddings, positions, lengths, cache_positions;
+    tensor::Tensor ids, embeddings, positions, lengths, cache_positions;
     Trace* trace = nullptr;
-    Tensor* raw_hidden = nullptr;
+    tensor::Tensor* raw_hidden = nullptr;
     bool advance = false;
     std::int64_t confirmed = 0;
     std::int64_t kv_length = 0;
     std::int64_t attention_parts = 0;
     // Draft rows for an already-started speculative suffix transaction.
     bool suffix = false;
-    Tensor host_ids, image_mask;
+    tensor::Tensor host_ids, image_mask;
     // Complete leading state window for bidirectional readout attention.
     std::int64_t bidirectional_prefix = 0;
     // A complete input whose attention state will not be read after this forward.
@@ -78,13 +78,13 @@ struct Prefill {
     enum class Phase { progress, computed, encode, decode, complete };
     enum class Mode { ordinary, layered, windows };
     struct Progress {
-        Device device;
+        tensor::Device device;
         std::int64_t tokens = 0, chunk = 0, completed = 0, total = 0;
         std::chrono::steady_clock::time_point started;
     };
     Phase phase = Phase::complete;
     Mode mode = Mode::ordinary;
-    Tensor hidden, raw;
+    tensor::Tensor hidden, raw;
     double elapsed_ms = 0;
     int first = 0, last = 0;
     std::optional<Progress> progress;
@@ -102,7 +102,7 @@ struct DecodeOptions {
 };
 
 struct Decoded {
-    Tensor hidden, raw, logits, compact, ids;
+    tensor::Tensor hidden, raw, logits, compact, ids;
     std::vector<std::int32_t> tokens;
     bool initialized = false;
 };
@@ -117,14 +117,12 @@ struct ForwardOptions {
 
 struct Prepared {
     std::vector<std::int64_t> token_ids;
-    Tensor embeddings;
-    Tensor positions;
+    tensor::Tensor embeddings;
+    tensor::Tensor positions;
     int decode_position_delta = 0;
     std::string cache_key;
     std::vector<MediaSpan> media_spans;
-    Tensor image_mask;
-    // Omitted media embeddings are valid only behind a restored KV prefix.
-    std::size_t required_prefix_tokens = 0;
+    tensor::Tensor image_mask;
 
     bool transformed() const noexcept {
         return (embeddings && embeddings.defined()) || (positions && positions.defined()) ||

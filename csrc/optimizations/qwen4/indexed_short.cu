@@ -4,7 +4,6 @@
 #define TRELLIS_PAIR_BOOK 1
 #include "engine/backends/cuda/kernels/projection/tq/decode.cuh"
 #include "plugins/cuda/trellis.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <algorithm>
 #include <cmath>
 namespace tyloi::optimizations::qwen4 {
@@ -137,11 +136,6 @@ void launch_short(const TrellisIndexedProjectionJob* jobs, const uint16_t* input
         fast_short<Pair, T, W>
             <<<dim3((Pair ? 512 : 2048) / R, size), W * 32, 0, stream>>>(jobs + first, input, output, limit);
     }
-    if (cuda::dispatch_trace::enabled())
-        cuda::dispatch_trace::record(stream, Pair ? "qwen4_tq_indexed_gate_up" : "qwen4_tq_indexed_short_down",
-                                     reinterpret_cast<const void*>(fast_short<Pair, T, W>),
-                                     "tile=" + std::to_string(T) + " jobs=" + std::to_string(count) +
-                                         " ordered_simt=1");
 }
 } // namespace
 bool tq_indexed_short_cuda(const void* host_jobs, const void* device_jobs, std::uint32_t job_size, const void* input,

@@ -52,11 +52,7 @@ bool try_dense_pair_second(const DenseGroupPacket& packet, int columns, const bl
         const unsigned end = split + unsigned((b.projection.rows + SecondRows - 1) / SecondRows);
         const auto function = project_dense_pair_single<First, Second, Half, SplitK>;
         function<<<end, dim3(32, 4), 0, stream>>>(first, second, split, columns, input);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, "gguf_dense_pair_single",
-                                                reinterpret_cast<const void*>(function),
-                                                "M=1 matrices=2 formats=" + std::to_string(First) + "/" +
-                                                    std::to_string(Second) + " split_k=" + std::to_string(SplitK));
+
     };
     const auto select = [&]<int Second, bool Half>() {
         // At least two complete fragments per cooperating lane amortize

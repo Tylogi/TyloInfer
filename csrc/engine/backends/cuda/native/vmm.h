@@ -1,4 +1,4 @@
-// Adapted from Strata (MIT); see LICENSES/Strata-MIT.txt.
+// Adapted from Strata (MIT); see NOTICE.
 #pragma once
 // Stable CUDA virtual address ranges with physical pages mapped on demand.
 // MFQ currently retains growth headroom in the expert budget; direct physical

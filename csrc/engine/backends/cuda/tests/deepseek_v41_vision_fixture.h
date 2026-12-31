@@ -9,7 +9,7 @@
 namespace tyloi::tests::axial_vision {
 
 struct Source final : tyloi::ModelSource {
-    std::vector<tyloi::TensorMetadata> records;
+    std::vector<tyloi::weights::TensorMetadata> records;
     std::unordered_map<std::string, std::vector<std::byte>> blobs;
     mutable int reads = 0;
     mutable int tower_reads = 0;
@@ -36,8 +36,8 @@ struct Source final : tyloi::ModelSource {
         static const std::unordered_map<std::string, std::string> values;
         return values;
     }
-    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return records; }
-    const tyloi::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const std::vector<tyloi::weights::TensorMetadata>& tensors() const noexcept override { return records; }
+    const tyloi::weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         for (const auto& record : records)
             if (record.name == name)
                 return &record;

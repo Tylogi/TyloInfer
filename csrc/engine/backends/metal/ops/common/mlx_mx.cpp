@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -1266,13 +1265,7 @@ const mlx::core::fast::CustomKernelFunction& weighted_rms_rope_mxfp8_sim_kernel(
     return kernel;
 }
 
-bool fused_mxfp8_prepare_enabled() noexcept {
-    if (const char* value = std::getenv("TYLOINFER_METAL_FUSED_KV_PREP")) {
-        const auto setting = std::string_view(value);
-        return setting != "0" && setting != "false" && setting != "off";
-    }
-    return mlx_apple_chip_is("Apple M3 Ultra");
-}
+bool fused_mxfp8_prepare_enabled() noexcept { return mlx_apple_chip_is("Apple M3 Ultra"); }
 
 const mlx::core::fast::CustomKernelFunction& mxfp8_grouped_small_m_kernel() {
     static const auto kernel = [] {
@@ -1676,10 +1669,7 @@ array MlxMxWeight::matmul(const array& input) const {
                                                   8, "mxfp8");
         return mlx::core::reshape(std::move(result), std::move(output_shape));
     }
-    const auto* mxfp8_small_m_layout = std::getenv("TYLOINFER_METAL_MXFP8_SMALL_M_LAYOUT");
-    const bool exact_mxfp8_small_m =
-        rows >= 1 && rows <= 6 && bits_ == 8 && input_size_ % 256 == 0 &&
-        (mxfp8_small_m_layout == nullptr || std::strcmp(mxfp8_small_m_layout, "legacy") != 0);
+    const bool exact_mxfp8_small_m = rows >= 1 && rows <= 6 && bits_ == 8 && input_size_ % 256 == 0;
     if (exact_mxfp8_small_m) {
         const auto dtype = source.dtype();
         auto outputs = mxfp8_small_m_exact_kernel()({values_, scales_, std::move(source)},
@@ -1702,9 +1692,7 @@ array MlxMxWeight::matmul(const array& input) const {
     }
 
     const bool gemv = rows == 1;
-    const auto* small_m_layout = std::getenv("TYLOINFER_METAL_MX_SMALL_M_LAYOUT");
-    const bool small_m = rows >= 2 && rows <= 6 && source.dtype() == mlx::core::float16 &&
-                         (small_m_layout == nullptr || std::strcmp(small_m_layout, "scalar") != 0);
+    const bool small_m = rows >= 2 && rows <= 6 && source.dtype() == mlx::core::float16;
     constexpr int small_m_k_lanes = 8;
     constexpr int small_m_simd_groups = 2;
     const int small_m_outputs_per_threadgroup = small_m_simd_groups * 32 / small_m_k_lanes;
@@ -1895,30 +1883,6 @@ array MlxMxWeight::grouped_row_matmul(const array& input, int group_count) const
         rows *= static_cast<std::size_t>(source.shape(axis));
     }
     if (mxfp8_scale_row_block_size_ == 1) {
-        const auto* grouped_layout = std::getenv("TYLOINFER_METAL_MXFP8_GROUPED_PREFILL_LAYOUT");
-        if (grouped_layout != nullptr && std::string_view(grouped_layout) == "serial") {
-            auto packed =
-                mlx::core::reshape(mlx::core::view(values_, mlx::core::uint32), Shape{output_size_, input_size_ / 4});
-            std::vector<array> pieces;
-            pieces.reserve(static_cast<std::size_t>(group_count));
-            for (int group = 0; group < group_count; ++group) {
-                pieces.push_back(
-                    mlx::core::quantized_matmul(mlx::core::take(source, group, source.ndim() - 2),
-                                                mlx::core::slice(packed, Shape{group * output_per_group, 0},
-                                                                 Shape{
-                                                                     (group + 1) * output_per_group,
-                                                                     input_size_ / 4,
-                                                                 }),
-                                                mlx::core::slice(scales_, Shape{group * output_per_group, 0},
-                                                                 Shape{
-                                                                     (group + 1) * output_per_group,
-                                                                     input_size_ / 32,
-                                                                 }),
-                                                std::nullopt, true, 32, 8, "mxfp8"));
-            }
-            return mlx::core::stack(pieces, input.ndim() - 2);
-        }
-
         // Present every logical output group to MLX as one batched native
         // MXFP8 QMM. This keeps the packed payload and native scale view
         // zero-copy while replacing N separate launches plus a stack node.
@@ -1948,9 +1912,7 @@ array MlxMxWeight::grouped_row_matmul(const array& input, int group_count) const
         output_shape.push_back(output_per_group);
         return mlx::core::reshape(std::move(row_major), std::move(output_shape));
     }
-    const auto* layout = std::getenv("TYLOINFER_METAL_MXFP8_GROUPED_SMALL_M_LAYOUT");
-    const bool use_exact_small_m = rows >= 1 && rows <= 6 && input_size_ % 256 == 0 && output_per_group % 4 == 0 &&
-                                   (layout == nullptr || std::strcmp(layout, "dequant") != 0);
+    const bool use_exact_small_m = rows >= 1 && rows <= 6 && input_size_ % 256 == 0 && output_per_group % 4 == 0;
     const bool use_quad = rows < 32 && (input_size_ == 64 || input_size_ == 128);
     if (use_exact_small_m || use_quad) {
         // Convert [prefix...,group,K] to the grouped [group,M,K] layout used
@@ -2126,7 +2088,7 @@ array MlxMxWeight::embedding(const array& token_ids, Dtype dtype) const {
 
 std::size_t MlxMxWeight::packed_nbytes() const noexcept { return values_.nbytes() + scales_.nbytes(); }
 
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxMxWeight::backings() const {
+std::vector<std::shared_ptr<tensor::TensorStorage>> MlxMxWeight::backings() const {
     auto result = tyloi::metal::backings(values_);
     auto scales = tyloi::metal::backings(scales_);
     result.insert(result.end(), scales.begin(), scales.end());

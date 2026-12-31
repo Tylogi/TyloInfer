@@ -17,28 +17,29 @@ void check() {
     int cases = 0;
     for (int rows : {1, 2, 4, 32})
         for (int columns : {32, 96, 288})
-            for (auto dtype : {::tyloi::kFloat32, ::tyloi::kFloat16, ::tyloi::kBFloat16})
+            for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16})
                 for (int layout = 0; layout < 4; ++layout) {
-                    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
+                    const auto options =
+                        tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
                     const auto height = layout == 2 ? columns : layout == 3 ? 1 : rows;
                     const auto width = layout == 2 ? rows + 3 : layout == 1 ? 2 * columns + 3 : columns;
                     auto base = ::tyloi::cuda::empty({height, width}, options);
                     for (std::int64_t i = 0; i < base.numel(); ++i)
                         base.data_ptr<float>()[i] = i % 67 == 0 ? 0.f : 17.f * std::sin(float(i) * .071f);
-                    base = base.to(dtype).to(::tyloi::Device(::tyloi::kCUDA, device));
+                    base = base.to(dtype).to(tyloi::tensor::Device(tyloi::tensor::kCUDA, device));
                     auto source = layout == 3   ? base.expand({rows, columns})
                                   : layout == 2 ? base.transpose(0, 1).narrow(0, 1, rows)
                                   : layout == 1 ? base.slice(1, 1, 2 * columns + 1, 2)
                                                 : base;
-                    const auto canonical = source.to(::tyloi::kFloat32).contiguous();
+                    const auto canonical = source.to(tyloi::tensor::kFloat32).contiguous();
                     const auto bytes = rows * q8_row_bytes(columns);
                     auto reference =
-                        ::tyloi::cuda::empty({std::int64_t(bytes)}, source.options().dtype(::tyloi::kUInt8));
+                        ::tyloi::cuda::empty({std::int64_t(bytes)}, source.options().dtype(tyloi::tensor::kUInt8));
                     auto actual = ::tyloi::cuda::empty({std::int64_t(bytes + 32)}, reference.options());
                     quantize_input(canonical.data_ptr<float>(), rows, columns, reference.data_ptr(), stream);
-                    const auto type = dtype == ::tyloi::kFloat16    ? InputType::Float16
-                                      : dtype == ::tyloi::kBFloat16 ? InputType::BFloat16
-                                                                    : InputType::Float32;
+                    const auto type = dtype == tyloi::tensor::kFloat16    ? InputType::Float16
+                                      : dtype == tyloi::tensor::kBFloat16 ? InputType::BFloat16
+                                                                          : InputType::Float32;
                     for (int publish = 0; publish <= (can_map ? 3 : 0); ++publish) {
                         std::unique_ptr<tyloi::cuda::HostBuffer> cpu;
                         void* mapped = nullptr;
@@ -49,12 +50,12 @@ void check() {
                         }
                         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemsetAsync(actual.data_ptr(), 0xa5, actual.nbytes(), stream));
                         std::unique_ptr<tyloi::cuda::HostBuffer> route_host;
-                        ::tyloi::DenseTensor ids_host, ids;
+                        tyloi::tensor::DenseTensor ids_host, ids;
                         if (publish >= 2) {
-                            ids_host = ::tyloi::cuda::empty({rows, 3}, options.dtype(::tyloi::kInt64));
+                            ids_host = ::tyloi::cuda::empty({rows, 3}, options.dtype(tyloi::tensor::kInt64));
                             for (int i = 0; i < rows * 3; ++i)
                                 ids_host.data_ptr<std::int64_t>()[i] = i % 2 ? -i : (std::int64_t(1) << 39) + i;
-                            ids = ids_host.to(::tyloi::Device(::tyloi::kCUDA, device));
+                            ids = ids_host.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, device));
                             route_host = std::make_unique<tyloi::cuda::HostBuffer>(128 + ids_host.nbytes() + 32, true);
                             std::memset(route_host->data(), 0xa5, route_host->size());
                             *static_cast<std::uint32_t*>(route_host->data()) = 0;

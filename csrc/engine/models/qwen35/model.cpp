@@ -22,19 +22,19 @@ tyloi::models::Info Model::info() const {
     return result;
 }
 
-Tensor Model::decision_logits(const Tensor& hidden, const Tensor& labels) const {
+tensor::Tensor Model::decision_logits(const tensor::Tensor& hidden, const tensor::Tensor& labels) const {
     if (decision_head)
-        return ops::project(ops::cast(hidden, kFloat32), decision_head);
+        return ops::project(ops::cast(hidden, tensor::kFloat32), decision_head);
     if (labels && (ram_head_bytes || (ram_embedding_bytes && lm_head.same_view(embed)))) {
-        auto rows = ops::cast(ops::embedding(labels, lm_head), kFloat32);
-        auto projected = ops::project(ops::cast(hidden, kFloat32), rows);
+        auto rows = ops::cast(ops::embedding(labels, lm_head), tensor::kFloat32);
+        auto projected = ops::project(ops::cast(hidden, tensor::kFloat32), rows);
         return decision ? projected : softcap(projected);
     }
     auto projected = logits(hidden, !decision);
     return labels ? ops::index_select(projected, -1, labels) : projected;
 }
 
-MfqModelCapabilities Model::capabilities() const {
+ModelCapabilities Model::capabilities() const {
     const bool video = vision && vision->supports_video(device);
     const auto processor = video ? "qwen_grid" : "qwen_image";
     return {graph.architecture,
@@ -91,7 +91,7 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 }
 
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>& tokens,
-                                                            const MfqMultimodalInput& media,
+                                                            const engine::MultimodalInput& media,
                                                             tyloi::models::State& value) const {
     if (!vision)
         throw std::invalid_argument("model has no multimodal component");
@@ -101,35 +101,35 @@ tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<st
     return vision->prepare(*this, state->images, device, tokens, media);
 }
 
-::tyloi::Tensor Model::embedding(const tyloi::Tensor& ids, int primary) const {
+tensor::Tensor Model::embedding(const tensor::Tensor& ids, int primary) const {
     if (ids.dim() != 1 && ids.dim() != 2)
         throw std::runtime_error("token IDs must have shape [tokens] or [batch,tokens]");
-    auto shaped = ids.dim() == 1 ? tyloi::Tensor(tyloi::ops::unsqueeze(ids, 0)) : tyloi::Tensor{};
+    auto shaped = ids.dim() == 1 ? tensor::Tensor(tyloi::ops::unsqueeze(ids, 0)) : tensor::Tensor{};
     const auto& input = shaped ? shaped : ids;
     if (input.size(0) <= 0 || input.size(1) <= 0)
         throw std::runtime_error("token IDs must not be empty");
     auto normalized = tyloi::ops::contiguous(
-        tyloi::ops::copy(tyloi::ops::cast(input, tyloi::ScalarType::int64), tyloi::Device{device.type, primary}));
+        tyloi::ops::copy(tyloi::ops::cast(input, tensor::ScalarType::int64), tensor::Device{device.type, primary}));
     auto result = tyloi::ops::measure("model.embed", normalized.device(),
                                       [&] { return tyloi::ops::embedding(normalized, embed); });
-    return tyloi::ops::contiguous(tyloi::ops::cast(result, tyloi::ScalarType::float16));
+    return tyloi::ops::contiguous(tyloi::ops::cast(result, tensor::ScalarType::float16));
 }
 
-::tyloi::Tensor Model::normalize(const tyloi::Tensor& hidden, std::int64_t batch, std::int64_t tokens) const {
+tensor::Tensor Model::normalize(const tensor::Tensor& hidden, std::int64_t batch, std::int64_t tokens) const {
     auto shaped = tyloi::ops::reshape(hidden, {batch, tokens, metadata.hidden_size});
     return tyloi::ops::measure("model.output_norm", shaped.device(), [&] {
         return tyloi::ops::rms_norm(shaped, output_norm, metadata.rms_norm_eps, metadata.norm_weight_offset,
-                                    device.is_metal() ? shaped.scalar_type() : kFloat32);
+                                    device.is_metal() ? shaped.scalar_type() : tensor::kFloat32);
     });
 }
 
-::tyloi::Tensor Model::softcap(const tyloi::Tensor& logits) const {
+tensor::Tensor Model::softcap(const tensor::Tensor& logits) const {
     return tyloi::ops::softcap(logits, metadata.final_logit_softcapping);
 }
 
-::tyloi::Tensor Model::logits(const tyloi::Tensor& hidden, bool capped, tyloi::models::LogitPrecision precision) const {
+tensor::Tensor Model::logits(const tensor::Tensor& hidden, bool capped, tyloi::models::LogitPrecision precision) const {
     auto projection_input = precision == tyloi::models::LogitPrecision::model
-                                ? tyloi::ops::contiguous(tyloi::ops::cast(hidden, tyloi::kFloat16))
+                                ? tyloi::ops::contiguous(tyloi::ops::cast(hidden, tensor::kFloat16))
                                 : hidden;
     auto result = tyloi::ops::measure("model.lm_head", hidden.device(),
                                       [&] { return tyloi::ops::project(projection_input, lm_head); });

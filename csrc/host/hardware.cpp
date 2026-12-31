@@ -1,15 +1,13 @@
-// Hardware snapshot for the resident C++ host (docs/architecture/native-host.md).
-// The interface is one function; every platform sample stays behind it and
-// unknown values are reported as JSON null, never zero.
+#include "host/hardware.h"
 #include "engine/memory/host.h"
 
-#include <nlohmann/json.hpp>
-
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <regex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -23,36 +21,32 @@
 #include <sys/sysctl.h>
 #endif
 
-#if TYLOINFER_CLI_CUDA
-#include <cuda.h>
-#if defined(__linux__)
+#if defined(TYLOINFER_HOST_CUDA_MAJOR)
+#if !defined(_WIN32)
 #include <dlfcn.h>
 #endif
 #endif
 
-#if TYLOINFER_CLI_HIP
-#include <hip/hip_runtime.h>
-#endif
-
 namespace tyloi::host {
 namespace {
-
-using nlohmann::json;
 
 bool is_unified_cpu(const std::string& name) {
     static const std::regex pattern(R"(^Apple M\d+( (Pro|Max|Ultra))?$)");
     return std::regex_match(name, pattern);
 }
 
+#if defined(TYLOINFER_HOST_CUDA_MAJOR)
 bool is_unified_gpu(const std::string& name) {
     static const std::regex pattern(R"(\bGB10\b|\bMI300A\b|\bRadeon\s+(80[456]0S|8065S)\b)",
                                     std::regex_constants::icase);
     return std::regex_search(name, pattern);
 }
 
+#endif
+
 struct CpuInfo {
-    json name = nullptr;
-    json cores = nullptr;
+    std::string name;
+    std::uint32_t cores = 0;
 };
 
 std::string trim(std::string text) {
@@ -91,7 +85,7 @@ CpuInfo sample_cpu_details() {
             continue;
         const auto key = trim(line.substr(0, colon));
         const auto value = trim(line.substr(colon + 1));
-        if (info.name.is_null() && (key == "model name" || key == "Hardware")) {
+        if (info.name.empty() && (key == "model name" || key == "Hardware")) {
             info.name = value;
         } else if (key == "physical id") {
             physical_id = value;
@@ -102,7 +96,7 @@ CpuInfo sample_cpu_details() {
         }
     }
     if (!physical_cores.empty())
-        info.cores = physical_cores.size();
+        info.cores = static_cast<std::uint32_t>(physical_cores.size());
 #elif defined(_WIN32)
     char name[512] = {};
     auto size = DWORD(sizeof(name));
@@ -114,7 +108,7 @@ CpuInfo sample_cpu_details() {
     if (!GetLogicalProcessorInformation(nullptr, &bytes) && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
         std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> entries(bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
         if (GetLogicalProcessorInformation(entries.data(), &bytes)) {
-            std::uint64_t cores = 0;
+            std::uint32_t cores = 0;
             for (const auto& entry : entries)
                 if (entry.Relationship == RelationProcessorCore)
                     ++cores;
@@ -131,37 +125,23 @@ const CpuInfo& sample_cpu() {
     return info;
 }
 
-json sample_host_memory() {
-    json host{{"totalBytes", nullptr},
-              {"availableBytes", nullptr},
-              {"commitLimitBytes", nullptr},
-              {"commitAvailableBytes", nullptr}};
-    try {
-        const auto sample = tyloi::sample_host_memory();
-        host["totalBytes"] = sample.total_bytes;
-        host["availableBytes"] = sample.available_bytes;
-        if (sample.commit_available_bytes)
-            host["commitAvailableBytes"] = *sample.commit_available_bytes;
-#if defined(_WIN32)
-        MEMORYSTATUSEX status{};
-        status.dwLength = sizeof(status);
-        if (GlobalMemoryStatusEx(&status))
-            host["commitLimitBytes"] = status.ullTotalPageFile;
-#endif
-    } catch (...) {
-    }
-    return host;
-}
-
-#if TYLOINFER_CLI_CUDA
+#if defined(TYLOINFER_HOST_CUDA_MAJOR)
 // NVML, soft-loaded: a context-bound query only sees what this process freed, while NVML
 // counts the whole card, and a host on a machine without the NVIDIA driver must still start.
 struct NvmlMemory {
     std::uint64_t total, free_, used;
 };
+struct NvmlUtilization {
+    unsigned int gpu, memory;
+};
 struct Nvml {
-    int (*by_bus_id)(const char*, void**) = nullptr;
+    int (*device_count)(unsigned int*) = nullptr;
+    int (*device_by_index)(unsigned int, void**) = nullptr;
+    int (*device_name)(void*, char*, unsigned int) = nullptr;
+    int (*capability)(void*, int*, int*) = nullptr;
     int (*memory_info)(void*, NvmlMemory*) = nullptr;
+    int (*utilization_rates)(void*, NvmlUtilization*) = nullptr;
+    int (*system_driver_version)(char*, unsigned int) = nullptr;
 };
 
 Nvml load_nvml() {
@@ -171,130 +151,192 @@ Nvml load_nvml() {
     if (!handle)
         return Nvml{};
     const auto init = reinterpret_cast<int (*)()>(reinterpret_cast<void*>(GetProcAddress(handle, "nvmlInit_v2")));
-    nvml.by_bus_id = reinterpret_cast<decltype(nvml.by_bus_id)>(
-        reinterpret_cast<void*>(GetProcAddress(handle, "nvmlDeviceGetHandleByPciBusId_v2")));
+    nvml.device_count = reinterpret_cast<decltype(nvml.device_count)>(
+        reinterpret_cast<void*>(GetProcAddress(handle, "nvmlDeviceGetCount_v2")));
+    nvml.device_by_index = reinterpret_cast<decltype(nvml.device_by_index)>(
+        reinterpret_cast<void*>(GetProcAddress(handle, "nvmlDeviceGetHandleByIndex_v2")));
+    nvml.device_name = reinterpret_cast<decltype(nvml.device_name)>(
+        reinterpret_cast<void*>(GetProcAddress(handle, "nvmlDeviceGetName")));
+    nvml.capability = reinterpret_cast<decltype(nvml.capability)>(
+        reinterpret_cast<void*>(GetProcAddress(handle, "nvmlDeviceGetCudaComputeCapability")));
     nvml.memory_info = reinterpret_cast<decltype(nvml.memory_info)>(
         reinterpret_cast<void*>(GetProcAddress(handle, "nvmlDeviceGetMemoryInfo")));
+    nvml.utilization_rates = reinterpret_cast<decltype(nvml.utilization_rates)>(
+        reinterpret_cast<void*>(GetProcAddress(handle, "nvmlDeviceGetUtilizationRates")));
+    nvml.system_driver_version = reinterpret_cast<decltype(nvml.system_driver_version)>(
+        reinterpret_cast<void*>(GetProcAddress(handle, "nvmlSystemGetDriverVersion")));
 #else
     const auto handle = dlopen("libnvidia-ml.so.1", RTLD_LAZY);
     if (!handle)
         return Nvml{};
     const auto init = reinterpret_cast<int (*)()>(dlsym(handle, "nvmlInit_v2"));
-    nvml.by_bus_id = reinterpret_cast<decltype(nvml.by_bus_id)>(dlsym(handle, "nvmlDeviceGetHandleByPciBusId_v2"));
+    nvml.device_count = reinterpret_cast<decltype(nvml.device_count)>(dlsym(handle, "nvmlDeviceGetCount_v2"));
+    nvml.device_by_index =
+        reinterpret_cast<decltype(nvml.device_by_index)>(dlsym(handle, "nvmlDeviceGetHandleByIndex_v2"));
+    nvml.device_name = reinterpret_cast<decltype(nvml.device_name)>(dlsym(handle, "nvmlDeviceGetName"));
+    nvml.capability = reinterpret_cast<decltype(nvml.capability)>(dlsym(handle, "nvmlDeviceGetCudaComputeCapability"));
     nvml.memory_info = reinterpret_cast<decltype(nvml.memory_info)>(dlsym(handle, "nvmlDeviceGetMemoryInfo"));
+    nvml.utilization_rates =
+        reinterpret_cast<decltype(nvml.utilization_rates)>(dlsym(handle, "nvmlDeviceGetUtilizationRates"));
+    nvml.system_driver_version =
+        reinterpret_cast<decltype(nvml.system_driver_version)>(dlsym(handle, "nvmlSystemGetDriverVersion"));
 #endif
-    if (!init || !nvml.by_bus_id || !nvml.memory_info || init() != 0)
+    if (!init || !nvml.memory_info || init() != 0)
         return Nvml{};
     return nvml;
 }
 
-bool nvml_device_free(const Nvml& nvml, CUdevice device, std::uint64_t& free_bytes) {
-    char bus_id[32] = {};
-    if (cuDeviceGetPCIBusId(bus_id, sizeof(bus_id), device) != CUDA_SUCCESS)
-        return false;
-    void* handle = nullptr;
-    NvmlMemory memory{};
-    if (nvml.by_bus_id(bus_id, &handle) != 0 || nvml.memory_info(handle, &memory) != 0)
-        return false;
-    free_bytes = memory.free_;
-    return true;
+const Nvml& loaded_nvml() {
+    static const Nvml nvml = load_nvml();
+    return nvml;
 }
 
-json sample_devices() {
-    json devices = json::array();
-    // Driver API without creating a context, so the host never reserves GPU memory.
-    if (cuInit(0) != CUDA_SUCCESS)
-        return devices;
-    int count = 0;
-    if (cuDeviceGetCount(&count) != CUDA_SUCCESS)
-        return devices;
-    // Resolved only once a CUDA device exists, so the NVIDIA driver is known to be installed.
-    static const Nvml nvml = load_nvml();
-    for (int index = 0; index < count; ++index) {
-        CUdevice device;
-        if (cuDeviceGet(&device, index) != CUDA_SUCCESS)
-            continue;
-        char name[256] = {};
-        if (cuDeviceGetName(name, sizeof(name), device) != CUDA_SUCCESS)
-            continue;
-        json entry{{"id", std::to_string(index)},
-                   {"name", name},
-                   {"totalBytes", nullptr},
-                   {"availableBytes", nullptr},
-                   {"unified", is_unified_gpu(name)}};
-        std::size_t total = 0;
-        if (cuDeviceTotalMem_v2(&total, device) == CUDA_SUCCESS && total > 0)
-            entry["totalBytes"] = static_cast<std::uint64_t>(total);
-        std::uint64_t free_bytes = 0;
-        if (nvml.memory_info && nvml_device_free(nvml, device, free_bytes))
-            entry["availableBytes"] = free_bytes;
-        devices.push_back(std::move(entry));
+void device_metrics(const Nvml& nvml, void* handle, HardwareDevice& device) {
+    int major = 0, minor = 0;
+    if (nvml.capability && nvml.capability(handle, &major, &minor) == 0)
+        device.architecture = std::to_string(major) + "." + std::to_string(minor);
+    NvmlMemory memory{};
+    if (nvml.memory_info && nvml.memory_info(handle, &memory) == 0) {
+        if (!device.total_bytes)
+            device.total_bytes = memory.total;
+        device.available_bytes = memory.free_;
     }
-    return devices;
+    NvmlUtilization rates{};
+    if (nvml.utilization_rates && nvml.utilization_rates(handle, &rates) == 0)
+        device.utilization_percent = rates.gpu;
 }
-#elif TYLOINFER_CLI_HIP
-json sample_devices() {
-    json devices = json::array();
-    int count = 0;
-    if (hipGetDeviceCount(&count) != hipSuccess)
+
+std::vector<HardwareDevice> sample_devices() {
+    std::vector<HardwareDevice> devices;
+    const auto& nvml = loaded_nvml();
+    unsigned int count = 0;
+    if (!nvml.device_count || !nvml.device_by_index || !nvml.device_name || nvml.device_count(&count) != 0)
         return devices;
-    for (int index = 0; index < count; ++index) {
-        hipDeviceProp_t props{};
-        if (hipGetDeviceProperties(&props, index) != hipSuccess)
+    for (unsigned int index = 0; index < count; ++index) {
+        void* handle = nullptr;
+        char name[256] = {};
+        if (nvml.device_by_index(index, &handle) != 0 || nvml.device_name(handle, name, sizeof(name)) != 0)
             continue;
-        json entry{{"id", std::to_string(index)},
-                   {"name", props.name},
-                   {"totalBytes", nullptr},
-                   {"availableBytes", nullptr},
-                   {"unified", is_unified_gpu(props.name)}};
-        if (props.totalGlobalMem > 0)
-            entry["totalBytes"] = static_cast<std::uint64_t>(props.totalGlobalMem);
-        // hipMemGetInfo lazily initializes a context; acceptable for a one-shot query.
-        std::size_t free_bytes = 0, total_bytes = 0;
-        if (hipSetDevice(index) == hipSuccess && hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess)
-            entry["availableBytes"] = free_bytes;
-        devices.push_back(std::move(entry));
+        auto& entry = devices.emplace_back();
+        entry.id = std::to_string(index);
+        entry.name = name;
+        entry.unified = is_unified_gpu(name);
+        device_metrics(nvml, handle, entry);
     }
     return devices;
 }
 #else
-json sample_devices() { return json::array(); }
+std::vector<HardwareDevice> sample_devices() { return {}; }
 #endif
+
+std::string platform_name() {
+#if defined(_WIN32)
+    return "windows";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(__linux__)
+    return "linux";
+#else
+    return "unknown";
+#endif
+}
+
+std::string backend_name() {
+#if defined(TYLOINFER_HOST_BACKEND)
+    return TYLOINFER_HOST_BACKEND;
+#else
+    return "cpu";
+#endif
+}
+
+std::string cuda_driver_version() {
+#if defined(TYLOINFER_HOST_CUDA_MAJOR)
+    const auto& nvml = loaded_nvml();
+    if (nvml.system_driver_version) {
+        char version[80] = {};
+        if (nvml.system_driver_version(version, sizeof(version)) == 0 && version[0])
+            return version;
+    }
+#endif
+    return {};
+}
+
+void sample_host_memory(HardwareInfo& result) {
+    result.total_ram_bytes.reset();
+    result.available_ram_bytes.reset();
+    result.commit_limit_bytes.reset();
+    result.commit_available_bytes.reset();
+    try {
+        const auto sample = tyloi::memory::sample_host_memory();
+        result.total_ram_bytes = sample.total_bytes;
+        result.available_ram_bytes = sample.available_bytes;
+        result.commit_available_bytes = sample.commit_available_bytes;
+#if defined(_WIN32)
+        MEMORYSTATUSEX status{};
+        status.dwLength = sizeof(status);
+        if (GlobalMemoryStatusEx(&status))
+            result.commit_limit_bytes = status.ullTotalPageFile;
+#endif
+    } catch (...) {
+    }
+}
+
+void sample_runtime_info(HardwareInfo& result) {
+    result.os = platform_name();
+    result.backend = backend_name();
+#if defined(TYLOINFER_HOST_PLUGIN_ABI)
+    result.plugin_abi = TYLOINFER_HOST_PLUGIN_ABI;
+#endif
+#if defined(TYLOINFER_HOST_CUDA_MAJOR)
+    result.cuda_runtime_major = TYLOINFER_HOST_CUDA_MAJOR;
+#endif
+#if defined(TYLOINFER_HOST_CUDA_MINOR)
+    result.cuda_runtime_minor = TYLOINFER_HOST_CUDA_MINOR;
+#endif
+    result.driver_version = cuda_driver_version();
+}
+
+void sample_memory_architecture(HardwareInfo& result) {
+    if (!result.devices.empty()) {
+        bool unified = true;
+        for (const auto& device : result.devices)
+            unified = unified && device.unified;
+        result.memory_architecture = unified ? "unified" : "discrete";
+    } else if (is_unified_cpu(result.cpu_model)) {
+        result.memory_architecture = "unified";
+    } else {
+        result.memory_architecture = "unknown";
+    }
+}
+
+void sample_workspace(HardwareInfo& result) {
+#if defined(TYLOINFER_HOST_CUDA_MAJOR)
+    result.cuda_managed_kv_bytes = tyloi::memory::cuda_managed_kv_bytes();
+    result.cuda_staging_bytes = tyloi::memory::cuda_staging_bytes();
+#else
+    result.cuda_managed_kv_bytes.reset();
+    result.cuda_staging_bytes.reset();
+#endif
+}
 
 } // namespace
 
-// Shape follows app/inference/hardware.ts; unknown values are null.
-std::string hardware() {
+HardwareInfo sample_hardware() {
+    HardwareInfo result;
     const auto& cpu = sample_cpu();
-    auto devices = sample_devices();
-    std::string architecture = "unknown";
-    if (!devices.empty()) {
-        bool unified = true;
-        for (const auto& device : devices)
-            unified = unified && device.value("unified", false);
-        architecture = unified ? "unified" : "discrete";
-    } else if (!cpu.name.is_null() && is_unified_cpu(cpu.name.get<std::string>())) {
-        architecture = "unified";
-    }
-    return json{
-#if TYLOINFER_CLI_CUDA
-        {"backend", "cuda"},
-        {"cudaWorkspace",
-         {{"managedKvBytes", ::tyloi::cuda_managed_kv_bytes()},
-          {"stagingBytes", ::tyloi::cuda_staging_bytes()}}},
-#elif TYLOINFER_CLI_METAL
-        {"backend", "metal"},
-#elif TYLOINFER_CLI_HIP
-        {"backend", "hip"},
-#else
-        {"backend", "cpu"},
-#endif
-        {"cpuName", cpu.name},
-        {"cpuCores", cpu.cores},
-        {"memoryArchitecture", architecture},
-        {"host", sample_host_memory()},
-        {"devices", devices}}
-        .dump();
+    result.cpu_model = cpu.name;
+    result.cpu_physical_cores = cpu.cores;
+    result.cpu_logical_cores = std::thread::hardware_concurrency();
+    sample_runtime_info(result);
+    refresh_hardware(result);
+    sample_memory_architecture(result);
+    sample_workspace(result);
+    return result;
+}
+
+void refresh_hardware(HardwareInfo& hardware) {
+    sample_host_memory(hardware);
+    hardware.devices = sample_devices();
 }
 
 } // namespace tyloi::host

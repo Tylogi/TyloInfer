@@ -36,7 +36,7 @@ struct HostExpertActivation {
 class HostExpertMath : public RoutedHostWork {
   public:
     struct Plan {
-        std::array<Tensor, 3> weights;
+        std::array<tensor::Tensor, 3> weights;
         std::array<HostExpertProjection, 3> projections;
         HostExpertActivation activation;
         std::size_t count = 0;
@@ -46,16 +46,16 @@ class HostExpertMath : public RoutedHostWork {
         std::size_t workspace_bytes(std::size_t rows, std::size_t routes) const;
     };
 
-    static std::optional<Plan> plan(std::span<const Tensor> projections, ScalarType input,
+    static std::optional<Plan> plan(std::span<const tensor::Tensor> projections, tensor::ScalarType input,
                                     HostExpertActivation activation);
-    static void graph_requirements(std::span<const Tensor> projections, Device device, std::int64_t rows,
-                                   std::int64_t routes, std::size_t tiles, bool overlap,
+    static void graph_requirements(std::span<const tensor::Tensor> projections, tensor::Device device,
+                                   std::int64_t rows, std::int64_t routes, std::size_t tiles, bool overlap,
                                    HostExpertActivation activation, RoutedGraphRequirements& result);
-    static void attach(RoutedGraphStage&, DecodeWindow&, const DenseTensor&, HostExpertActivation);
-    static void publish_routes(RoutedGraphStage&, const DenseTensor& ids, const DenseTensor* input,
+    static void attach(RoutedGraphStage&, DecodeWindow&, const tensor::DenseTensor&, HostExpertActivation);
+    static void publish_routes(RoutedGraphStage&, const tensor::DenseTensor& ids, const tensor::DenseTensor* input,
                                const std::function<void()>& publish_indexed = {});
     static const RoutedHostBuffers* join(const RoutedGraphStage&, cudaStream_t);
-    static void merge(const RoutedGraphStage&, DenseTensor& pairs);
+    static void merge(const RoutedGraphStage&, tensor::DenseTensor& pairs);
 
     HostExpertMath(RoutedHostBuffers&, weights::RoutedBanks, Plan);
     ~HostExpertMath() override;
@@ -66,8 +66,8 @@ class HostExpertMath : public RoutedHostWork {
                        std::vector<std::vector<std::int64_t>>* slots = nullptr) override;
     void prepare_workspace() override;
     void run() override;
-    DenseTensor prepare_input_export(const DenseTensor&) const override;
-    void merge_pairs(DenseTensor&) const override;
+    tensor::DenseTensor prepare_input_export(const tensor::DenseTensor&) const override;
+    void merge_pairs(tensor::DenseTensor&) const override;
 
   private:
     struct Impl;

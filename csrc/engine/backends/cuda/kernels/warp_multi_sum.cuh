@@ -1,16 +1,10 @@
-#include "engine/backends/cuda/native/env.h"
 // Adapted from Strata's src/kernels/cuda/s26_tsum.cuh.
 // Copyright (c) 2026 Niko1221 and the Strata contributors.
-// MIT license: LICENSES/Strata-MIT.txt.
+// MIT license: NOTICE.
 #pragma once
 #include <cuda_runtime.h>
-#include <cstdlib>
 
 namespace tyloi::cuda::warp_multi_sum {
-inline bool enabled() {
-    const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_CUDA_WARP_MULTI_SUM");
-    return setting && setting[0] == '1' && setting[1] == '\0';
-}
 template <int Offset> __device__ __forceinline__ float plain(float value) {
     if constexpr (Offset >= 1) {
         value += __shfl_xor_sync(0xffffffffu, value, Offset);

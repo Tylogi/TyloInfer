@@ -1,6 +1,6 @@
 // Shared implementation included inside each Qwen4 model namespace.
 namespace {
-std::vector<std::int64_t> shape_of(const Tensor& value) {
+std::vector<std::int64_t> shape_of(const tyloi::tensor::Tensor& value) {
     std::vector<std::int64_t> result;
     for (std::int64_t i = 0; i < value.dim(); ++i) result.push_back(value.size(i));
     return result;
@@ -21,8 +21,8 @@ State::State(const Model& model, bool initialize_layers) : model_(model) {
 State::~State() = default;
 
 tyloi::engine::Metrics State::metrics() const {
-    std::map<std::int32_t, std::vector<std::shared_ptr<TensorStorage>>> devices;
-    const auto add = [&](const Tensor& value) {
+    std::map<std::int32_t, std::vector<std::shared_ptr<tyloi::tensor::TensorStorage>>> devices;
+    const auto add = [&](const tyloi::tensor::Tensor& value) {
         if (!value.defined() || value.device().is_cpu()) return;
         for (auto& backing : value.backings())
             if (backing && !backing->device.is_cpu()) devices[backing->device.index].push_back(std::move(backing));
@@ -45,7 +45,7 @@ tyloi::engine::Metrics State::metrics() const {
     std::size_t total = 0;
     tyloi::engine::Metrics result;
     for (const auto& [device, backings] : devices) {
-        const auto bytes = tyloi::backing_bytes(backings);
+        const auto bytes = tyloi::tensor::backing_bytes(backings);
         total += bytes;
         result.emplace_back("gpu_" + std::to_string(device) + "_live_kv_bytes", double(bytes));
     }
@@ -106,7 +106,7 @@ void State::begin_forward() {
     if (graph_registry && !graph_registry->begin_forward(reuse_decode_graphs)) graph_registry.reset();
 }
 
-void State::finish_forward(const Tensor& full_positions, std::int64_t new_batch, std::int64_t tokens) {
+void State::finish_forward(const tyloi::tensor::Tensor& full_positions, std::int64_t new_batch, std::int64_t tokens) {
     positions = full_positions;
     batch = new_batch;
     speculative_prefix_retention = tokens <= 8 && !layers.empty() &&
@@ -138,8 +138,8 @@ void LayerState::rollback(const Layer& layer, std::int64_t keep, bool recorded_c
         layer.ple->rollback(ple, keep);
 }
 
-std::vector<::tyloi::Tensor*> LayerState::graph_state(const Layer& layer) {
-    std::vector<::tyloi::Tensor*> result;
+std::vector<tyloi::tensor::Tensor*> LayerState::graph_state(const Layer& layer) {
+    std::vector<tyloi::tensor::Tensor*> result;
     if (layer.gdn)
         for (auto* value : layer.gdn->graph_state(gdn))
             if (value->defined()) result.push_back(value);
@@ -152,7 +152,7 @@ std::vector<::tyloi::Tensor*> LayerState::graph_state(const Layer& layer) {
 LayerSnapshot capture_layer_session(
         const Layer& layer, const LayerState& state, std::int64_t position, std::size_t& bytes, bool host) {
     LayerSnapshot snapshot;
-    const auto save = [&](const Tensor& tensor, std::size_t field) {
+    const auto save = [&](const tyloi::tensor::Tensor& tensor, std::size_t field) {
         if (!tensor.defined())
             throw std::runtime_error("Qwen4 recurrent session state is unavailable");
         auto saved = capture_session_tensor(tensor, host, &snapshot.devices[field]);
@@ -185,8 +185,8 @@ LayerSnapshot capture_layer_session(
     return snapshot;
 }
 
-void add_session_growth(std::vector<std::pair<tyloi::Device, std::size_t>>& growth,
-        tyloi::Device device, std::size_t bytes) {
+void add_session_growth(std::vector<std::pair<tyloi::tensor::Device, std::size_t>>& growth,
+        tyloi::tensor::Device device, std::size_t bytes) {
     if (!bytes) return;
     auto entry = std::find_if(growth.begin(), growth.end(),
         [device](const auto& value) { return value.first == device; });
@@ -198,7 +198,7 @@ void add_session_growth(std::vector<std::pair<tyloi::Device, std::size_t>>& grow
     }
 }
 
-void stage_session_tensor(::tyloi::Tensor& target, const ::tyloi::Tensor& source, tyloi::Device device) {
+void stage_session_tensor(tyloi::tensor::Tensor& target, const tyloi::tensor::Tensor& source, tyloi::tensor::Device device) {
     if (source.device() != device) {
         target = tyloi::ops::copy(source, device);
         return;
@@ -207,9 +207,9 @@ void stage_session_tensor(::tyloi::Tensor& target, const ::tyloi::Tensor& source
     tyloi::ops::copy_into(target, source);
 }
 
-static bool session_device_matches(const ::tyloi::Tensor& value, std::optional<tyloi::Device> original, tyloi::Device device) {
+static bool session_device_matches(const tyloi::tensor::Tensor& value, std::optional<tyloi::tensor::Device> original, tyloi::tensor::Device device) {
     return value.defined() && !value.is_encoded() && (original
-        ? value.device() == tyloi::Device(tyloi::kCPU) && *original == device
+        ? value.device() == tyloi::tensor::Device(tyloi::tensor::kCPU) && *original == device
         : value.device() == device);
 }
 
@@ -217,8 +217,8 @@ void validate_layer_session(const Layer& layer, const LayerState& current,
         const LayerSnapshot& saved, std::int64_t position) {
     const auto device = layer.device;
     const auto& c = layer.config;
-    const auto tensor = [&](const ::tyloi::Tensor& value, std::optional<tyloi::Device> original, const std::vector<int64_t>& shape) {
-        if (!session_device_matches(value, original, device) || value.scalar_type() != tyloi::kFloat32 ||
+    const auto tensor = [&](const tyloi::tensor::Tensor& value, std::optional<tyloi::tensor::Device> original, const std::vector<int64_t>& shape) {
+        if (!session_device_matches(value, original, device) || value.scalar_type() != tyloi::tensor::kFloat32 ||
             value.dim() != std::int64_t(shape.size())) return false;
         for (std::int64_t i = 0; i < value.dim(); ++i) if (value.size(i) != shape[i]) return false;
         return true;
@@ -318,8 +318,8 @@ tyloi::models::SnapshotSize snapshot_size(const State& state,const tyloi::models
     return {bytes, bytes * 2};
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::graph_exit_growth() const {
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth;
+std::vector<std::pair<tyloi::tensor::Device, std::size_t>> State::graph_exit_growth() const {
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> growth;
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& block = *model_.layers[i];
         if (!block.qsa) continue;
@@ -338,7 +338,7 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::graph_exit_growth() co
     return growth;
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
+std::vector<std::pair<tyloi::tensor::Device, std::size_t>> State::growth(
         const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const {
     const auto [input_batch, tokens] = input.shape();
     return plan_growth(input_batch, tokens, input, options);
@@ -360,13 +360,13 @@ engine::PrefillWorkspaceBytes State::prefill_workspace_bytes(std::int64_t tokens
     return peak;
 }
 
-std::vector<std::pair<Device, std::size_t>> State::batch_growth(std::int64_t tokens) const {
+std::vector<std::pair<tyloi::tensor::Device, std::size_t>> State::batch_growth(std::int64_t tokens) const {
     tyloi::models::ForwardOptions options;
     options.primary = model_.device.index;
     return plan_growth(1, tokens, {}, options);
 }
 
-std::optional<std::size_t> State::verification_workspace_bytes(Device device, std::int64_t maximum_width) const {
+std::optional<std::size_t> State::verification_workspace_bytes(tyloi::tensor::Device device, std::int64_t maximum_width) const {
     std::size_t bytes = 0;
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         const auto& layer = *model_.layers[i];
@@ -387,8 +387,8 @@ std::optional<std::size_t> State::verification_workspace_bytes(Device device, st
             const auto channels = gdn.conv.size(2);
             const auto record_width = gdn.recurrent.size(1) * (2 * gdn.recurrent.size(-1) + 1);
             for (std::int64_t width = 2; width <= maximum_width; ++width)
-                bytes = engine::prefill_budget_add(bytes, make_contiguous_view(nullptr,
-                    std::array<std::int64_t, 2>{width, channels + record_width}, kFloat32, device).nbytes());
+                bytes = engine::prefill_budget_add(bytes, tyloi::tensor::make_contiguous_view(nullptr,
+                    std::array<std::int64_t, 2>{width, channels + record_width}, tyloi::tensor::kFloat32, device).nbytes());
             bytes = engine::prefill_budget_add(bytes, gdn.conv.nbytes());
         } else {
             bytes = engine::prefill_budget_add(bytes,
@@ -400,7 +400,7 @@ std::optional<std::size_t> State::verification_workspace_bytes(Device device, st
     return bytes;
 }
 
-std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t input_batch,
+std::vector<std::pair<tyloi::tensor::Device, std::size_t>> State::plan_growth(std::int64_t input_batch,
         std::int64_t tokens, const tyloi::models::Input& input,
         const tyloi::models::ForwardOptions& options) const {
     if (batch <= 0 || input_batch != batch || input.cache_positions ||
@@ -412,9 +412,9 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
         tokens > model_.max_position_embeddings() - cache_pos || speculative_start >= 0 ||
         tree_pending() || speculative_suffix_forward || options.primary < 0 || layers.size() != model_.layers.size())
         throw std::invalid_argument("invalid Qwen4 ordinary state growth");
-    struct Growth { tyloi::Device device; std::size_t retained = 0, peak = 0; };
+    struct Growth { tyloi::tensor::Device device; std::size_t retained = 0, peak = 0; };
     std::vector<Growth> growth;
-    const auto add = [&](tyloi::Device device, std::size_t retained, std::size_t temporary = 0) {
+    const auto add = [&](tyloi::tensor::Device device, std::size_t retained, std::size_t temporary = 0) {
         if (device.is_cuda() && device.index < 0) throw std::invalid_argument("invalid Qwen4 state device");
         auto entry = std::find_if(growth.begin(), growth.end(),
             [device](const auto& value) { return value.device == device; });
@@ -446,7 +446,7 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
                 const auto& context = block.ple->session_context(layer.ple);
                 if (context.tokens.size() > std::numeric_limits<std::size_t>::max() / sizeof(int64_t))
                     throw std::overflow_error("PLE suffix context overflow");
-                add(tyloi::Device(tyloi::kCPU), context.tokens.size() * sizeof(int64_t));
+                add(tyloi::tensor::Device(tyloi::tensor::kCPU), context.tokens.size() * sizeof(int64_t));
             }
         }
     }
@@ -474,7 +474,7 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
             throw std::invalid_argument("Qwen4 position history geometry changed");
     }
     const auto primary = model_.device;
-    add(primary, tyloi::make_contiguous_view(nullptr, shape, tyloi::kInt64, primary).nbytes());
+    add(primary, tyloi::tensor::make_contiguous_view(nullptr, shape, tyloi::tensor::kInt64, primary).nbytes());
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& block = *model_.layers[i];
         const auto& state = *layers[i];
@@ -484,7 +484,7 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
         if (block.ple) {
             if (input.suffix) {
                 const auto [retained, temporary] = block.ple->context_growth_bytes(state.ple, batch, tokens);
-                add(tyloi::Device(tyloi::kCPU), retained, temporary);
+                add(tyloi::tensor::Device(tyloi::tensor::kCPU), retained, temporary);
             }
             const auto [retained, temporary] = block.ple->ordinary_growth_bytes(state.ple, batch, tokens);
             if (input.confirmed > 0) add(device, block.ple->checkpoint_growth_bytes(state.ple, batch, tokens, input.confirmed));
@@ -497,14 +497,14 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
             add(device, retained, temporary);
         }
     }
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> result;
     for (const auto& value : growth) result.emplace_back(value.device, value.peak);
     return result;
 }
 
-std::vector<::tyloi::Tensor> State::storage() const {
-    std::vector<::tyloi::Tensor> result;
-    const auto add=[&](const ::tyloi::Tensor& value) { if(value.defined())result.push_back(value); };
+std::vector<tyloi::tensor::Tensor> State::storage() const {
+    std::vector<tyloi::tensor::Tensor> result;
+    const auto add=[&](const tyloi::tensor::Tensor& value) { if(value.defined())result.push_back(value); };
     for (const auto& value : images.storage()) add(value);
     add(positions);
     if (graph_registry) for (const auto& value : graph_registry->storage()) add(value);
@@ -525,8 +525,8 @@ std::vector<::tyloi::Tensor> State::storage() const {
     return result;
 }
 
-std::vector<tyloi::Tensor*> State::graph_state() {
-    std::vector<tyloi::Tensor*> warmup_states;
+std::vector<tyloi::tensor::Tensor*> State::graph_state() {
+    std::vector<tyloi::tensor::Tensor*> warmup_states;
     for (std::size_t i=0; i<model_.layers.size(); ++i)
         for (auto* tensor : layers[i]->graph_state(*model_.layers[i]))
             warmup_states.push_back(tensor);
@@ -540,7 +540,7 @@ void State::begin_speculative_suffix(std::int64_t draft_tokens) {
         speculative_start < 0 && !speculative_suffix_forward))
         throw std::runtime_error("invalid speculative suffix");
     struct Checkpoint {
-        Tensor conv, recurrent, ple_conv;
+        tyloi::tensor::Tensor conv, recurrent, ple_conv;
         NgramEmbedding::Context context;
     };
     std::vector<Checkpoint> saved(layers.size());
@@ -594,9 +594,9 @@ bool State::supports_tree(std::int64_t rows) const noexcept {
     return true;
 }
 
-std::vector<std::pair<Device, std::size_t>> State::tree_growth(std::int64_t rows) const {
+std::vector<std::pair<tyloi::tensor::Device, std::size_t>> State::tree_growth(std::int64_t rows) const {
     if (!supports_tree(rows)) throw std::invalid_argument("unsupported Qwen4 verification tree growth");
-    std::vector<std::pair<Device, std::size_t>> result;
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> result;
     add_session_growth(result, model_.device, std::size_t(cache_pos + rows) * sizeof(int64_t));
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& block = *model_.layers[i];
@@ -623,12 +623,12 @@ void State::resolve_tree(int node) {
         throw std::logic_error("Qwen4 has no pending verification tree");
     }
     const auto path = ops::tree_path(tree_parents, node);
-    Tensor next_positions;
+    tyloi::tensor::Tensor next_positions;
     if (!path.empty()) {
         const weights::Resident resident;
         auto current = ops::arange(cache_pos, cache_pos + int64_t(path.size()), model_.device);
         if (decode_position_delta) current = ops::add(current, decode_position_delta);
-        next_positions = ops::cat(std::array<Tensor, 2>{positions, current}, -1);
+        next_positions = ops::cat(std::array<tyloi::tensor::Tensor, 2>{positions, current}, -1);
     }
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& block = *model_.layers[i];
@@ -739,7 +739,7 @@ public:
             snapshot_.cache_pos <= 0 || snapshot_.cache_pos > model_.config.maximum ||
             snapshot_.tokens.size() != std::size_t(snapshot_.cache_pos) || !positions || !positions->defined() ||
             !session_device_matches(saved->positions, saved->positions_device, model_.device) ||
-            saved->positions.scalar_type() != tyloi::kInt64 || positions->dim() < 1 || positions->dim() > 3 ||
+            saved->positions.scalar_type() != tyloi::tensor::kInt64 || positions->dim() < 1 || positions->dim() > 3 ||
             positions->size(-1) != snapshot_.cache_pos ||
             (positions->dim() > 1 && positions->size(0) != 3) ||
             (positions->dim() == 3 && positions->size(1) != 1))
@@ -754,8 +754,8 @@ public:
         }
     }
 
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth() const override {
-        std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> growth() const override {
+        std::vector<std::pair<tyloi::tensor::Device, std::size_t>> result;
         const auto& saved = std::get<Snapshot>(snapshot_.payload);
         add_session_growth(result, model_.device, session_tensor_bytes(saved.positions));
         for (std::size_t i = 0; i < saved.layers.size(); ++i) {
@@ -763,7 +763,7 @@ public:
             const auto device = layer.device;
             add_session_growth(result, device,
                 layer_session_growth(layer, *state_.layers[i], saved.layers[i], snapshot_.cache_pos));
-            add_session_growth(result, tyloi::Device(tyloi::kCPU), saved.layers[i].ple_tokens.size() * sizeof(int64_t));
+            add_session_growth(result, tyloi::tensor::Device(tyloi::tensor::kCPU), saved.layers[i].ple_tokens.size() * sizeof(int64_t));
         }
         if (predictor_) for (const auto& [device, bytes] : predictor_->growth())
             add_session_growth(result, device, bytes);
@@ -786,8 +786,8 @@ public:
         if (predictor_) predictor_->stage();
     }
 
-    std::vector<::tyloi::Tensor> storage() const override {
-        auto result = candidate_ ? candidate_->storage() : std::vector<::tyloi::Tensor>{};
+    std::vector<tyloi::tensor::Tensor> storage() const override {
+        auto result = candidate_ ? candidate_->storage() : std::vector<tyloi::tensor::Tensor>{};
         if (predictor_) {
             auto more = predictor_->storage();
             result.insert(result.end(), more.begin(), more.end());
@@ -828,8 +828,8 @@ public:
             !hidden.defined() || hidden.dim() != 3 ||
             !session_device_matches(hidden, saved->hidden_device, model_.device) ||
             hidden.size(0) != 1 || hidden.size(1) != 1 || hidden.size(2) != model_.hidden_norm.numel() ||
-            (hidden.scalar_type() != tyloi::kFloat16 && hidden.scalar_type() != tyloi::kBFloat16 &&
-             hidden.scalar_type() != tyloi::kFloat32))
+            (hidden.scalar_type() != tyloi::tensor::kFloat16 && hidden.scalar_type() != tyloi::tensor::kBFloat16 &&
+             hidden.scalar_type() != tyloi::tensor::kFloat32))
             throw CudaSessionStateError("incompatible Qwen4 predictor session state");
         for (std::size_t i = 0; i < saved->layers.size(); ++i) {
             const auto length = saved->lengths[i];
@@ -838,7 +838,7 @@ public:
                 (length == 0 && position.defined()) ||
                 (length > 0 && (!position.defined() || !session_device_matches(position, saved->positions_devices.empty() ? std::nullopt : saved->positions_devices[i],
                         model_.device) ||
-                    position.scalar_type() != tyloi::kInt32 || position.dim() != 3 ||
+                    position.scalar_type() != tyloi::tensor::kInt32 || position.dim() != 3 ||
                     position.size(0) != 3 || position.size(1) != 1 || position.size(2) != length)))
                 throw CudaSessionStateError("incompatible Qwen4 predictor position history");
             if (length)
@@ -852,8 +852,8 @@ public:
         }
     }
 
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth() const override {
-        std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> growth() const override {
+        std::vector<std::pair<tyloi::tensor::Device, std::size_t>> result;
         const auto& saved = std::get<MtpSnapshot>(snapshot_.payload);
         if (saved.hidden_device)
             add_session_growth(result, model_.device, session_tensor_bytes(snapshot_.last_target_hidden));
@@ -864,7 +864,7 @@ public:
             add_session_growth(result, device,
                 layer_session_growth(layer, *state_.layer_states[i], saved.layers[i], saved.lengths[i]));
             add_session_growth(result, model_.device, session_tensor_bytes(saved.positions[i]));
-            add_session_growth(result, tyloi::Device(tyloi::kCPU), saved.layers[i].ple_tokens.size() * sizeof(int64_t));
+            add_session_growth(result, tyloi::tensor::Device(tyloi::tensor::kCPU), saved.layers[i].ple_tokens.size() * sizeof(int64_t));
         }
         return result;
     }
@@ -888,9 +888,9 @@ public:
         candidate_->batch = 1;
     }
 
-    std::vector<::tyloi::Tensor> storage() const override {
-        std::vector<::tyloi::Tensor> result;
-        const auto add = [&](const ::tyloi::Tensor& value) { if (value) result.push_back(value); };
+    std::vector<tyloi::tensor::Tensor> storage() const override {
+        std::vector<tyloi::tensor::Tensor> result;
+        const auto add = [&](const tyloi::tensor::Tensor& value) { if (value) result.push_back(value); };
         add(hidden_);
         if (!candidate_) return result;
         for (const auto& value : candidate_->positions) add(value);
@@ -915,12 +915,12 @@ public:
         state_.lengths.swap(candidate_->lengths);
         state_.batch = candidate_->batch;
     }
-    ::tyloi::Tensor target_hidden() const override { return hidden_; }
+    tyloi::tensor::Tensor target_hidden() const override { return hidden_; }
 private:
     PredictorState& state_;
     const Predictor& model_;
     MtpSessionState snapshot_;
-    ::tyloi::Tensor hidden_;
+    tyloi::tensor::Tensor hidden_;
     std::unique_ptr<PredictorState> candidate_;
 };
 } // namespace

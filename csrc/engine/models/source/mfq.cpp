@@ -10,7 +10,7 @@
 namespace tyloi::models {
 namespace {
 
-bool is_table(const archive::Record& record) {
+bool is_table(const weights::archive::Record& record) {
     std::string_view name = record.tensor.name;
     constexpr std::string_view marker = ".tq_row_shard.";
     const auto shard = name.rfind(marker);
@@ -28,10 +28,10 @@ bool is_table(const archive::Record& record) {
 
 } // namespace
 
-void engram_shards(archive::Shards& parts) {
+void engram_shards(weights::archive::Shards& parts) {
     if (parts.complete)
         return;
-    static const std::regex pattern(archive::shard_pattern, std::regex::icase);
+    static const std::regex pattern(weights::archive::shard_pattern, std::regex::icase);
     static const std::regex engram_pattern(R"(^(.*)-Engram-.+$)", std::regex::icase);
     std::unordered_map<std::uint64_t, std::filesystem::path> shared;
     std::vector<std::filesystem::path> directories{parts.entry.parent_path(), parts.entry.parent_path() / "Engram",
@@ -67,7 +67,7 @@ void engram_shards(archive::Shards& parts) {
         parts.paths[index - 1] = candidate;
 }
 
-void check_engram(const std::filesystem::path& path, const std::vector<archive::Record>& records) {
+void check_engram(const std::filesystem::path& path, const std::vector<weights::archive::Record>& records) {
     static const std::regex shared_name(R"(^.*-Engram-.+-[0-9]{5}-of-[0-9]{5}\.(mfq|tq)$)", std::regex::icase);
     if (!std::regex_match(path.filename().string(), shared_name))
         return;

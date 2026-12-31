@@ -9,18 +9,19 @@ namespace tyloi::cuda {
 // The prepared activation owns the source handle as well as its FP8 codes and
 // per-token scales.  It is an execution input, not part of the weight record.
 struct ChannelFp8Input {
-    DenseTensor source;
-    DenseTensor values;
-    DenseTensor scales;
+    tensor::DenseTensor source;
+    tensor::DenseTensor values;
+    tensor::DenseTensor scales;
 };
 
-ChannelFp8Input prepare_channel_fp8_input(const DenseTensor& input, CudaProfiler* profiler = nullptr);
+ChannelFp8Input prepare_channel_fp8_input(const tensor::DenseTensor& input, CudaProfiler* profiler = nullptr);
 
-DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor input, CudaProfiler* profiler = nullptr,
-                                   const ChannelFp8Input* prepared = nullptr, const DenseTensor& residual = {});
+tensor::DenseTensor channel_fp8_projection(const encoding::ChannelFp8Tensor& weight, tensor::DenseTensor input,
+                                           CudaProfiler* profiler = nullptr, const ChannelFp8Input* prepared = nullptr,
+                                           const tensor::DenseTensor& residual = {});
 
-DenseTensor channel_fp8_rows(const ChannelFp8Tensor& weight, DenseTensor ids);
+tensor::DenseTensor channel_fp8_rows(const encoding::ChannelFp8Tensor& weight, tensor::DenseTensor ids);
 
-DenseTensor dequant_channel_fp8(const ChannelFp8Tensor& weight);
+tensor::DenseTensor dequant_channel_fp8(const encoding::ChannelFp8Tensor& weight);
 
 } // namespace tyloi::cuda

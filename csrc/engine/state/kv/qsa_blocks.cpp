@@ -43,7 +43,9 @@ struct QsaKvStore::Impl {
         directory =
             config.directory.empty() ? std::filesystem::temp_directory_path() : std::filesystem::path(config.directory);
         std::filesystem::create_directories(directory);
-        file = std::make_unique<TemporaryFile>(directory, "mfq-qsa-kv-");
+        if (config.budget_directory.empty())
+            config.budget_directory = disk_budget_directory();
+        file = std::make_unique<io::TemporaryFile>(directory, "mfq-qsa-kv-");
         worker = std::thread([this] { run(); });
     }
 
@@ -173,7 +175,7 @@ struct QsaKvStore::Impl {
             }
             std::exception_ptr failure;
             try {
-                DiskWriteGuard space_guard(directory, batch_bytes);
+                DiskWriteGuard space_guard(directory, batch_bytes, 0, config.budget_directory);
                 if (!space_guard.allowed())
                     throw std::runtime_error("SSD space is reserved for downloads; QSA KV cannot grow");
                 std::sort(batch.begin(), batch.end(),
@@ -184,7 +186,7 @@ struct QsaKvStore::Impl {
                     std::memcpy(bytes.data() + at, block->pending->data(), block->bytes);
                     at += block->bytes;
                 }
-                std::size_t begin = 0, buffer_offset = 0, operations = 0;
+                std::size_t begin = 0, buffer_offset = 0;
                 while (begin < batch.size()) {
                     auto end = begin + 1;
                     auto size = batch[begin]->bytes;
@@ -199,16 +201,10 @@ struct QsaKvStore::Impl {
                         if (written <= 0)
                             throw std::runtime_error("QSA KV SSD write failed");
                         done += static_cast<std::size_t>(written);
-                        ++operations;
                     }
                     buffer_offset += size;
                     begin = end;
                 }
-                if (std::getenv("TYLOINFER_TRACE_QSA_IO"))
-                    std::fprintf(stderr,
-                                 "native_qsa_ssd_write_batch actual_match=1 blocks=%zu bytes=%zu operations=%zu "
-                                 "buffer_limit=%zu\n",
-                                 batch.size(), batch_bytes, operations, config.buffer_bytes / 2);
             } catch (...) {
                 failure = std::current_exception();
             }
@@ -236,7 +232,7 @@ struct QsaKvStore::Impl {
     };
     QsaKvStoreConfig config;
     std::filesystem::path directory;
-    std::unique_ptr<TemporaryFile> file;
+    std::unique_ptr<io::TemporaryFile> file;
     mutable std::recursive_mutex mutex;
     std::condition_variable_any changed;
     std::thread worker;
@@ -382,9 +378,8 @@ void QsaKvStore::read_into_batch(const std::vector<ReadRequest>& requests) {
     }
     std::sort(disk.begin(), disk.end(),
               [](const auto* a, const auto* b) { return a->block->offset < b->block->offset; });
-    constexpr std::size_t window = tyloinfer::ScopedFileReadWindow::capacity;
-    const bool sequential = tyloinfer::ScopedFileReadWindow::read_ahead_enabled();
-    std::size_t requested = 0, physical = 0, operations = 0;
+    constexpr std::size_t window = tyloi::io::ScopedFileReadWindow::capacity;
+    const bool sequential = tyloi::io::ScopedFileReadWindow::read_ahead_enabled();
     std::vector<std::uint8_t> buffer;
     for (std::size_t begin = 0; begin < disk.size();) {
         auto end = begin + 1;
@@ -428,21 +423,8 @@ void QsaKvStore::read_into_batch(const std::vector<ReadRequest>& requests) {
             for (auto i = begin; i < end; ++i)
                 std::memcpy(disk[i]->destination, buffer.data() + disk[i]->block->offset - start, disk[i]->bytes);
         }
-        requested += useful;
-        physical += bytes;
-        ++operations;
         begin = end;
     }
-    if (sequential && !disk.empty())
-        if (const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<bool> reported{false};
-            if (!reported.exchange(true))
-                std::fprintf(
-                    stderr,
-                    "native_qsa_session_window actual_match=1 blocks=%zu reads=%zu requested_bytes=%zu "
-                    "physical_bytes=%zu scatter_window_bytes=%zu contiguous_direct=1 max_read_amplification=2\n",
-                    disk.size(), operations, requested, physical, window);
-        }
 }
 
 QsaKvStoreStats QsaKvStore::stats() const {

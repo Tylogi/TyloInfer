@@ -8,7 +8,7 @@
 
 namespace {
 
-using json = tyloi::Metadata;
+using json = tyloi::weights::Metadata;
 
 void require(bool value, const char* message) {
     if (!value)

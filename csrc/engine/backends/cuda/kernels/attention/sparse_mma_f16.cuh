@@ -13,7 +13,6 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "selected.h"
 #include "window.cuh"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 
 #include <stdexcept>
 #include <string>
@@ -26,7 +25,7 @@
 
 namespace mfq_sparse_attn_mma {
 
-using DenseTensor = ::tyloi::DenseTensor;
+using DenseTensor = tyloi::tensor::DenseTensor;
 
 struct RuntimeInput {
     const void* positions = nullptr;
@@ -282,11 +281,13 @@ __launch_bounds__(mfq_fattn_mma_get_config(DKQ, DV, ncols1* ncols2, true).nthrea
 
 template <int DKQ, int DV, int ncols1, int ncols2, bool V_is_K_view, bool use_hot = false, bool resolved_hot = false,
           bool select_head_tile = true>
-DenseTensor launch(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v, const DenseTensor& indices,
-                   const DenseTensor& mask, const DenseTensor& sinks, DenseTensor meta, double scale, const char* name,
-                   const DenseTensor& gate = DenseTensor{}, bool half_output = false,
-                   const DenseTensor& positions = DenseTensor{}, int64_t causal_columns = 0,
-                   tyloi::cuda::HotKvView hot = {}) {
+tyloi::tensor::DenseTensor
+launch(const tyloi::tensor::DenseTensor& q, const tyloi::tensor::DenseTensor& k, const tyloi::tensor::DenseTensor& v,
+       const tyloi::tensor::DenseTensor& indices, const tyloi::tensor::DenseTensor& mask,
+       const tyloi::tensor::DenseTensor& sinks, tyloi::tensor::DenseTensor meta, double scale, const char* name,
+       const tyloi::tensor::DenseTensor& gate = tyloi::tensor::DenseTensor{}, bool half_output = false,
+       const tyloi::tensor::DenseTensor& positions = tyloi::tensor::DenseTensor{}, int64_t causal_columns = 0,
+       tyloi::cuda::HotKvView hot = {}) {
     static_assert(ncols1 == 1, "selected-token tiles require one index row per query tile");
     constexpr int ncols = ncols1 * ncols2;
     if (!(q.dim() == 4 && k.dim() == 4 && v.dim() == 4 && q.size(0) <= INT_MAX && q.size(1) <= INT_MAX &&
@@ -318,25 +319,25 @@ DenseTensor launch(const DenseTensor& q, const DenseTensor& k, const DenseTensor
         throw std::runtime_error(std::string(name) + ": tensors must share one CUDA device");
     if (!(k.is_contiguous() && v.is_contiguous() && (causal || indices.is_contiguous())))
         throw std::runtime_error(std::string(name) + ": tensors must be contiguous");
-    if (!((q.scalar_type() == ::tyloi::kFloat32 || q.scalar_type() == ::tyloi::kFloat16) &&
-          k.scalar_type() == ::tyloi::kFloat16 && v.scalar_type() == ::tyloi::kFloat16 &&
-          (causal || indices.scalar_type() == ::tyloi::kInt32)))
+    if (!((q.scalar_type() == tyloi::tensor::kFloat32 || q.scalar_type() == tyloi::tensor::kFloat16) &&
+          k.scalar_type() == tyloi::tensor::kFloat16 && v.scalar_type() == tyloi::tensor::kFloat16 &&
+          (causal || indices.scalar_type() == tyloi::tensor::kInt32)))
         throw std::runtime_error(std::string(name) + ": expected f32/f16/f16/i32 tensors");
     if (causal) {
         if (!(positions.is_cuda() && positions.device() == q.device() && positions.is_contiguous() &&
               positions.dim() == 1 && positions.numel() == M &&
-              (positions.scalar_type() == ::tyloi::kInt32 || positions.scalar_type() == ::tyloi::kInt64) &&
+              (positions.scalar_type() == tyloi::tensor::kInt32 || positions.scalar_type() == tyloi::tensor::kInt64) &&
               !mask.defined() && !indices.defined()))
             throw std::runtime_error(std::string(name) + ": invalid implicit causal selection");
     }
     if (mask.defined()) {
         if (!(mask.is_cuda() && mask.device() == q.device() && mask.is_contiguous() &&
-              mask.scalar_type() == ::tyloi::kFloat16 && mask.sizes() == indices.sizes()))
+              mask.scalar_type() == tyloi::tensor::kFloat16 && mask.sizes() == indices.sizes()))
             throw std::runtime_error(std::string(name) + ": invalid mask");
     }
     if (sinks.defined()) {
         if (!(sinks.is_cuda() && sinks.device() == q.device() && sinks.is_contiguous() &&
-              sinks.scalar_type() == ::tyloi::kFloat32 && sinks.numel() == heads))
+              sinks.scalar_type() == tyloi::tensor::kFloat32 && sinks.numel() == heads))
             throw std::runtime_error(std::string(name) + ": invalid sinks");
     }
 
@@ -423,16 +424,17 @@ DenseTensor launch(const DenseTensor& q, const DenseTensor& k, const DenseTensor
     if (!meta.defined()) {
         if (!(required_meta <= static_cast<size_t>(std::numeric_limits<int64_t>::max())))
             throw std::runtime_error(std::string(name) + ": meta workspace is too large");
-        meta = ::tyloi::cuda::empty({static_cast<int64_t>(required_meta)}, q.options().dtype(::tyloi::kFloat32));
+        meta = ::tyloi::cuda::empty({static_cast<int64_t>(required_meta)}, q.options().dtype(tyloi::tensor::kFloat32));
     }
     if (!(meta.is_cuda() && meta.device() == q.device() && meta.is_contiguous() &&
-          meta.scalar_type() == ::tyloi::kFloat32 && static_cast<size_t>(meta.numel()) >= required_meta)) {
+          meta.scalar_type() == tyloi::tensor::kFloat32 && static_cast<size_t>(meta.numel()) >= required_meta)) {
         std::ostringstream failure;
         failure << name << ": meta workspace too small, need " << required_meta << " float elements";
         throw std::runtime_error(failure.str());
     }
 
-    DenseTensor out = ::tyloi::cuda::empty({B, M, heads, DV}, q.options().dtype(::tyloi::kFloat32));
+    tyloi::tensor::DenseTensor out =
+        ::tyloi::cuda::empty({B, M, heads, DV}, q.options().dtype(tyloi::tensor::kFloat32));
     const auto stream = mfq_current_cuda_stream();
     const RuntimeInput input{causal ? positions.data_ptr() : nullptr,
                              q.stride(0),
@@ -440,9 +442,9 @@ DenseTensor launch(const DenseTensor& q, const DenseTensor& k, const DenseTensor
                              q.stride(2),
                              q.stride(3),
                              static_cast<int>(causal_columns),
-                             q.scalar_type() == ::tyloi::kFloat16,
-                             causal && positions.scalar_type() == ::tyloi::kInt64,
-                             causal || !q.is_contiguous() || q.scalar_type() == ::tyloi::kFloat16,
+                             q.scalar_type() == tyloi::tensor::kFloat16,
+                             causal && positions.scalar_type() == tyloi::tensor::kInt64,
+                             causal || !q.is_contiguous() || q.scalar_type() == tyloi::tensor::kFloat16,
                              hot};
     kernel<<<rounded_blocks, dim3(32, nwarps, 1), shmem, stream>>>(
         q.data_ptr(), reinterpret_cast<const half*>(k.data_ptr<mfq_half>()),
@@ -454,16 +456,6 @@ DenseTensor launch(const DenseTensor& q, const DenseTensor& k, const DenseTensor
     status = cudaGetLastError();
     if (!(status == cudaSuccess))
         throw std::runtime_error(std::string(name) + " launch failed: " + cudaGetErrorString(status));
-
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(
-            stream, "selected_attention_mma", reinterpret_cast<const void*>(kernel),
-            "M=" + std::to_string(M) + " heads=" + std::to_string(heads) + " kv_heads=" + std::to_string(kv_heads) +
-                " width=" + std::to_string(DKQ) + " query_heads_per_tile=" + std::to_string(ncols2) +
-                " tile_keys=" + std::to_string(nbatch_fa) + " selected=" + std::to_string(selected) +
-                " parts=" + std::to_string(blocks_per_tile) + " blocks=" + std::to_string(rounded_blocks) +
-                " shared_bytes=" + std::to_string(shmem) + " resolved_indices=" + std::to_string(resolved_hot) +
-                " direct_query=" + std::to_string(input.direct_query) + " causal_live_tiles=" + std::to_string(causal));
 
     if (gate.defined()) {
         return mfq_selected_attention::mma_reduce_gated(out, meta, gate, half_output, kv_heads, rounded_blocks,

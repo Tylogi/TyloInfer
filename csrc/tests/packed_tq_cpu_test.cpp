@@ -7,7 +7,7 @@
 
 namespace {
 using namespace tyloi;
-using test::packed_tq::Fixture;
+using Fixture = test::PackedTqFixture;
 void require(bool value, const char* message) {
     if (!value)
         throw std::runtime_error(message);
@@ -142,7 +142,7 @@ void check(const Fixture& fixture, int columns, cpu::PackedTqRows kernel, bool s
                     expected += product;
                     magnitude += std::abs(product);
                 }
-                if (std::abs(actual - expected) > test::packed_tq::dot_bound(columns, magnitude, simd))
+                if (std::abs(actual - expected) > test::dot_bound(columns, magnitude, simd))
                     throw std::runtime_error(
                         "packed TQ independent FP64 dot bound failed: width=" + std::to_string(columns) +
                         " row=" + std::to_string(row) + " sample=" + std::to_string(sample));
@@ -202,7 +202,7 @@ void check_factored(const Fixture& fixture, int columns, cpu::PackedTqRows kerne
                 expected *= fixture.anchor(row);
                 magnitude *= fixture.anchor(row);
                 if (!std::isfinite(actual) ||
-                    std::abs(actual - expected) > test::packed_tq::factored_dot_bound(columns, magnitude, simd))
+                    std::abs(actual - expected) > test::factored_dot_bound(columns, magnitude, simd))
                     throw std::runtime_error(
                         "factored TQ independent FP64 dot bound failed: width=" + std::to_string(columns) +
                         " row=" + std::to_string(row) + " sample=" + std::to_string(sample));
@@ -231,11 +231,11 @@ void check_factored(const Fixture& fixture, int columns, cpu::PackedTqRows kerne
 int main() {
     try {
         const auto simd = cpu::packed_tq_rows_kernel();
-        require(bool(simd) == cpu::has_avx2_f16c(), "TQ ISA capability differs from selected arithmetic");
+        require(bool(simd) == memory::has_avx2_f16c(), "TQ ISA capability differs from selected arithmetic");
         require(simd == cpu::packed_tq_rows_kernel(cpu::PackedTqMath::decoded_f16),
                 "TQ default arithmetic no longer preserves decoded-F16 weights");
         const auto factored = cpu::packed_tq_rows_kernel(cpu::PackedTqMath::factored_f16);
-        require(bool(factored) == cpu::has_avx2_f16c_fma(), "factored TQ ignored FMA capability");
+        require(bool(factored) == memory::has_avx2_f16c_fma(), "factored TQ ignored FMA capability");
         require(!cpu::packed_tq_rows_kernel(static_cast<cpu::PackedTqMath>(-1)), "invalid TQ math mode was accepted");
         std::cout << "packed TQ bitwise independent decode, unaligned windows and logical tails cases="
                   << check_bitwise_windows(simd, factored) << " PASS\n";

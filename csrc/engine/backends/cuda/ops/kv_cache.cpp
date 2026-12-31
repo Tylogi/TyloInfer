@@ -5,19 +5,20 @@
 #include <vector>
 
 namespace {
-tyloi::cuda::NumericType raw_type(tyloi::ScalarType type) {
-    if (type == tyloi::kFloat32)
+tyloi::cuda::NumericType raw_type(tyloi::tensor::ScalarType type) {
+    if (type == tyloi::tensor::kFloat32)
         return tyloi::cuda::NumericType::f32;
-    if (type == tyloi::kFloat16)
+    if (type == tyloi::tensor::kFloat16)
         return tyloi::cuda::NumericType::f16;
-    if (type == tyloi::kBFloat16)
+    if (type == tyloi::tensor::kBFloat16)
         return tyloi::cuda::NumericType::bf16;
     throw std::invalid_argument("unsupported KV dtype");
 }
 } // namespace
-std::vector<::tyloi::DenseTensor> kv_cache_write_cuda(::tyloi::DenseTensor k_cache, ::tyloi::DenseTensor v_cache,
-                                                      ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                                      ::tyloi::DenseTensor positions) {
+std::vector<tyloi::tensor::DenseTensor> kv_cache_write_cuda(tyloi::tensor::DenseTensor k_cache,
+                                                            tyloi::tensor::DenseTensor v_cache,
+                                                            tyloi::tensor::DenseTensor k, tyloi::tensor::DenseTensor v,
+                                                            tyloi::tensor::DenseTensor positions) {
     TYLOINFER_RUNTIME_CHECK(k_cache.is_cuda() && k_cache.is_contiguous(),
                             "kv_cache_write: k_cache must be cuda contiguous");
     TYLOINFER_RUNTIME_CHECK(v_cache.is_cuda() && v_cache.is_contiguous(),
@@ -27,11 +28,12 @@ std::vector<::tyloi::DenseTensor> kv_cache_write_cuda(::tyloi::DenseTensor k_cac
     TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == v_cache.scalar_type() &&
                                 k_cache.scalar_type() == k.scalar_type() && k_cache.scalar_type() == v.scalar_type(),
                             "kv_cache_write: k/v/cache dtype mismatch");
-    TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == ::tyloi::kFloat16 || k_cache.scalar_type() == ::tyloi::kBFloat16 ||
-                                k_cache.scalar_type() == ::tyloi::kFloat32,
+    TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == tyloi::tensor::kFloat16 ||
+                                k_cache.scalar_type() == tyloi::tensor::kBFloat16 ||
+                                k_cache.scalar_type() == tyloi::tensor::kFloat32,
                             "kv_cache_write: dtype must be f16, bf16 or f32");
     TYLOINFER_RUNTIME_CHECK(positions.is_cuda() && positions.is_contiguous() &&
-                                positions.scalar_type() == ::tyloi::kInt64,
+                                positions.scalar_type() == tyloi::tensor::kInt64,
                             "kv_cache_write: positions must be cuda contiguous int64");
     TYLOINFER_RUNTIME_CHECK(k_cache.dim() == 4 && v_cache.dim() == 4 && k.dim() == 4 && v.dim() == 4,
                             "kv_cache_write: all k/v tensors must be 4D");
@@ -63,9 +65,10 @@ std::vector<::tyloi::DenseTensor> kv_cache_write_cuda(::tyloi::DenseTensor k_cac
     return {k_cache, v_cache};
 }
 
-std::vector<::tyloi::DenseTensor> kv_cache_write_ring_cuda(::tyloi::DenseTensor k_cache, ::tyloi::DenseTensor v_cache,
-                                                           ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                                           int64_t position_start) {
+std::vector<tyloi::tensor::DenseTensor> kv_cache_write_ring_cuda(tyloi::tensor::DenseTensor k_cache,
+                                                                 tyloi::tensor::DenseTensor v_cache,
+                                                                 tyloi::tensor::DenseTensor k,
+                                                                 tyloi::tensor::DenseTensor v, int64_t position_start) {
     TYLOINFER_RUNTIME_CHECK(position_start >= 0, "kv_cache_write_ring: position_start must be nonnegative");
     TYLOINFER_RUNTIME_CHECK(k_cache.is_cuda() && k_cache.is_contiguous() && v_cache.is_cuda() &&
                                 v_cache.is_contiguous(),
@@ -75,8 +78,9 @@ std::vector<::tyloi::DenseTensor> kv_cache_write_ring_cuda(::tyloi::DenseTensor 
     TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == v_cache.scalar_type() &&
                                 k_cache.scalar_type() == k.scalar_type() && k_cache.scalar_type() == v.scalar_type(),
                             "kv_cache_write_ring: k/v/cache dtype mismatch");
-    TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == ::tyloi::kFloat16 || k_cache.scalar_type() == ::tyloi::kBFloat16 ||
-                                k_cache.scalar_type() == ::tyloi::kFloat32,
+    TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == tyloi::tensor::kFloat16 ||
+                                k_cache.scalar_type() == tyloi::tensor::kBFloat16 ||
+                                k_cache.scalar_type() == tyloi::tensor::kFloat32,
                             "kv_cache_write_ring: dtype must be f16, bf16 or f32");
     TYLOINFER_RUNTIME_CHECK(k_cache.dim() == 4 && v_cache.dim() == 4 && k.dim() == 4 && v.dim() == 4,
                             "kv_cache_write_ring: all tensors must be rank 4");
@@ -98,23 +102,25 @@ std::vector<::tyloi::DenseTensor> kv_cache_write_ring_cuda(::tyloi::DenseTensor 
     return {k_cache, v_cache};
 }
 
-std::vector<::tyloi::DenseTensor> kv_cache_write_ring_positions_cuda(::tyloi::DenseTensor k_cache,
-                                                                     ::tyloi::DenseTensor v_cache,
-                                                                     ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                                                     ::tyloi::DenseTensor positions) {
+std::vector<tyloi::tensor::DenseTensor> kv_cache_write_ring_positions_cuda(tyloi::tensor::DenseTensor k_cache,
+                                                                           tyloi::tensor::DenseTensor v_cache,
+                                                                           tyloi::tensor::DenseTensor k,
+                                                                           tyloi::tensor::DenseTensor v,
+                                                                           tyloi::tensor::DenseTensor positions) {
     TYLOINFER_RUNTIME_CHECK(k_cache.is_cuda() && k_cache.is_contiguous() && v_cache.is_cuda() &&
                                 v_cache.is_contiguous(),
                             "kv_cache_write_ring_positions: caches must be cuda contiguous");
     TYLOINFER_RUNTIME_CHECK(k.is_cuda() && k.is_contiguous() && v.is_cuda() && v.is_contiguous(),
                             "kv_cache_write_ring_positions: inputs must be cuda contiguous");
     TYLOINFER_RUNTIME_CHECK(positions.is_cuda() && positions.is_contiguous() &&
-                                positions.scalar_type() == ::tyloi::kInt64,
+                                positions.scalar_type() == tyloi::tensor::kInt64,
                             "kv_cache_write_ring_positions: positions must be cuda contiguous int64[T]");
     TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == v_cache.scalar_type() &&
                                 k_cache.scalar_type() == k.scalar_type() && k_cache.scalar_type() == v.scalar_type(),
                             "kv_cache_write_ring_positions: k/v/cache dtype mismatch");
-    TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == ::tyloi::kFloat16 || k_cache.scalar_type() == ::tyloi::kBFloat16 ||
-                                k_cache.scalar_type() == ::tyloi::kFloat32,
+    TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == tyloi::tensor::kFloat16 ||
+                                k_cache.scalar_type() == tyloi::tensor::kBFloat16 ||
+                                k_cache.scalar_type() == tyloi::tensor::kFloat32,
                             "kv_cache_write_ring_positions: dtype must be f16, bf16 or f32");
     TYLOINFER_RUNTIME_CHECK(k_cache.dim() == 4 && v_cache.dim() == 4 && k.dim() == 4 && v.dim() == 4,
                             "kv_cache_write_ring_positions: all tensors must be rank 4");

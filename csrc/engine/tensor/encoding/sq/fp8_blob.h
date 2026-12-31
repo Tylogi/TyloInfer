@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace tyloi::fp8sq {
+namespace tyloi::encoding::fp8sq {
 
 // Design intent: MXFP8-SQ and FP8-128SQ are high-fidelity, fine-grained
 // requantization containers for native QAT weights.  They preserve legal E4M3
@@ -403,4 +403,4 @@ inline std::vector<std::uint8_t> slice(std::string_view dtype, const std::vector
     return result;
 }
 
-} // namespace tyloi::fp8sq
+} // namespace tyloi::encoding::fp8sq

@@ -1,31 +1,28 @@
 import { dirname } from 'node:path';
-import { SharedRead } from '../../inference/wait.ts';
-import type { Model } from '../../inference/models/model.ts';
-import type { InferenceService } from '../../inference/service.ts';
-import { Directories } from '../../inference/directories.ts';
-import { ResourceMonitor } from '../../inference/monitor.ts';
+import { SharedRead } from '../../shared/inference/wait.ts';
+import type { Model } from '../../shared/inference/models/model.ts';
+import type { InferenceService } from '../../shared/inference/service.ts';
+import { Directories } from '../../shared/inference/directories.ts';
 import {
   analysisView,
   artifactView,
   nativeCacheProfile,
   record,
-} from '../../contracts/format/native.ts';
+} from '../../shared/contracts/format/native.ts';
 import {
   hasRuntime,
   instanceView,
   selectRuntime,
   statusView,
-} from '../../contracts/format/runtime.ts';
-import { servingView, resourceView } from '../../contracts/format/telemetry.ts';
-import { directoryView } from '../../contracts/format/directories.ts';
-import { memoryPolicyView } from '../../contracts/format/policy.ts';
-import { RuntimeCapabilityCache } from '../../inference/runtime-capability-cache.ts';
-import type { StudioValues, StudioParams } from '../../contracts/rpc/schema.ts';
+} from '../../shared/contracts/format/runtime.ts';
+import { servingView, resourceView } from '../../shared/contracts/format/telemetry.ts';
+import { directoryView } from '../../shared/contracts/format/directories.ts';
+import { memoryPolicyView } from '../../shared/contracts/format/policy.ts';
+import type { StudioValues, StudioParams } from '../../shared/contracts/rpc/schema.ts';
 
 export function studioReads(inference: InferenceService) {
   const startedAt = new Date().toISOString();
   const directories = new Directories(() => inference.models.options.roots);
-  const monitor = new ResourceMonitor();
   // Share a scan between the analysis and profile panels. Do not retain every
   // checkpoint's tensor table and expert list for the lifetime of the plugin.
   const pending = new Map<string, SharedRead<Record<string, unknown>>>();
@@ -59,7 +56,6 @@ export function studioReads(inference: InferenceService) {
   };
   let hw: { until: number; value: ReturnType<InferenceService['hardware']> } | undefined;
   const hardware = () => {
-    if (inference.models.options.host) return inference.hardware();
     if (!hw || hw.until < Date.now()) {
       const value = inference.hardware();
       hw = { until: Date.now() + 1000, value };
@@ -69,17 +65,12 @@ export function studioReads(inference: InferenceService) {
     }
     return hw.value;
   };
-  const capabilities = new RuntimeCapabilityCache();
   const statuses = async (signal?: AbortSignal) => {
     const list = await inference.models.list({}, signal);
     const states = await Promise.all(
       list.filter(hasRuntime).map(async (m) => {
         const model = await inference.models.get(m.id, signal);
-        return capabilities.merge(
-          await model.status(signal),
-          (shared) => model.capabilities(shared),
-          signal,
-        );
+        return model.status(signal);
       }),
     );
     return states.filter(hasRuntime);
@@ -104,7 +95,7 @@ export function studioReads(inference: InferenceService) {
       };
     },
     instances: async (_p, signal) => ({ data: (await statuses(signal)).map(instanceView) }),
-    resources: async () => resourceView(await hardware(), await monitor.sample()),
+    resources: async () => resourceView(await hardware(), inference.monitor.sample()),
     serving: async (p, signal) =>
       servingView(
         inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {},
@@ -122,12 +113,12 @@ export function studioReads(inference: InferenceService) {
     analysis: async (p, signal) => {
       const model = await inference.models.get(p.model!, signal);
       const details = await inspection(model, signal, true);
-      return analysisView(model.describe(), details, (await hardware()).backend === 'cuda');
+      return analysisView(model.describe(), details);
     },
     cache_profile: async (p, signal) => {
       const model = await inference.models.get(p.model!, signal);
       const details = await inspection(model, signal);
-      return { profile: nativeCacheProfile(details, (await hardware()).backend === 'cuda') };
+      return { profile: nativeCacheProfile(details) };
     },
     directory: async (p, signal) => {
       const file = p.model

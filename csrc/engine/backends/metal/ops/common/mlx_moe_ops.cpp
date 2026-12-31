@@ -186,13 +186,13 @@ constexpr const char* kSoftmaxTopKRowSource = R"METAL(
     constexpr uint PER_LANE =
         (uint(EXPERTS) + 31u) / 32u;
     uint lane = thread_index_in_simdgroup;
-#if TYLOINFER_TOPK_ROUTE_GROUPS
+#if MFQ_TOPK_ROUTE_GROUPS
     uint row = simdgroup_index_in_threadgroup;
     bool active = row < uint(logits_shape[0]);
-#ifndef TYLOINFER_TOPK_MAX_ROWS
-#define TYLOINFER_TOPK_MAX_ROWS 6
+#ifndef MFQ_TOPK_MAX_ROWS
+#define MFQ_TOPK_MAX_ROWS 6
 #endif
-    threadgroup int selected_routes[uint(TYLOINFER_TOPK_MAX_ROWS) * uint(TOP_K)];
+    threadgroup int selected_routes[uint(MFQ_TOPK_MAX_ROWS) * uint(TOP_K)];
 #else
     uint row = threadgroup_position_in_grid.y;
     constexpr bool active = true;
@@ -247,12 +247,12 @@ constexpr const char* kSoftmaxTopKRowSource = R"METAL(
         for (uint rank = 0u; rank < uint(TOP_K); ++rank) {
             ids[row * uint(TOP_K) + rank] = int(selected_ids[rank]);
             weights[row * uint(TOP_K) + rank] = selected[rank] / denominator;
-#if TYLOINFER_TOPK_ROUTE_GROUPS
+#if MFQ_TOPK_ROUTE_GROUPS
             selected_routes[row * uint(TOP_K) + rank] = int(selected_ids[rank]);
 #endif
         }
     }
-#if TYLOINFER_TOPK_ROUTE_GROUPS
+#if MFQ_TOPK_ROUTE_GROUPS
     threadgroup_barrier(mem_flags::mem_threadgroup);
     uint index = row * 32u + lane;
     uint route_count = uint(logits_shape[0]) * uint(TOP_K);
@@ -260,7 +260,7 @@ constexpr const char* kSoftmaxTopKRowSource = R"METAL(
         int expert = selected_routes[index];
         device int* group = groups + index * 8u;
         for (uint slot = 0u; slot < 6u; ++slot) group[slot + 2u] = -1;
-#if TYLOINFER_TOPK_MAX_ROWS > 6
+#if MFQ_TOPK_MAX_ROWS > 6
         uint preceding = 0u;
         for (uint route = 0u; route < index; ++route)
             preceding += uint(selected_routes[route] == expert);
@@ -269,7 +269,7 @@ constexpr const char* kSoftmaxTopKRowSource = R"METAL(
         uint matches = 0u;
         for (uint route = 0u; route < route_count; ++route) {
             if (selected_routes[route] != expert) continue;
-#if TYLOINFER_TOPK_MAX_ROWS > 6
+#if MFQ_TOPK_MAX_ROWS > 6
             if (matches >= first && matches < first + 6u)
                 group[2u + matches - first] = int(route);
 #else
@@ -278,7 +278,7 @@ constexpr const char* kSoftmaxTopKRowSource = R"METAL(
             ++matches;
         }
         group[0] = expert;
-#if TYLOINFER_TOPK_MAX_ROWS > 6
+#if MFQ_TOPK_MAX_ROWS > 6
         group[1] = int(min(matches - first, 6u));
 #else
         group[1] = int(matches);
@@ -400,7 +400,7 @@ constexpr const char* kDenseRouterTopKSource = R"METAL(
                     best_expert = expert;
                 }
             }
-#if TYLOINFER_HAS_EXPERT_MAP
+#if MFQ_HAS_EXPERT_MAP
             int slot = expert_map[best_expert];
             ids[row * TOP_K + rank] =
                 int(best_expert) | ((slot + 1) << 8);
@@ -494,7 +494,7 @@ constexpr const char* kDenseHashRouterSource = R"METAL(
         uint output_base = row * uint(TOP_K);
         for (uint rank = 0u; rank < uint(TOP_K); ++rank) {
             int expert = selected_ids[rank];
-#if TYLOINFER_HAS_EXPERT_MAP
+#if MFQ_HAS_EXPERT_MAP
             int slot = expert >= 0 ? expert_map[uint(expert)] : -1;
             ids[output_base + rank] =
                 expert | ((slot + 1) << 8);
@@ -798,13 +798,13 @@ const mlx::core::fast::CustomKernelFunction& softmax_top_k_row_kernel(mlx::core:
 const mlx::core::fast::CustomKernelFunction& softmax_top_k_group_kernel(mlx::core::Dtype dtype) {
     static const auto fp16_kernel =
         make_kernel("mfq_cpp_moe_softmax_topk_groups_f16", {"logits"}, {"ids", "weights", "groups"},
-                    std::string("#define TYLOINFER_TOPK_ROUTE_GROUPS 1\nusing T = half;\n") + kSoftmaxTopKRowSource);
+                    std::string("#define MFQ_TOPK_ROUTE_GROUPS 1\nusing T = half;\n") + kSoftmaxTopKRowSource);
     static const auto bf16_kernel =
         make_kernel("mfq_cpp_moe_softmax_topk_groups_bf16", {"logits"}, {"ids", "weights", "groups"},
-                    std::string("#define TYLOINFER_TOPK_ROUTE_GROUPS 1\nusing T = bfloat;\n") + kSoftmaxTopKRowSource);
+                    std::string("#define MFQ_TOPK_ROUTE_GROUPS 1\nusing T = bfloat;\n") + kSoftmaxTopKRowSource);
     static const auto fp32_kernel =
         make_kernel("mfq_cpp_moe_softmax_topk_groups_f32", {"logits"}, {"ids", "weights", "groups"},
-                    std::string("#define TYLOINFER_TOPK_ROUTE_GROUPS 1\nusing T = float;\n") + kSoftmaxTopKRowSource);
+                    std::string("#define MFQ_TOPK_ROUTE_GROUPS 1\nusing T = float;\n") + kSoftmaxTopKRowSource);
     if (dtype == mlx::core::float16)
         return fp16_kernel;
     return dtype == mlx::core::bfloat16 ? bf16_kernel : fp32_kernel;
@@ -813,15 +813,15 @@ const mlx::core::fast::CustomKernelFunction& softmax_top_k_group_kernel(mlx::cor
 const mlx::core::fast::CustomKernelFunction& softmax_top_k_large_group_kernel(mlx::core::Dtype dtype) {
     static const auto fp16_kernel = make_kernel(
         "mfq_cpp_moe_softmax_topk_groups16_f16", {"logits"}, {"ids", "weights", "groups"},
-        std::string("#define TYLOINFER_TOPK_ROUTE_GROUPS 1\n#define TYLOINFER_TOPK_MAX_ROWS 16\nusing T = half;\n") +
+        std::string("#define MFQ_TOPK_ROUTE_GROUPS 1\n#define MFQ_TOPK_MAX_ROWS 16\nusing T = half;\n") +
             kSoftmaxTopKRowSource);
     static const auto bf16_kernel = make_kernel(
         "mfq_cpp_moe_softmax_topk_groups16_bf16", {"logits"}, {"ids", "weights", "groups"},
-        std::string("#define TYLOINFER_TOPK_ROUTE_GROUPS 1\n#define TYLOINFER_TOPK_MAX_ROWS 16\nusing T = bfloat;\n") +
+        std::string("#define MFQ_TOPK_ROUTE_GROUPS 1\n#define MFQ_TOPK_MAX_ROWS 16\nusing T = bfloat;\n") +
             kSoftmaxTopKRowSource);
     static const auto fp32_kernel = make_kernel(
         "mfq_cpp_moe_softmax_topk_groups16_f32", {"logits"}, {"ids", "weights", "groups"},
-        std::string("#define TYLOINFER_TOPK_ROUTE_GROUPS 1\n#define TYLOINFER_TOPK_MAX_ROWS 16\nusing T = float;\n") +
+        std::string("#define MFQ_TOPK_ROUTE_GROUPS 1\n#define MFQ_TOPK_MAX_ROWS 16\nusing T = float;\n") +
             kSoftmaxTopKRowSource);
     if (dtype == mlx::core::float16)
         return fp16_kernel;
@@ -831,27 +831,27 @@ const mlx::core::fast::CustomKernelFunction& softmax_top_k_large_group_kernel(ml
 const mlx::core::fast::CustomKernelFunction& dense_router_top_k_kernel(mlx::core::Dtype dtype, bool mapped) {
     static const auto fp16_kernel = make_kernel("mfq_cpp_moe_dense_router_topk_f16",
                                                 {"input", "weight", "bias", "available", "params"}, {"ids", "weights"},
-                                                std::string("#define TYLOINFER_HAS_EXPERT_MAP 0\n"
+                                                std::string("#define MFQ_HAS_EXPERT_MAP 0\n"
                                                             "using activation_t = half;\n"
                                                             "using activation4_t = half4;\n") +
                                                     kDenseRouterTopKSource);
     static const auto bf16_kernel = make_kernel("mfq_cpp_moe_dense_router_topk_bf16",
                                                 {"input", "weight", "bias", "available", "params"}, {"ids", "weights"},
-                                                std::string("#define TYLOINFER_HAS_EXPERT_MAP 0\n"
+                                                std::string("#define MFQ_HAS_EXPERT_MAP 0\n"
                                                             "using activation_t = bfloat;\n"
                                                             "using activation4_t = bfloat4;\n") +
                                                     kDenseRouterTopKSource);
     static const auto mapped_fp16_kernel =
         make_kernel("mfq_cpp_moe_dense_router_topk_packed_f16",
                     {"input", "weight", "bias", "available", "params", "expert_map"}, {"ids", "weights"},
-                    std::string("#define TYLOINFER_HAS_EXPERT_MAP 1\n"
+                    std::string("#define MFQ_HAS_EXPERT_MAP 1\n"
                                 "using activation_t = half;\n"
                                 "using activation4_t = half4;\n") +
                         kDenseRouterTopKSource);
     static const auto mapped_bf16_kernel =
         make_kernel("mfq_cpp_moe_dense_router_topk_packed_bf16",
                     {"input", "weight", "bias", "available", "params", "expert_map"}, {"ids", "weights"},
-                    std::string("#define TYLOINFER_HAS_EXPERT_MAP 1\n"
+                    std::string("#define MFQ_HAS_EXPERT_MAP 1\n"
                                 "using activation_t = bfloat;\n"
                                 "using activation4_t = bfloat4;\n") +
                         kDenseRouterTopKSource);
@@ -865,28 +865,28 @@ const mlx::core::fast::CustomKernelFunction& dense_hash_router_kernel(mlx::core:
     static const auto fp16_kernel =
         make_kernel("mfq_cpp_moe_dense_hash_router_f16", {"input", "weight", "token_ids", "token_experts", "params"},
                     {"ids", "weights"},
-                    std::string("#define TYLOINFER_HAS_EXPERT_MAP 0\n"
+                    std::string("#define MFQ_HAS_EXPERT_MAP 0\n"
                                 "using activation_t = half;\n"
                                 "using activation4_t = half4;\n") +
                         kDenseHashRouterSource);
     static const auto bf16_kernel =
         make_kernel("mfq_cpp_moe_dense_hash_router_bf16", {"input", "weight", "token_ids", "token_experts", "params"},
                     {"ids", "weights"},
-                    std::string("#define TYLOINFER_HAS_EXPERT_MAP 0\n"
+                    std::string("#define MFQ_HAS_EXPERT_MAP 0\n"
                                 "using activation_t = bfloat;\n"
                                 "using activation4_t = bfloat4;\n") +
                         kDenseHashRouterSource);
     static const auto mapped_fp16_kernel =
         make_kernel("mfq_cpp_moe_dense_hash_router_packed_f16",
                     {"input", "weight", "token_ids", "token_experts", "params", "expert_map"}, {"ids", "weights"},
-                    std::string("#define TYLOINFER_HAS_EXPERT_MAP 1\n"
+                    std::string("#define MFQ_HAS_EXPERT_MAP 1\n"
                                 "using activation_t = half;\n"
                                 "using activation4_t = half4;\n") +
                         kDenseHashRouterSource);
     static const auto mapped_bf16_kernel =
         make_kernel("mfq_cpp_moe_dense_hash_router_packed_bf16",
                     {"input", "weight", "token_ids", "token_experts", "params", "expert_map"}, {"ids", "weights"},
-                    std::string("#define TYLOINFER_HAS_EXPERT_MAP 1\n"
+                    std::string("#define MFQ_HAS_EXPERT_MAP 1\n"
                                 "using activation_t = bfloat;\n"
                                 "using activation4_t = bfloat4;\n") +
                         kDenseHashRouterSource);

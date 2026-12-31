@@ -30,7 +30,7 @@
 
 namespace tyloi::cuda::deepseek_v41_runtime {
 
-using EngramTensor = ::tyloi::DenseTensor;
+using EngramTensor = tensor::DenseTensor;
 using EngramConfig = tyloi::models::deepseek_v41::Config;
 
 namespace engram_detail {
@@ -142,13 +142,13 @@ class EngramHashState : public tyloi::models::deepseek_v41::EngramHashState {
 
   public:
     using HashState::HashState;
-    static std::shared_ptr<const Parameters> load_parameters(const tyloi::source::Source& model,
+    static std::shared_ptr<const Parameters> load_parameters(const tyloi::weights::Source& model,
                                                              const EngramConfig& config) {
         constexpr const char* asset_name = "__mfq_asset__/deepseek-v41-engram-v1.bin";
         if (!model.has_asset(asset_name)) {
             throw std::runtime_error("DeepSeek-V4.1 model source has no Engram hash asset");
         }
-        const auto asset = read_asset(model, asset_name);
+        const auto asset = weights::read_asset(model, asset_name);
         engram_detail::ByteCursor cursor(asset);
         const auto* magic = cursor.take(engram_detail::kMagic.size(), "asset magic");
         if (!std::equal(engram_detail::kMagic.begin(), engram_detail::kMagic.end(), magic)) {
@@ -229,7 +229,7 @@ class EngramHashState : public tyloi::models::deepseek_v41::EngramHashState {
         }
         const int batch = static_cast<int>(token_ids.size(0));
         const int tokens = static_cast<int>(token_ids.size(1));
-        auto host_ids = token_ids.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
+        auto host_ids = token_ids.to(tensor::kCPU, tensor::kInt64).contiguous();
         return HashState::forward(host_ids.data_ptr<int64_t>(), batch, tokens, pos0, image_mask);
     }
 
@@ -241,7 +241,7 @@ class EngramHashState : public tyloi::models::deepseek_v41::EngramHashState {
             return EngramHashState(8, 3, 2, 0, {1}, {36}, {5, 7, 11, 13}, {0, 5, 12, 23}, {3, 5, 7},
                                    {0, 1, 2, 3, 4, 5, 6, 7});
         };
-        const auto options = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kInt64);
+        const auto options = tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kInt64);
         auto all_ids = ::tyloi::cuda::tensor(std::vector<std::int64_t>{1, 2, 3, 4}, options).reshape({1, 4});
         auto full_state = make_state();
         const auto full = full_state.forward(all_ids, 0);
@@ -283,8 +283,8 @@ class EngramTable {
         State& operator=(State&&) noexcept;
         State(const State&) = delete;
         State& operator=(const State&) = delete;
-        std::vector<::tyloi::Tensor> storage() const;
-        std::size_t growth(std::size_t count, const ::tyloi::Device& device) const;
+        std::vector<tensor::Tensor> storage() const;
+        std::size_t growth(std::size_t count, const tensor::Device& device) const;
 
       private:
         friend class EngramTable;
@@ -292,14 +292,14 @@ class EngramTable {
         std::unique_ptr<Impl> impl_;
     };
 
-    static std::shared_ptr<EngramTable> load(const tyloi::source::Source&, const std::string&,
+    static std::shared_ptr<EngramTable> load(const tyloi::weights::Source&, const std::string&,
                                              std::int64_t expected_rows, int expected_width,
                                              std::size_t cache_capacity_rows);
     ~EngramTable();
     std::unique_ptr<State> make_state() const;
     void prefetch(State&, const std::int64_t* rows, std::size_t count) const;
     EngramTensor gather(State&, const std::int64_t* rows, int batch, int tokens, int hash_columns,
-                        const ::tyloi::Device& device) const;
+                        const tensor::Device& device) const;
 
   private:
     explicit EngramTable(std::shared_ptr<const Shared>);
@@ -318,8 +318,8 @@ class Engram {
         }
         const auto hash_layer = static_cast<int>(std::distance(config.engram_layer_ids.begin(), found));
         const auto prefix = "model.block." + std::to_string(layer) + ".associative_memory.";
-        auto query = weights.tensor(prefix + "query.weight").dense().to(::tyloi::kFloat32).contiguous();
-        auto key = weights.tensor(prefix + "key.weight").dense().to(::tyloi::kFloat32).contiguous();
+        auto query = weights.tensor(prefix + "query.weight").dense().to(tensor::kFloat32).contiguous();
+        auto key = weights.tensor(prefix + "key.weight").dense().to(tensor::kFloat32).contiguous();
         if (query.dim() != 2 || query.size(0) != config.hc_mult || query.size(1) != config.hidden ||
             key.sizes() != query.sizes()) {
             throw std::runtime_error("DeepSeek-V4.1 Engram query/key geometry disagrees");
@@ -406,16 +406,16 @@ class Engram {
         }
         return selected;
     }
-    Engram(EngramConfig config, int hash_layer, std::shared_ptr<EngramTable> table, ::tyloi::Tensor projection,
-           ::tyloi::Tensor query_key_weight)
+    Engram(EngramConfig config, int hash_layer, std::shared_ptr<EngramTable> table, tensor::Tensor projection,
+           tensor::Tensor query_key_weight)
         : config_(std::move(config)), hash_layer_(hash_layer), table_(std::move(table)),
           projection_(std::move(projection)), query_key_weight_(std::move(query_key_weight)) {}
 
     EngramConfig config_;
     int hash_layer_ = -1;
     std::shared_ptr<EngramTable> table_;
-    ::tyloi::Tensor projection_;
-    ::tyloi::Tensor query_key_weight_;
+    tensor::Tensor projection_;
+    tensor::Tensor query_key_weight_;
 };
 
 } // namespace tyloi::cuda::deepseek_v41_runtime

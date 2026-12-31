@@ -12,13 +12,13 @@
 #include <string>
 #include <vector>
 
+namespace tyloi::weights {
+
 enum class TensorParallelAxis {
     Mirrored,
     Output,
     Input,
 };
-
-namespace tyloi {
 
 struct TensorParallelSlice {
     int device = 0;
@@ -121,8 +121,6 @@ inline void validate_tensor_parallel_slices(const std::vector<TensorParallelSlic
     }
 }
 
-} // namespace tyloi
-
 struct ParallelConfig {
     std::vector<int> devices;
     std::vector<double> split;
@@ -146,7 +144,7 @@ struct LayerPlacementConfig {
         layer_devices.assign(static_cast<std::size_t>(layers), primary_device());
         if (!enabled())
             return;
-        const auto slices = tyloi::plan_tensor_parallel_slices(layers, 1, devices, split);
+        const auto slices = plan_tensor_parallel_slices(layers, 1, devices, split);
         for (const auto& slice : slices)
             for (int64_t layer = slice.begin; layer < slice.end; ++layer)
                 layer_devices.at(static_cast<std::size_t>(layer)) = slice.device;
@@ -157,8 +155,6 @@ struct LayerPlacementConfig {
         return layer_devices.at(static_cast<std::size_t>(layer));
     }
 };
-
-namespace tyloi::weights {
 
 /** Plan contiguous slices with a granularity supported by the configured ranks. */
 inline std::vector<TensorParallelSlice> plan_slices(std::int64_t extent, std::int64_t preferred_granularity,
@@ -180,11 +176,11 @@ struct Shape {
 struct Placement {
     // Fixed compute devices and an additional type selected by each operation call.
     // This describes execution, not residency or accepted input devices.
-    std::vector<Device> devices;
-    std::optional<DeviceType> caller;
+    std::vector<tensor::Device> devices;
+    std::optional<tensor::DeviceType> caller;
 };
 
-inline void check_placement(const Placement& placement, Device device) {
+inline void check_placement(const Placement& placement, tensor::Device device) {
     if (placement.caller && *placement.caller == device.type)
         return;
     for (const auto& place : placement.devices)
@@ -193,11 +189,7 @@ inline void check_placement(const Placement& placement, Device device) {
     throw std::invalid_argument("projection weight and input devices do not match");
 }
 
-} // namespace tyloi::weights
-
-namespace tyloi {
-
-class ShardedTensor final : public TensorImpl {
+class ShardedTensor final : public tensor::TensorImpl {
   public:
     struct Shard {
         int device = 0;
@@ -205,13 +197,14 @@ class ShardedTensor final : public TensorImpl {
         int64_t input_end = 0;
         int64_t output_begin = 0;
         int64_t output_end = 0;
-        Tensor weight;
+        tensor::Tensor weight;
     };
 
-    ShardedTensor(int64_t out, int64_t in, ScalarType dtype, TensorParallelAxis axis, std::vector<Shard> shards)
+    ShardedTensor(int64_t out, int64_t in, tensor::ScalarType dtype, TensorParallelAxis axis, std::vector<Shard> shards)
         : axis(axis), shards(std::move(shards)),
-          view_(make_contiguous_view(nullptr, std::array<int64_t, 2>{out, in}, dtype,
-                                     Device(kCUDA, this->shards.empty() ? 0 : this->shards.front().device))) {
+          view_(tensor::make_contiguous_view(
+              nullptr, std::array<int64_t, 2>{out, in}, dtype,
+              tensor::Device(tensor::kCUDA, this->shards.empty() ? 0 : this->shards.front().device))) {
         if (out <= 0 || in <= 0 || this->shards.empty() ||
             (axis != TensorParallelAxis::Input && axis != TensorParallelAxis::Output))
             throw std::invalid_argument("invalid sharded tensor geometry");
@@ -246,14 +239,14 @@ class ShardedTensor final : public TensorImpl {
     int64_t dim() const noexcept override { return 2; }
     int64_t numel() const override { return view_.numel(); }
     std::size_t nbytes() const override { return view_.nbytes(); }
-    std::size_t backing_nbytes() const override { return backing_bytes(backings()); }
+    std::size_t backing_nbytes() const override { return tensor::backing_bytes(backings()); }
     int64_t size(int64_t dimension) const override { return view_.size(dimension); }
-    ScalarType scalar_type() const noexcept override { return view_.scalar_type; }
-    const Device& device() const noexcept override { return view_.device; }
+    tensor::ScalarType scalar_type() const noexcept override { return view_.scalar_type; }
+    const tensor::Device& device() const noexcept override { return view_.device; }
     bool is_contiguous() const noexcept override { return false; }
     bool is_encoded() const noexcept override { return true; }
-    std::vector<const DenseTensor*> buffers() const override {
-        std::vector<const DenseTensor*> result;
+    std::vector<const tensor::DenseTensor*> buffers() const override {
+        std::vector<const tensor::DenseTensor*> result;
         for (const auto& shard : shards) {
             if (!shard.weight)
                 continue;
@@ -262,8 +255,8 @@ class ShardedTensor final : public TensorImpl {
         }
         return result;
     }
-    std::vector<std::shared_ptr<TensorStorage>> backings() const override {
-        std::vector<std::shared_ptr<TensorStorage>> result;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const override {
+        std::vector<std::shared_ptr<tensor::TensorStorage>> result;
         for (const auto& shard : shards) {
             if (!shard.weight)
                 continue;
@@ -279,7 +272,7 @@ class ShardedTensor final : public TensorImpl {
         for (const auto& shard : shards)
             shard.weight.record_stream(stream, lifetime);
     }
-    std::shared_ptr<TensorImpl> relocated(Device target) const override {
+    std::shared_ptr<tensor::TensorImpl> relocated(tensor::Device target) const override {
         if (!target.is_cuda())
             throw std::invalid_argument("sharded tensor relocation requires its CUDA device");
         for (const auto& shard : shards)
@@ -295,7 +288,7 @@ class ShardedTensor final : public TensorImpl {
     std::vector<Shard> shards;
 
   private:
-    TensorView view_;
+    tensor::TensorView view_;
 };
 
-} // namespace tyloi
+} // namespace tyloi::weights

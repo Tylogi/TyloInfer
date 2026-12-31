@@ -6,17 +6,17 @@
 namespace tyloi::models {
 namespace {
 
-Tensor token_ids_for_row(const Tensor& ids, std::int64_t row) {
+tensor::Tensor token_ids_for_row(const tensor::Tensor& ids, std::int64_t row) {
     if (!ids)
         return {};
     auto flat = ids.dim() == 1 ? ids : ops::reshape(ids, {-1});
     return ops::slice(flat, 0, row, row + 1);
 }
 
-Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias, const Tensor& token_ids,
-              std::int64_t row_offset, std::int64_t row_total) {
+tensor::Tensor routed(const Moe& weights, const tensor::Tensor& input, const tensor::Tensor& bias,
+                      const tensor::Tensor& token_ids, std::int64_t row_offset, std::int64_t row_total) {
     const auto routing_input = input.device().is_metal() ? input : ops::measure("moe.input_f32", input.device(), [&] {
-        return ops::cast(input, kFloat32);
+        return ops::cast(input, tensor::kFloat32);
     });
     auto logits =
         ops::measure("moe.router", input.device(), [&] { return ops::Ffn::router(routing_input, weights.router); });
@@ -36,7 +36,7 @@ Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias, const
 
     auto shared = ops::measure("moe.shared", input.device(), [&] { return mlp(weights.shared, input); });
     shared = ops::cast(ops::contiguous(ops::reshape(shared, {input.size(0), input.size(1)})),
-                       input.device().is_metal() ? input.scalar_type() : kFloat16);
+                       input.device().is_metal() ? input.scalar_type() : tensor::kFloat16);
 
     auto routed_input = input;
     if (weights.latent_in)
@@ -51,10 +51,10 @@ Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias, const
         experts.reduced = true;
     }
 
-    Tensor shared_logits;
+    tensor::Tensor shared_logits;
     if (weights.shared_gate) {
         shared_logits = ops::measure("moe.shared_gate", input.device(), [&] {
-            return ops::project(ops::cast(routing_input, kFloat32), weights.shared_gate);
+            return ops::project(ops::cast(routing_input, tensor::kFloat32), weights.shared_gate);
         });
     }
     return ops::Ffn::combine(experts, selected.weights, shared, shared_logits);
@@ -74,8 +74,8 @@ void prepare_moe(Moe& weights) {
                                           {weights.activation, weights.swiglu_limit, weights.layer});
 }
 
-Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts, const Tensor& ids, const Tensor& router_bias,
-           RouteRows rows) {
+tensor::Tensor moe(const Moe& weights, const tensor::Tensor& input, bool serial_experts, const tensor::Tensor& ids,
+                   const tensor::Tensor& router_bias, RouteRows rows) {
     if (!input || input.dim() != 2 || input.size(0) <= 0 || input.size(1) <= 0)
         throw std::invalid_argument("MoE input must be nonempty [rows,width]");
     if (!weights.router || weights.router.dim() != 2 || weights.router.size(1) != input.size(1) || weights.top_k <= 0 ||
@@ -87,7 +87,7 @@ Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts, const T
     if (weights.hash_ids && !ids)
         throw std::invalid_argument("hash-routed MoE requires token ids");
 
-    const Tensor& bias = router_bias ? router_bias : weights.router_bias;
+    const tensor::Tensor& bias = router_bias ? router_bias : weights.router_bias;
     if (!bias && !serial_experts && weights.fused)
         if (auto output = weights.fused->forward(input))
             return std::move(*output);
@@ -96,12 +96,12 @@ Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts, const T
           (bias.dim() == 2 && bias.size(0) == input.size(0) && bias.size(1) == weights.router.size(0))))
         throw std::invalid_argument("MoE router correction bias shape mismatch");
 
-    const auto activation_type = input.device().is_metal() ? input.scalar_type() : kFloat16;
+    const auto activation_type = input.device().is_metal() ? input.scalar_type() : tensor::kFloat16;
     auto half = input.scalar_type() == activation_type
                     ? input
                     : ops::measure("ffn.input_cast", input.device(), [&] { return ops::cast(input, activation_type); });
     half = ops::contiguous(half);
-    auto flat_ids = ids ? ops::reshape(ids, {-1}) : Tensor{};
+    auto flat_ids = ids ? ops::reshape(ids, {-1}) : tensor::Tensor{};
 
     bool cached = false;
     if (serial_experts && input.size(0) > 1) {
@@ -116,7 +116,7 @@ Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts, const T
 
     // Bound cache admission to one token's selected experts while retaining
     // the model-level serial_experts contract used by existing callers.
-    std::vector<Tensor> outputs;
+    std::vector<tensor::Tensor> outputs;
     outputs.reserve(input.size(0));
     for (std::int64_t row = 0; row < input.size(0); ++row) {
         auto values = ops::contiguous(ops::slice(half, 0, row, row + 1));

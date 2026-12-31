@@ -7,12 +7,12 @@
 #include <map>
 #include <mutex>
 
-using test_check::require;
+using tyloi::test::require;
 
 using namespace tyloinfer::qsa;
 
-static MicroblockImage image(Precision precision) {
-    MicroblockImage result;
+static tyloi::encoding::qsa::MicroblockImage image(tyloi::encoding::qsa::Precision precision) {
+    tyloi::encoding::qsa::MicroblockImage result;
     result.key_bits = precision.key_bits;
     result.value_bits = precision.value_bits;
     for (auto pair :
@@ -33,9 +33,9 @@ static MicroblockImage image(Precision precision) {
             (*pair.first)[byte] = 0x77;
     }
     if (precision.key_bits == 8)
-        result.key_bits = affine8_tag;
+        result.key_bits = tyloi::encoding::qsa::affine8_tag;
     if (precision.value_bits == 8)
-        result.value_bits = affine8_tag;
+        result.value_bits = tyloi::encoding::qsa::affine8_tag;
     return result;
 }
 
@@ -44,7 +44,9 @@ static void check_batch_append() {
     config.rows_per_kind = 8;
     config.policy = {8, 128, 128};
     const auto canonical = image({8, 8});
-    const auto encode = [](const MicroblockImage&, Precision p) { return image(p); };
+    const auto encode = [](const tyloi::encoding::qsa::MicroblockImage&, tyloi::encoding::qsa::Precision p) {
+        return image(p);
+    };
     std::map<std::size_t, std::uint8_t> singles, batches;
     std::size_t publications = 0;
     AdaptiveCache single(config, encode, [&](const auto& changes) {
@@ -61,7 +63,8 @@ static void check_batch_append() {
     for (int count : {1, 3, 9, 65, 129, 1024}) {
         for (int i = 0; i < count; ++i)
             require(single.append(canonical, (total + i) * 4) == total + i);
-        require(batch.append_batch(std::vector<MicroblockImage>(count, canonical), total * 4) == total);
+        require(batch.append_batch(std::vector<tyloi::encoding::qsa::MicroblockImage>(count, canonical), total * 4) ==
+                total);
         total += count;
     }
     require(publications == 6 && singles == batches && batch.stats().blocks == total);
@@ -69,7 +72,7 @@ static void check_batch_append() {
         const auto a = single.reconstruction_image(i), b = batch.reconstruction_image(i);
         require(a.key == b.key && a.value == b.value);
     }
-    auto invalid = std::vector<MicroblockImage>(2, canonical);
+    auto invalid = std::vector<tyloi::encoding::qsa::MicroblockImage>(2, canonical);
     invalid.back().key_bits = 253;
     bool rejected = false;
     try {
@@ -97,19 +100,19 @@ static void check_batch_append() {
     require(single.stats().resident_bytes == batch.stats().resident_bytes);
     require(single.stats().blocks_per_tier == batch.stats().blocks_per_tier && singles == batches);
     // wait() includes destruction of the retired host images.
-    std::weak_ptr<const MicroblockImage> old;
+    std::weak_ptr<const tyloi::encoding::qsa::MicroblockImage> old;
     AdaptiveCache retirement(config, encode, [&](const auto& changes) {
         for (const auto& c : changes)
             if (c.block == 0)
                 old = c.image;
     });
-    retirement.append_batch(std::vector<MicroblockImage>(32, canonical), 0);
+    retirement.append_batch(std::vector<tyloi::encoding::qsa::MicroblockImage>(32, canonical), 0);
     require(!old.expired());
     retirement.truncate(0);
     retirement.wait();
     require(old.expired() && retirement.stats().blocks == 0);
     for (int round = 0; round < 3; ++round) {
-        retirement.append_batch(std::vector<MicroblockImage>(17, canonical), 0);
+        retirement.append_batch(std::vector<tyloi::encoding::qsa::MicroblockImage>(17, canonical), 0);
         retirement.truncate(0);
     }
     retirement.wait();
@@ -121,13 +124,13 @@ static void check_batch_append() {
             if (c.block == 0)
                 old = c.image;
     });
-    bounded.append_batch(std::vector<MicroblockImage>(32, canonical), 0);
+    bounded.append_batch(std::vector<tyloi::encoding::qsa::MicroblockImage>(32, canonical), 0);
     bounded.truncate(0);
     require(old.expired());
     bounded.wait();
     auto oversized = canonical;
     oversized.key.reserve(3 * config.io_buffer_bytes);
-    std::vector<MicroblockImage> oversized_batch;
+    std::vector<tyloi::encoding::qsa::MicroblockImage> oversized_batch;
     oversized_batch.push_back(std::move(oversized));
     retirement.append_batch(std::move(oversized_batch), 0);
     retirement.truncate(0);
@@ -163,10 +166,11 @@ int main(int argc, char** argv) {
     const auto canonical = image({8, 8});
     AdaptiveCache cache(
         config,
-        [&](const MicroblockImage& source, Precision p) {
+        [&](const tyloi::encoding::qsa::MicroblockImage& source, tyloi::encoding::qsa::Precision p) {
             // A controlled codec callback verifies that demotion and subsequent
             // promotion always receive the canonical bytes, never the cold image.
-            require(source.key_bits == affine8_tag && source.value_bits == affine8_tag);
+            require(source.key_bits == tyloi::encoding::qsa::affine8_tag &&
+                    source.value_bits == tyloi::encoding::qsa::affine8_tag);
             require(source.key == canonical.key && source.value == canonical.value);
             ++encodes;
             return image(p);
@@ -179,7 +183,8 @@ int main(int argc, char** argv) {
     auto cost = cache.tier_bytes();
     for (int first : {0, 20, 40}) {
         const int count = first == 40 ? 24 : 20;
-        require(cache.append_batch(std::vector<MicroblockImage>(count, canonical), first * 4) == std::size_t(first));
+        require(cache.append_batch(std::vector<tyloi::encoding::qsa::MicroblockImage>(count, canonical), first * 4) ==
+                std::size_t(first));
     }
     cache.wait();
     auto initial = cache.stats();
@@ -229,26 +234,27 @@ int main(int argc, char** argv) {
     std::condition_variable gate;
     bool entered = false, released = false;
     std::map<std::size_t, std::uint8_t> rollback_published;
-    AdaptiveCache rollback(config,
-                           AdaptiveCache::ReencodeBatch(
-                               [&](const std::vector<MicroblockImage>& source, const std::vector<Precision>& target) {
-                                   {
-                                       std::unique_lock<std::mutex> lock(gate_mutex);
-                                       entered = true;
-                                       gate.notify_all();
-                                       gate.wait(lock, [&] { return released; });
-                                   }
-                                   std::vector<MicroblockImage> result;
-                                   for (auto precision : target) {
-                                       require(precision.key_bits < 8 && precision.value_bits < 8);
-                                       result.push_back(image(precision));
-                                   }
-                                   return result;
-                               }),
-                           [&](const std::vector<BlockReplacement>& changes) {
-                               for (const auto& change : changes)
-                                   rollback_published[change.block] = change.tier;
-                           });
+    AdaptiveCache rollback(
+        config,
+        AdaptiveCache::ReencodeBatch([&](const std::vector<tyloi::encoding::qsa::MicroblockImage>& source,
+                                         const std::vector<tyloi::encoding::qsa::Precision>& target) {
+            {
+                std::unique_lock<std::mutex> lock(gate_mutex);
+                entered = true;
+                gate.notify_all();
+                gate.wait(lock, [&] { return released; });
+            }
+            std::vector<tyloi::encoding::qsa::MicroblockImage> result;
+            for (auto precision : target) {
+                require(precision.key_bits < 8 && precision.value_bits < 8);
+                result.push_back(image(precision));
+            }
+            return result;
+        }),
+        [&](const std::vector<BlockReplacement>& changes) {
+            for (const auto& change : changes)
+                rollback_published[change.block] = change.tier;
+        });
     for (int i = 0; i < 64; ++i)
         rollback.append(canonical, i * 4);
     hits.assign(64, 0);
@@ -281,7 +287,7 @@ int main(int argc, char** argv) {
         gate.wait(lock, [&] { return entered; });
     }
     rollback.truncate(0);
-    require(rollback.append_batch(std::vector<MicroblockImage>(64, canonical), 0) == 0);
+    require(rollback.append_batch(std::vector<tyloi::encoding::qsa::MicroblockImage>(64, canonical), 0) == 0);
     {
         std::lock_guard<std::mutex> lock(gate_mutex);
         released = true;
@@ -296,7 +302,7 @@ int main(int argc, char** argv) {
     std::size_t fast_publications = 0;
     AdaptiveCache fast(
         fast_config,
-        [](const MicroblockImage& source, Precision p) {
+        [](const tyloi::encoding::qsa::MicroblockImage& source, tyloi::encoding::qsa::Precision p) {
             require(source.key_state_bits == 16 && source.value_state_bits == 16);
             auto result = image(p);
             result.key_state_bits = result.value_state_bits = 14;
@@ -315,7 +321,8 @@ int main(int argc, char** argv) {
     fast.wait();
     require(fast_publications > 0);
     AdaptiveCache invalid_profile(
-        fast_config, [](const MicroblockImage&, Precision p) { return image(p); },
+        fast_config,
+        [](const tyloi::encoding::qsa::MicroblockImage&, tyloi::encoding::qsa::Precision p) { return image(p); },
         [](const std::vector<BlockReplacement>&) {});
     for (int i = 0; i < 64; ++i)
         invalid_profile.append(canonical, i * 4);
@@ -328,7 +335,8 @@ int main(int argc, char** argv) {
     }
     require(rejected);
     AdaptiveCache late(
-        config, [](const MicroblockImage&, Precision p) { return image(p); },
+        config,
+        [](const tyloi::encoding::qsa::MicroblockImage&, tyloi::encoding::qsa::Precision p) { return image(p); },
         [](const std::vector<BlockReplacement>&) {});
     for (int i = 0; i < 96; ++i)
         late.append(canonical, i * 4);
@@ -342,8 +350,8 @@ int main(int argc, char** argv) {
     std::size_t from_cold = 0;
     AdaptiveCache ram(
         ram_config,
-        [&](const MicroblockImage& source, Precision p) {
-            from_cold += source.key_bits != affine8_tag;
+        [&](const tyloi::encoding::qsa::MicroblockImage& source, tyloi::encoding::qsa::Precision p) {
+            from_cold += source.key_bits != tyloi::encoding::qsa::affine8_tag;
             return image(p);
         },
         [](const std::vector<BlockReplacement>&) {});

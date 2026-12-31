@@ -31,8 +31,17 @@ find_package(Threads REQUIRED)
 
 add_subdirectory("${PROJECT_SOURCE_DIR}/engine/models/lfm3" d1)
 
+# Only descriptor sizes. No device code, driver or CUDA runtime.
+add_library(mfq-model-layout STATIC executor/qsa/layout.cpp)
+target_compile_features(mfq-model-layout PRIVATE cxx_std_20)
+target_include_directories(mfq-model-layout PRIVATE ${PROJECT_SOURCE_DIR} ${CUDAToolkit_INCLUDE_DIRS})
+target_link_libraries(mfq-model-layout PRIVATE mfq-qsa-kv-store)
+set_target_properties(mfq-model-layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(mfq-model-layout PRIVATE /utf-8 /EHsc)
+endif()
+
 add_library(mfq-cuda-core STATIC
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/env.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/device.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/stream.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/memory.cpp
@@ -63,7 +72,7 @@ target_include_directories(mfq-cuda-core PRIVATE
 target_include_directories(mfq-cuda-core PRIVATE
     ${PROJECT_SOURCE_DIR}
 )
-target_link_libraries(mfq-cuda-core PRIVATE CUDA::cudart CUDA::cublas CUDA::cublasLt CUDA::cuda_driver mfq-host-parallel mfq-host-memory)
+target_link_libraries(mfq-cuda-core PRIVATE mfq-model-layout CUDA::cudart CUDA::cublas CUDA::cublasLt CUDA::cuda_driver mfq-host-parallel mfq-host-memory)
 target_link_libraries(mfq-cuda-core PUBLIC mfq-tensor)
 if(WIN32)
     target_link_libraries(mfq-cuda-core PRIVATE dxgi)
@@ -217,12 +226,6 @@ endforeach()
 set_property(SOURCE
     ${TYLOINFER_CUDA_KERNEL_ROOT}/moe/pipeline.cu
     APPEND PROPERTY OBJECT_DEPENDS "${TYLOINFER_CUDA_KERNEL_ROOT}/shared_storage.cuh")
-set_source_files_properties(${TYLOINFER_CUDA_KERNEL_ROOT}/ffn/residual/fused.cu PROPERTIES
-    COMPILE_OPTIONS "--maxrregcount=80")
-if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 13.0)
-    set_property(SOURCE ${TYLOINFER_CUDA_KERNEL_ROOT}/ffn/residual/fused.cu APPEND
-        PROPERTY COMPILE_OPTIONS "--split-compile=0")
-endif()
 target_include_directories(mfq-cuda-native-kernels PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${TYLOINFER_REPOSITORY_ROOT}
@@ -329,7 +332,6 @@ set(TYLOINFER_CUDA_OP_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/qsa.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/ple.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/csa.cpp
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/rope/positions.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/norm/dispatch.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/rope/rope.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/ffn/experts/routes.cpp
@@ -397,7 +399,7 @@ set_source_files_properties(
 function(tyloinfer_rescan_cuda_engine target)
     if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
         target_link_libraries(${target} PRIVATE
-            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,mfq-model-source,mfq-weight-source,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-kv-layout,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,mfq-model-source,mfq-weight-source,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
     endif()
 endfunction()
 

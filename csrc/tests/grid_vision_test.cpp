@@ -39,8 +39,8 @@ int main() {
             rejected = true;
         }
         require(rejected, "multi-frame image grid was accepted");
-        MfqMultimodalInput media;
-        media.processor = MfqMultimodalProcessor::grid_vision;
+        tyloi::engine::MultimodalInput media;
+        media.processor = tyloi::engine::MultimodalProcessor::grid_vision;
         media.processor_name = "grid_vision";
         media.vision_grid_shape = {2, 3};
         media.vision_grid = {2, 2, 4, 1, 2, 2};

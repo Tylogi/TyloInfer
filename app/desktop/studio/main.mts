@@ -1,4 +1,4 @@
-import { dataPaths } from '../../inference/data-dir.ts';
+import { dataPaths } from '../../shared/inference/data-dir.ts';
 import { configureDesktopData } from '../common/runtime.ts';
 import {
   app,
@@ -41,7 +41,7 @@ import type {
   CredentialArgs,
   OpenExternalArgs,
   StudioConfig,
-} from '../../contracts/desktop/studio.ts';
+} from '../../shared/contracts/desktop/studio.ts';
 
 const APP_IDENTIFIER = 'com.tylogi.tyloinfer';
 const STUDIO_PAGE = 'tyloinfer://studio/';
@@ -95,7 +95,6 @@ const deps = {
   development: !app.isPackaged,
   origin: `${pageUrl.protocol}//${pageUrl.host}`,
   platform: process.platform,
-  pathSeparator: path.delimiter,
   fetchImpl: fetch,
 } satisfies CoreDependencies;
 
@@ -318,7 +317,7 @@ async function main() {
   if (page === STUDIO_PAGE && !fs.existsSync(path.join(webUiDir, 'index.html'))) {
     dialog.showErrorBox(
       'TyloInfer',
-      `Studio web files are missing under ${webUiDir}.\nStart Vite and run: pnpm electron:studio`,
+      `Studio web files are missing under ${webUiDir}.\nStart Vite and run: pnpm dev:desktop`,
     );
     app.exit(1);
     return;

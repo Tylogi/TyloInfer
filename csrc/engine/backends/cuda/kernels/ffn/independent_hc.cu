@@ -12,7 +12,7 @@
 namespace tyloi::cuda {
 namespace {
 
-namespace tb = ::tyloi;
+namespace tb = ::tyloi::tensor;
 constexpr int kThreads = 256;
 constexpr int kTileWidth = 1024;
 
@@ -154,21 +154,22 @@ bool floating_activation(tb::ScalarType type) {
     return type == tb::kFloat16 || type == tb::kBFloat16 || type == tb::kFloat32;
 }
 
-bool float_parameter(const DenseTensor& parameter, const DenseTensor& streams) {
+bool float_parameter(const tensor::DenseTensor& parameter, const tensor::DenseTensor& streams) {
     return parameter.is_cuda() && parameter.is_contiguous() && parameter.device() == streams.device() &&
            parameter.scalar_type() == tb::kFloat32;
 }
 
-bool valid_streams(const DenseTensor& streams) {
+bool valid_streams(const tensor::DenseTensor& streams) {
     return streams.is_cuda() && streams.is_contiguous() && floating_activation(streams.scalar_type()) &&
            streams.dim() == 4 && streams.numel() > 0 && streams.size(2) <= kThreads &&
            streams.size(3) <= INT_MAX / streams.size(2);
 }
 
 template <bool Matrix>
-TwoStreamMhcMix prepare_routes(const DenseTensor& streams, const DenseTensor& function, const DenseTensor& scale,
-                               const DenseTensor& bias, float rms_epsilon, float gate_epsilon, float post_magnitude,
-                               float pre_scale, int iterations, bool fixed_identity) {
+TwoStreamMhcMix prepare_routes(const tensor::DenseTensor& streams, const tensor::DenseTensor& function,
+                               const tensor::DenseTensor& scale, const tensor::DenseTensor& bias, float rms_epsilon,
+                               float gate_epsilon, float post_magnitude, float pre_scale, int iterations,
+                               bool fixed_identity) {
     if (!(valid_streams(streams) && (!Matrix || streams.size(2) == 2)))
         throw std::invalid_argument("hyperconnection streams must have a compatible CUDA [B,T,S,H] layout");
     const auto batch = streams.size(0), tokens = streams.size(1);
@@ -185,10 +186,12 @@ TwoStreamMhcMix prepare_routes(const DenseTensor& streams, const DenseTensor& fu
           std::isfinite(gate_epsilon) && gate_epsilon >= 0 && std::isfinite(post_magnitude) && post_magnitude > 0 &&
           std::isfinite(pre_scale) && pre_scale > 0 && (!with_matrix || iterations > 0)))
         throw std::invalid_argument("invalid hyperconnection router geometry or parameters");
-    DenseTensor partials = cuda::empty({rows, tiles, gates + 1}, function.options());
-    DenseTensor branch = cuda::empty({batch, tokens, hidden}, streams.options());
-    DenseTensor post = with_post ? cuda::empty({batch, tokens, count}, function.options()) : DenseTensor{};
-    DenseTensor matrix = with_matrix ? cuda::empty({batch, tokens, 4}, function.options()) : DenseTensor{};
+    tensor::DenseTensor partials = cuda::empty({rows, tiles, gates + 1}, function.options());
+    tensor::DenseTensor branch = cuda::empty({batch, tokens, hidden}, streams.options());
+    tensor::DenseTensor post =
+        with_post ? cuda::empty({batch, tokens, count}, function.options()) : tensor::DenseTensor{};
+    tensor::DenseTensor matrix =
+        with_matrix ? cuda::empty({batch, tokens, 4}, function.options()) : tensor::DenseTensor{};
     auto stream = mfq_current_cuda_stream();
     const auto launch = [&](auto sample) {
         using T = decltype(sample);
@@ -211,8 +214,8 @@ TwoStreamMhcMix prepare_routes(const DenseTensor& streams, const DenseTensor& fu
     return {std::move(branch), std::move(post), std::move(matrix)};
 }
 
-DenseTensor apply_routes(const DenseTensor& streams, const DenseTensor& branch, const DenseTensor& post,
-                         const DenseTensor& combination) {
+tensor::DenseTensor apply_routes(const tensor::DenseTensor& streams, const tensor::DenseTensor& branch,
+                                 const tensor::DenseTensor& post, const tensor::DenseTensor& combination) {
     if (!(valid_streams(streams)))
         throw std::invalid_argument("hyperconnection streams must be contiguous CUDA [B,T,S,H]");
     const auto batch = streams.size(0), tokens = streams.size(1);
@@ -252,25 +255,28 @@ DenseTensor apply_routes(const DenseTensor& streams, const DenseTensor& branch, 
 
 } // namespace
 
-IndependentHcMix independent_hc_prepare(const DenseTensor& streams, const DenseTensor& function,
-                                        const DenseTensor& scale, const DenseTensor& bias, float rms_epsilon,
-                                        float gate_epsilon, float post_magnitude) {
+IndependentHcMix independent_hc_prepare(const tensor::DenseTensor& streams, const tensor::DenseTensor& function,
+                                        const tensor::DenseTensor& scale, const tensor::DenseTensor& bias,
+                                        float rms_epsilon, float gate_epsilon, float post_magnitude) {
     auto result =
         prepare_routes<false>(streams, function, scale, bias, rms_epsilon, gate_epsilon, post_magnitude, 1.f, 0, true);
     return {std::move(result.branch), std::move(result.post)};
 }
 
-DenseTensor independent_hc_merge(const DenseTensor& streams, const DenseTensor& branch, const DenseTensor& post) {
+tensor::DenseTensor independent_hc_merge(const tensor::DenseTensor& streams, const tensor::DenseTensor& branch,
+                                         const tensor::DenseTensor& post) {
     return apply_routes(streams, branch, post, {});
 }
 
-TwoStreamMhcMix two_stream_mhc_prepare(const DenseTensor& streams, const DenseTensor& function, const DenseTensor& bias,
-                                       float epsilon, float pre_scale, int sinkhorn_iterations, bool fixed_identity) {
+TwoStreamMhcMix two_stream_mhc_prepare(const tensor::DenseTensor& streams, const tensor::DenseTensor& function,
+                                       const tensor::DenseTensor& bias, float epsilon, float pre_scale,
+                                       int sinkhorn_iterations, bool fixed_identity) {
     return prepare_routes<true>(streams, function, {}, bias, epsilon, 0.f, 2.f, pre_scale, sinkhorn_iterations,
                                 fixed_identity);
 }
 
-DenseTensor two_stream_mhc_merge(const DenseTensor& streams, const DenseTensor& branch, const TwoStreamMhcMix& mix) {
+tensor::DenseTensor two_stream_mhc_merge(const tensor::DenseTensor& streams, const tensor::DenseTensor& branch,
+                                         const TwoStreamMhcMix& mix) {
     return apply_routes(streams, branch, mix.post, mix.combination);
 }
 

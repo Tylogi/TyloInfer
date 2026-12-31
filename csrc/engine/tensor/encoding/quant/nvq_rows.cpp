@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tyloi {
+namespace tyloi::encoding {
 namespace {
 template <class T> T at(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
     if (offset > bytes.size() || sizeof(T) > bytes.size() - offset)
@@ -220,12 +220,12 @@ std::vector<std::uint8_t> NvqRows::slice_rows_blob(std::int64_t begin, std::int6
     return std::move(plan.bytes);
 }
 
-detail::PackedRowRead NvqRows::prepare_rows_blob(std::int64_t begin, std::int64_t end) const {
+PackedRowRead NvqRows::prepare_rows_blob(std::int64_t begin, std::int64_t end) const {
     if (begin < 0 || end <= begin || end > rows_)
         throw std::out_of_range("NVQ contiguous row range");
     const auto rows64 = end - begin;
     const auto rows32 = static_cast<std::uint32_t>(rows64);
-    detail::PackedRowRead plan;
+    PackedRowRead plan;
     auto& result = plan.bytes;
     result.reserve(row_range_nbytes(begin, end));
     result.insert(result.end(), prefix_.begin(), prefix_.end());
@@ -363,7 +363,7 @@ void NvqRows::FieldRead::finish() const {
         return unpack_group64(records, rows, groups, vectors, targets);
     for (int f = 1; f < 4; ++f)
         if (shifts[f] || tails[f])
-            detail::rebase_packed_range({targets[f].data, targets[f].bytes}, rebasing[f], shifts[f], tails[f]);
+            rebase_packed_range({targets[f].data, targets[f].bytes}, rebasing[f], shifts[f], tails[f]);
 }
 
 std::size_t NvqRows::row_range_nbytes(std::int64_t begin, std::int64_t end) const {
@@ -378,4 +378,4 @@ std::size_t NvqRows::row_range_nbytes(std::int64_t begin, std::int64_t end) cons
                  packed(rows * (aux_bits_ == 1 ? groups_ : signs_), aux_bits_);
     return bytes;
 }
-} // namespace tyloi
+} // namespace tyloi::encoding

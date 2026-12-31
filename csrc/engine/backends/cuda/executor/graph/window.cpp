@@ -1,5 +1,4 @@
 #include "engine/backends/cuda/executor/graph/bindings.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/generation/sequence.h"
@@ -13,7 +12,6 @@
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/process_memory.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/graph.h"
 #include "engine/backends/cuda/native/stream_signal.h"
@@ -26,7 +24,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <thread>
 #include <stdexcept>
 #include <cstdlib>
 #include <cstring>
@@ -58,15 +55,6 @@ struct WindowSubmission {
         routed_replay_profile = previous_profile;
     }
 };
-void report_process_residency(int device, const char* role, int rows, const char* phase, int pass) {
-    const auto memory = process_device_memory_stats(device);
-    if (!memory)
-        return;
-    std::fprintf(stderr,
-                 "runtime_window_residency role=%s rows=%d phase=%s pass=%d "
-                 "budget_bytes=%zu usage_bytes=%zu shared_budget_bytes=%zu shared_usage_bytes=%zu\n",
-                 role, rows, phase, pass, memory->budget, memory->usage, memory->shared_budget, memory->shared_usage);
-}
 void report_window_error(const char* operation, const char* phase) noexcept {
     try {
         std::rethrow_exception(std::current_exception());
@@ -85,7 +73,7 @@ void check_stream_progress(cudaStream_t stream) {
 }
 // Adapted from Strata's session_run_token (src/core/session.cpp).
 // Copyright (c) 2026 Niko1221 and the Strata contributors.
-// MIT license: LICENSES/Strata-MIT.txt
+// MIT license: NOTICE
 // One WDDM flush submits the complete token graph. Standalone publications
 // still flush immediately.
 void check_route_submission(cudaStream_t stream) {
@@ -98,41 +86,32 @@ void publish_mapped_flag(uint32_t* flag) noexcept {
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 namespace {
-void wait_route_publication_impl(const uint32_t* flag, cudaStream_t stream, int timeout_ms,
-                                 std::chrono::steady_clock::duration* query_time) {
+void wait_route_publication_impl(const uint32_t* flag, cudaStream_t stream, int timeout_ms) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto flush = start;
-    const auto poll_interval = std::chrono::microseconds(::tyloi::cuda::options::route_poll_interval_us());
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_MOE_ROUTE_SPIN");
-    const bool spin = !option || option[0] != '0';
+    const auto poll_interval = std::chrono::microseconds(2000);
     const bool submitted = has_flushed_window && stream == flushed_window_stream;
     uint32_t spins = 0;
     if (*static_cast<const volatile uint32_t*>(flag) < 1) {
         check_route_submission(stream);
-        if (query_time)
-            *query_time += Clock::now() - start;
     }
     while (*static_cast<const volatile uint32_t*>(flag) < 1) {
-        if (spin) {
-            // Strata checks its mapped doorbell after pause and consults the
-            // clock every 1024 spins (src/core/session.cpp, MIT license above).
+        // Strata checks its mapped doorbell after pause and consults the
+        // clock every 1024 spins (src/core/session.cpp, MIT license above).
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-            _mm_pause();
+        _mm_pause();
 #else
-            std::atomic_signal_fence(std::memory_order_seq_cst);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
 #endif
-            if ((++spins & 1023u) != 0)
-                continue;
-        }
+        if ((++spins & 1023u) != 0)
+            continue;
         const auto now = Clock::now();
         // A host-served graph cannot make progress if its route waiter enters
         // the driver and blocks before publishing the next phase.
         if (!submitted && now - flush >= poll_interval) {
             flush = now;
             const auto q = cudaStreamQuery(stream);
-            if (query_time)
-                *query_time += Clock::now() - now;
             if (q != cudaSuccess && q != cudaErrorNotReady)
                 TYLOINFER_NATIVE_CUDA_CHECK(q);
             if (q == cudaSuccess && *static_cast<const volatile uint32_t*>(flag) < 1)
@@ -140,18 +119,16 @@ void wait_route_publication_impl(const uint32_t* flag, cudaStream_t stream, int 
         }
         if (now - start > std::chrono::milliseconds(timeout_ms))
             throw std::runtime_error("MFQ graph route publication stalled");
-        if (!spin)
-            std::this_thread::yield();
     }
     std::atomic_thread_fence(std::memory_order_acquire);
 }
 } // namespace
 void wait_route_publication(const uint32_t* flag, cudaStream_t stream, int timeout_ms) {
-    wait_route_publication_impl(flag, stream, timeout_ms, nullptr);
+    wait_route_publication_impl(flag, stream, timeout_ms);
 }
 
-MappedHostExchange::MappedHostExchange(const TensorOptions& options)
-    : flags_(cuda::zeros({16}, options.device(kCPU).dtype(kInt32).pinned_memory(true))) {
+MappedHostExchange::MappedHostExchange(const tensor::TensorOptions& options)
+    : flags_(cuda::zeros({16}, options.device(tensor::kCPU).dtype(tensor::kInt32).pinned_memory(true))) {
     void* pointer = nullptr;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&pointer, flags_.data_ptr(), 0));
     mapped_ = static_cast<std::uint32_t*>(pointer);
@@ -294,70 +271,8 @@ void DecodeStreamGroup::join() {
 }
 void DecodeWindow::mark(int layer, const char* phase) {
     profile_layer_ = layer;
-    if (capture_)
-        capture_->mark_cpu(layer, phase);
     if (!layer_profile_)
         return;
-    // Four boundaries isolate the row/PLE interval without instrumenting every
-    // small kernel. Diagnostic only; ordinary captures add no timestamps.
-    if (const auto* scope = tyloi::cuda::env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS");
-        scope && std::strcmp(scope, "5") == 0 && std::strcmp(phase, "ple_begin") != 0 &&
-        std::strcmp(phase, "ple_end") != 0 && std::strcmp(phase, "window_begin") != 0 &&
-        std::strcmp(phase, "window_end") != 0)
-        return;
-    if (const auto* scope = tyloi::cuda::env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS");
-        scope && std::strcmp(scope, "4") == 0 && std::strncmp(phase, "qsa_cache_", 10) != 0 &&
-        std::strcmp(phase, "window_begin") != 0 && std::strcmp(phase, "window_end") != 0)
-        return;
-    // Scope 2 keeps the MFE phase boundaries. Timing every small operation
-    // measurably perturbs Windows graph replay; ordinary execution adds none.
-    if (const auto* scope = tyloi::cuda::env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS");
-        scope && (std::strcmp(scope, "2") == 0 || std::strcmp(scope, "3") == 0)) {
-        constexpr const char* phases[] = {"window_begin", "window_end",           "hot_begin",      "hot_end",
-                                          "dma_end",      "transfer_gate_up_end", "cpu_wait_begin", "transfer_end"};
-        // Scope 3 separates the attention/residual work, route publication and
-        // input preparation (including the mapped host-plan wait). Scope 2
-        // retains its existing event count for historical comparisons.
-        constexpr const char* boundaries[] = {"attention_core_begin",
-                                              "attention_core_end",
-                                              "ffn_pre_end",
-                                              "expert_begin",
-                                              "shared_end",
-                                              "shared_join_begin",
-                                              "shared_join_end",
-                                              "ple_begin",
-                                              "ple_end",
-                                              "gate_up_end",
-                                              "down_end",
-                                              "cpu_merge_begin",
-                                              "cpu_merge_end",
-                                              "resident_gate_up_end",
-                                              "resident_down_end",
-                                              "stream_copy_join",
-                                              "stream_gate_up_join",
-                                              "stream_down_join",
-                                              "gdn_input_end",
-                                              "gdn_recurrence_end",
-                                              "qsa_input_end",
-                                              "qsa_attention_end",
-                                              "router_projection_end",
-                                              "router_selection_end",
-                                              "routed_stage_end",
-                                              "shared_input_end",
-                                              "routed_input_end",
-                                              "cpu_input_publish_end",
-                                              "route_publish_end",
-                                              "input_fusion_end",
-                                              "head_begin",
-                                              "head_norm_end",
-                                              "head_projection_end"};
-        if (std::none_of(std::begin(phases), std::end(phases),
-                         [&](const char* allowed) { return std::strcmp(phase, allowed) == 0; }) &&
-            (std::strcmp(scope, "3") != 0 ||
-             std::none_of(std::begin(boundaries), std::end(boundaries),
-                          [&](const char* allowed) { return std::strcmp(phase, allowed) == 0; })))
-            return;
-    }
     if (active != this)
         throw std::logic_error("MFQ layer timing outside window recording");
     const auto key = std::make_tuple(layer, profile_tile_, std::string(phase));
@@ -467,21 +382,17 @@ struct DecodeWindow::SignalPage {
 
     SignalPage() {
         TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(reinterpret_cast<void**>(&mapped), flags.data(), 0));
-        charge_tensor_host_bytes(page_bytes);
+        memory::charge_tensor_host_bytes(page_bytes);
     }
-    ~SignalPage() { tensor_host_bytes.fetch_sub(page_bytes); }
+    ~SignalPage() { memory::tensor_host_bytes.fetch_sub(page_bytes); }
 };
 struct DecodeWindow::Signal::Impl {
     DecodeWindow& window;
     std::shared_ptr<SignalPage> page;
     std::uint32_t* host_flags = nullptr;
     std::uint32_t* device = nullptr;
-    bool profile = false, mapped_rows = false, native_publish_queued = false;
-    uint64_t calls = 0, route_wait_ns = 0, upload_ns = 0, notify_ns = 0;
-    std::chrono::steady_clock::time_point point;
+    bool native_publish_queued = false;
     Impl(DecodeWindow& value, int index) : window(value) {
-        const auto timing = options::trace_ple_timings();
-        profile = timing && *timing;
         auto& current = window.signal_pages_[index];
         if (!current || current->used == SignalPage::capacity)
             current = std::make_shared<SignalPage>();
@@ -492,23 +403,6 @@ struct DecodeWindow::Signal::Impl {
         std::memset(host_flags, 0, SignalPage::signal_bytes);
         publish_mapped_flag(host() + 16);
     }
-    ~Impl() {
-        if (profile)
-            std::cerr << "ple_stage_host mapped_rows=" << mapped_rows << " calls=" << calls
-                      << " route_wait_ns=" << route_wait_ns << " upload_ns=" << upload_ns << " notify_ns=" << notify_ns
-                      << '\n';
-    }
-    std::uint64_t sample(uint64_t& total) {
-        if (!profile)
-            return 0;
-        const auto now = std::chrono::steady_clock::now();
-        const auto elapsed = point == std::chrono::steady_clock::time_point{}
-                                 ? 0
-                                 : std::chrono::duration_cast<std::chrono::nanoseconds>(now - point).count();
-        total += elapsed;
-        point = now;
-        return elapsed;
-    }
     uint32_t* host() { return host_flags; }
 };
 DecodeWindow::Signal::Signal(DecodeWindow& window, int device) : impl_(std::make_unique<Impl>(window, device)) {}
@@ -516,24 +410,10 @@ DecodeWindow::Signal::~Signal() = default;
 void DecodeWindow::Signal::reset() {
     std::memset(impl_->host(), 0, SignalPage::signal_bytes);
     impl_->native_publish_queued = false;
-    if (impl_->profile)
-        impl_->point = {};
-}
-void DecodeWindow::Signal::begin_upload_timing() {
-    if (impl_->profile)
-        impl_->point = std::chrono::steady_clock::now();
 }
 void DecodeWindow::Signal::wait_route() {
-    begin_upload_timing();
-    std::chrono::steady_clock::duration queries{};
     auto& window = impl_->window;
-    wait_route_publication_impl(impl_->host(), window.stream_, 60000, impl_->profile ? &queries : nullptr);
-    const auto wait_ns = impl_->sample(impl_->route_wait_ns);
-    if (wait_ns >= 5'000'000)
-        std::fprintf(stderr, "runtime_decode_route_wait role=%s rows=%d replay=%llu wait_ms=%.3f query_ms=%.3f\n",
-                     window.profile_role_.c_str(), window.profile_rows_,
-                     static_cast<unsigned long long>(window.replays_ + 1), wait_ns / 1e6,
-                     std::chrono::duration<double, std::milli>(queries).count());
+    wait_route_publication_impl(impl_->host(), window.stream_, 60000);
 }
 void DecodeWindow::Signal::wait_device() {
     signal_mapped_flag(impl_->device, impl_->window.stream_);
@@ -555,7 +435,7 @@ std::array<std::uint64_t, 3> DecodeWindow::Signal::timestamps() const noexcept {
     const auto* clocks = reinterpret_cast<const volatile std::uint64_t*>(impl_->host_flags + 2);
     return {clocks[0], clocks[1], clocks[2]};
 }
-void DecodeWindow::Signal::set_mapped_rows(bool mapped) noexcept { impl_->mapped_rows = mapped; }
+void DecodeWindow::Signal::set_mapped_rows(bool) noexcept {}
 const std::uint32_t* DecodeWindow::Signal::admission_flag() const noexcept { return impl_->device + 16; }
 const std::uint32_t* DecodeWindow::Signal::packet_flag() const noexcept { return impl_->device + 10; }
 void DecodeWindow::Signal::publish_packet() noexcept {
@@ -586,7 +466,6 @@ bool DecodeWindow::Signal::probe_transfer_signal() const {
     return true;
 }
 void DecodeWindow::Signal::publish(bool mapped, bool transfer_signal) {
-    impl_->sample(impl_->upload_ns);
     const auto ready = [](void* pointer) {
         auto& value = *static_cast<std::uint32_t*>(pointer);
         std::uint32_t pending = 0;
@@ -601,9 +480,6 @@ void DecodeWindow::Signal::publish(bool mapped, bool transfer_signal) {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaLaunchHostFunc(stream, ready, impl_->host() + 16));
         check_stream_progress(stream);
     }
-    impl_->sample(impl_->notify_ns);
-    if (impl_->profile)
-        ++impl_->calls;
 }
 std::unique_ptr<DecodeWindow::Signal> DecodeWindow::signal() {
     int device = 0;
@@ -623,11 +499,11 @@ std::unique_ptr<tyloi::Executor::Scope> DecodeWindow::transfer_scope() {
     return std::make_unique<Scope>(transfer_);
 }
 struct DecodeWindow::Sampling {
-    Tensor control;
+    tensor::Tensor control;
     int previous = -1;
-    explicit Sampling(Device device) {
+    explicit Sampling(tensor::Device device) {
         const ResidentAllocationScope resident;
-        control = cuda::empty({1}, TensorOptions().device(device).dtype(kInt32));
+        control = cuda::empty({1}, tensor::TensorOptions().device(device).dtype(tensor::kInt32));
     }
 };
 struct DecodeWindow::Ownership final : FailedContextOwner {
@@ -682,7 +558,7 @@ struct DecodeWindow::Ownership final : FailedContextOwner {
 
     StreamHandle stream;
     std::shared_ptr<Context> context;
-    std::vector<Tensor> owners;
+    std::vector<tensor::Tensor> owners;
     std::vector<decode_graph_detail::Layout> layouts;
     std::optional<DenseGraphBindings> dense_bindings;
     bool has_snapshot = false;
@@ -695,8 +571,8 @@ struct DecodeWindow::Ownership final : FailedContextOwner {
     std::unique_ptr<ProfileClock> profile_clock;
     std::vector<std::unique_ptr<LayerPoint>> layer_points;
     std::unique_ptr<Sampling> sampling;
-    std::vector<Tensor> buffers;
-    Tensor batch_input_host, batch_input_device;
+    std::vector<tensor::Tensor> buffers;
+    tensor::Tensor batch_input_host, batch_input_device;
     std::map<const void*, std::shared_ptr<void>> workspaces;
     std::vector<Barrier> barriers;
     std::vector<Task> tasks;
@@ -708,11 +584,8 @@ DecodeWindow::DecodeWindow(bool layer_profile, bool independent_sequences)
 DecodeWindow::DecodeWindow(cudaStream_t stream, bool layer_profile, bool independent_sequences)
     : stream_(stream), graphs_(stream), ownership_(std::make_unique<Ownership>(stream)), layer_profile_(layer_profile),
       independent_sequences_(independent_sequences) {
-    // External CUDA timing events split Windows graph submissions. Device
-    // timestamps preserve the graph's submission and use the same clock as
-    // Strata's verifier profiler. This storage exists only when tracing.
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS_CLOCK");
-    if (layer_profile_ && (!option || option[0] != '0'))
+    // External CUDA timing events split Windows graph submissions.
+    if (layer_profile_)
         profile_clock_ = std::make_unique<ProfileClock>();
 }
 
@@ -777,13 +650,6 @@ DecodeWindow::~DecodeWindow() {
     // a graph released by a failed CPU or I/O phase.
     retire(true, std::current_exception());
     Ownership::cleanup(tasks_);
-    if ((replays_ || async_replays_) && tyloi::cuda::env_lookup("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH"))
-        std::cerr << "native_cuda_window tasks=" << tasks_.size() << " replays=" << replays_
-                  << " async_replays=" << async_replays_ << " capture_ns=" << capture_ns_ << " replay_ns=" << replay_ns_
-                  << " reset_ns=" << reset_ns_ << " launch_ns=" << launch_ns_ << " serve_ns=" << serve_ns_
-                  << " wait_ns=" << wait_ns_ << " finish_ns=" << finish_ns_ << " profile_ns=" << profile_ns_
-                  << " role=" << profile_role_ << " rows=" << profile_rows_ << " clock=" << (profile_clock_ ? 1 : 0)
-                  << " profile_dropped=" << dropped_profiles_ << std::endl;
     report_layer_profile();
 }
 
@@ -866,82 +732,6 @@ struct DecodeWindow::Capture::Impl {
     StreamHandle stream = current_stream();
     std::shared_ptr<Context> primary = default_context(stream.device_index());
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
-    std::chrono::steady_clock::time_point pass_started, pass_cleared, body_started;
-    bool trace_passes = false;
-    struct CpuSpan {
-        double ms = 0;
-        int from_layer = -1, layer = -1;
-        std::array<char, 64> from{}, phase{};
-    };
-    std::array<CpuSpan, 6> cpu_slowest{};
-    CpuSpan cpu_first, cpu_last;
-    std::size_t cpu_slowest_count = 0, cpu_marks = 0;
-    bool cpu_marking = false;
-    std::chrono::steady_clock::time_point cpu_previous;
-    int cpu_previous_layer = -1;
-    std::array<char, 64> cpu_previous_phase{};
-
-    void reset_cpu_marks() noexcept {
-        cpu_slowest_count = cpu_marks = 0;
-        cpu_first = {};
-        cpu_last = {};
-        cpu_previous = body_started;
-        cpu_previous_layer = -1;
-        std::snprintf(cpu_previous_phase.data(), cpu_previous_phase.size(), "body_begin");
-        cpu_marking = true;
-    }
-    void note_cpu_mark(int layer, const char* phase, std::chrono::steady_clock::time_point now,
-                       bool finish = false) noexcept {
-        CpuSpan* span = nullptr;
-        const auto ms = std::chrono::duration<double, std::milli>(now - cpu_previous).count();
-        if (finish)
-            span = &cpu_last;
-        else if (!cpu_marks++)
-            span = &cpu_first;
-        else if (cpu_slowest_count < cpu_slowest.size())
-            span = &cpu_slowest[cpu_slowest_count++];
-        else {
-            const auto smallest = std::min_element(cpu_slowest.begin(), cpu_slowest.end(),
-                                                   [](const auto& a, const auto& b) { return a.ms < b.ms; });
-            if (ms > smallest->ms)
-                span = &*smallest;
-        }
-        if (span) {
-            span->ms = ms;
-            span->from_layer = cpu_previous_layer;
-            span->layer = layer;
-            span->from = cpu_previous_phase;
-            std::snprintf(span->phase.data(), span->phase.size(), "%s", phase ? phase : "unknown");
-        }
-        cpu_previous = now;
-        cpu_previous_layer = layer;
-        std::snprintf(cpu_previous_phase.data(), cpu_previous_phase.size(), "%s", phase ? phase : "unknown");
-    }
-    void report_cpu_marks() {
-        // These are host wall intervals, including existing driver calls and
-        // waits. Reporting adds no CUDA work and stays outside body timing.
-        std::array<char, 4096> output{};
-        std::size_t used = 0;
-        const auto report = [&](const CpuSpan& span, const char* kind, std::size_t rank) {
-            const auto written =
-                std::snprintf(output.data() + used, output.size() - used,
-                              "runtime_decode_capture_cpu_stage role=%s rows=%d pass=%d kind=%s rank=%zu "
-                              "from_layer=%d from=%s layer=%d phase=%s ms=%.3f\n",
-                              window.profile_role_.c_str(), window.profile_rows_, pass, kind, rank, span.from_layer,
-                              span.from.data(), span.layer, span.phase.data(), span.ms);
-            if (written > 0)
-                used += std::min<std::size_t>(written, output.size() - used - 1);
-        };
-        if (cpu_marks)
-            report(cpu_first, "first", 0);
-        report(cpu_last, "last", 0);
-        std::sort(cpu_slowest.begin(), cpu_slowest.begin() + cpu_slowest_count,
-                  [](const auto& a, const auto& b) { return a.ms > b.ms; });
-        for (std::size_t i = 0; i < cpu_slowest_count; ++i)
-            report(cpu_slowest[i], "slow", i + 1);
-        if (used)
-            std::fwrite(output.data(), 1, used, stderr);
-    }
     std::vector<std::unique_ptr<GraphWarmupScope>> warmup;
     std::unique_ptr<tyloi::Executor::Scope> ffn_scope;
     bool* ffn_serial = nullptr;
@@ -959,8 +749,6 @@ struct DecodeWindow::Capture::Impl {
     explicit Impl(DecodeWindow& owner) : window(owner), plan(*owner.allocation_plan_) {
         if (active)
             throw std::logic_error("nested MFQ window capture");
-        const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_MOE_SERVE");
-        trace_passes = trace && trace[0] == '2';
         registration = std::make_unique<HostRegistrationBlock>();
         active = &window;
     }
@@ -1005,9 +793,6 @@ struct DecodeWindow::Capture::Impl {
         seeded_branches.clear();
         seeded = false;
         pass = -1;
-        if (trace_passes)
-            std::fprintf(stderr, "runtime_decode_capture_plan role=%s rows=%d rediscover=1\n",
-                         window.profile_role_.c_str(), window.profile_rows_);
     }
     bool same_branches() const {
         return std::ranges::all_of(seeded_branches, [&](const auto& expected) {
@@ -1062,25 +847,9 @@ void DecodeWindow::prepare_recording_branch(const std::shared_ptr<Context>& cont
 }
 DecodeWindow::Capture::Capture(DecodeWindow& window) : impl_(std::make_unique<Impl>(window)) { window.capture_ = this; }
 DecodeWindow::Capture::~Capture() {
-    const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH");
-    const bool trace = setting && setting[0] == '2';
-    const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    const auto rows = impl_->window.profile_rows_;
-    std::array<char, 64> role{};
-    if (trace)
-        std::snprintf(role.data(), role.size(), "%s", impl_->window.profile_role_.c_str());
     impl_->window.capture_ = nullptr;
     // Include deferred host-resource release after complete() in this span.
     impl_.reset();
-    if (trace)
-        std::fprintf(stderr, "runtime_decode_capture_retire role=%s rows=%d ms=%.3f\n", role.data(), rows,
-                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
-}
-void DecodeWindow::Capture::mark_cpu(int layer, const char* phase) {
-    auto& state = *impl_;
-    if (!state.trace_passes || !state.cpu_marking)
-        return;
-    state.note_cpu_mark(layer, phase, std::chrono::steady_clock::now());
 }
 bool DecodeWindow::allows_managed_branches(bool parallel) const {
     if (!parallel || active != this || !capture_)
@@ -1089,61 +858,62 @@ bool DecodeWindow::allows_managed_branches(bool parallel) const {
     return state.ffn_scope && !state.caller_serial && !state.caller_batch_serial &&
            !Executor::current_ffn().batch_serial;
 }
-std::vector<std::pair<Device, std::size_t>>
-DecodeWindow::fixed_growth(Device device, bool layer_profile, bool compact_sampling, std::size_t signals,
-                           std::vector<std::pair<Device, std::size_t>>* pinned_growth) {
+std::vector<std::pair<tensor::Device, std::size_t>>
+DecodeWindow::fixed_growth(tensor::Device device, bool layer_profile, bool compact_sampling, std::size_t signals,
+                           std::vector<std::pair<tensor::Device, std::size_t>>* pinned_growth) {
     std::size_t gpu = compact_sampling ? sizeof(int32_t) : 0;
     const auto pages = signals / SignalPage::capacity + (signals % SignalPage::capacity != 0);
     if (pages > SIZE_MAX / SignalPage::page_bytes)
         throw std::overflow_error("CUDA graph signal growth overflows");
     std::size_t host = pages * SignalPage::page_bytes;
     add_graph_pinned_growth(pinned_growth, device, host);
-    const auto* option = env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS_CLOCK");
-    if (layer_profile && (!option || option[0] != '0')) {
+    if (layer_profile) {
         constexpr std::size_t clock_bytes = ProfileClock::capacity * sizeof(uint64_t);
         if (host > SIZE_MAX - clock_bytes)
             throw std::overflow_error("CUDA graph profiling growth overflows");
         gpu += clock_bytes;
         host += clock_bytes;
     }
-    std::vector<std::pair<Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     if (gpu && host)
         result.reserve(2);
     if (gpu)
         result.emplace_back(device, gpu);
     if (host)
-        result.emplace_back(Device{kCPU, 0}, host);
+        result.emplace_back(tensor::Device{tensor::kCPU, 0}, host);
     return result;
 }
-Tensor DecodeWindow::copy_completed_readout(const Tensor& host) {
+tensor::Tensor DecodeWindow::copy_completed_readout(const tensor::Tensor& host) {
     if (!host || host.is_encoded() || !host.device().is_cpu())
         throw std::invalid_argument("completed graph readout must be a host tensor");
     const auto& packet = host.dense();
     auto owned = cuda::empty(packet.sizes(), packet.options().pinned_memory(false));
     owned.copy_(packet);
-    return Tensor(std::move(owned));
+    return tensor::Tensor(std::move(owned));
 }
 void DecodeWindow::prepare_verification_readout(std::int64_t rows) {
     if (rows < 1 || rows > 32)
         throw std::invalid_argument("invalid verification readout rows");
     const ResidentAllocationScope resident;
-    const auto options = TensorOptions().device(Device{kCUDA, current_stream().device_index()});
-    verification_control_ = buffer({1}, options.dtype(kInt32));
+    const auto options = tensor::TensorOptions().device(tensor::Device{tensor::kCUDA, current_stream().device_index()});
+    verification_control_ = buffer({1}, options.dtype(tensor::kInt32));
     verification_control_.dense().fill_(1);
-    verification_host_ = buffer({rows, 64}, options.device(kCPU).dtype(kInt64).pinned_memory(true));
+    verification_host_ = buffer({rows, 64}, options.device(tensor::kCPU).dtype(tensor::kInt64).pinned_memory(true));
     verification_enabled_ = true;
     verification_rows_ = 0;
 }
-void DecodeWindow::record_verification_readout(const Tensor& logits) {
+void DecodeWindow::record_verification_readout(const tensor::Tensor& logits) {
     verification_rows_ = 0;
     if (!verification_host_ || !logits || !logits.device().is_cuda() || logits.dim() < 2 || logits.size(-1) < 64 ||
-        (logits.scalar_type() != kFloat32 && logits.scalar_type() != kFloat16 && logits.scalar_type() != kBFloat16))
+        (logits.scalar_type() != tensor::kFloat32 && logits.scalar_type() != tensor::kFloat16 &&
+         logits.scalar_type() != tensor::kBFloat16))
         return;
     const auto rows = logits.numel() / logits.size(-1);
     if (rows < 1 || rows > verification_host_.size(0))
         return;
     const auto flat = logits.dense().reshape({rows, logits.size(-1)}).contiguous();
-    const Tensor packet = sample_top_k_compact_if_cuda(flat, 64, verification_control_.dense().data_ptr<int32_t>());
+    const tensor::Tensor packet =
+        sample_top_k_compact_if_cuda(flat, 64, verification_control_.dense().data_ptr<int32_t>());
     publish_readout(packet, verification_host_.dense().narrow(0, 0, rows));
     verification_rows_ = rows;
 }
@@ -1152,7 +922,7 @@ void DecodeWindow::set_compact_sampling(bool enabled, const char* role, int rows
     if (stream.stream() != stream_)
         throw std::logic_error("sampling control requires its graph stream");
     if (!sampling_)
-        sampling_ = std::make_unique<Sampling>(Device{kCUDA, stream.device_index()});
+        sampling_ = std::make_unique<Sampling>(tensor::Device{tensor::kCUDA, stream.device_index()});
     auto& state = *sampling_;
     if (state.previous == int(enabled))
         return;
@@ -1162,16 +932,18 @@ void DecodeWindow::set_compact_sampling(bool enabled, const char* role, int rows
     std::cerr << "runtime_mtp_compact_control role=" << role << " rows=" << rows << " enabled=" << int(enabled) << '\n';
     state.previous = int(enabled);
 }
-void DecodeWindow::publish_readout(const Tensor& value, const Tensor& host) { publish_readout(value, host, {}, {}); }
-void DecodeWindow::publish_readout(const Tensor& value, const Tensor& host, const Tensor& second,
-                                   const Tensor& second_host) {
+void DecodeWindow::publish_readout(const tensor::Tensor& value, const tensor::Tensor& host) {
+    publish_readout(value, host, {}, {});
+}
+void DecodeWindow::publish_readout(const tensor::Tensor& value, const tensor::Tensor& host,
+                                   const tensor::Tensor& second, const tensor::Tensor& second_host) {
     if (second && second.device() != value.device())
         throw std::invalid_argument("graph readout packets must share one device");
-    const auto map = [](const Tensor& value, const Tensor& host) -> int64_t* {
+    const auto map = [](const tensor::Tensor& value, const tensor::Tensor& host) -> int64_t* {
         const auto& packets = value.dense();
-        if (!packets.is_cuda() || packets.scalar_type() != kInt64 || !packets.is_contiguous() || !host.is_cpu() ||
-            host.scalar_type() != kInt64 || !host.dense().is_pinned() || !host.dense().is_contiguous() ||
-            packets.sizes() != host.dense().sizes())
+        if (!packets.is_cuda() || packets.scalar_type() != tensor::kInt64 || !packets.is_contiguous() ||
+            !host.is_cpu() || host.scalar_type() != tensor::kInt64 || !host.dense().is_pinned() ||
+            !host.dense().is_contiguous() || packets.sizes() != host.dense().sizes())
             throw std::invalid_argument("invalid graph readout packet");
         void* mapped = nullptr;
         if (cudaHostGetDevicePointer(&mapped, host.dense().data_ptr(), 0) == cudaSuccess && mapped)
@@ -1182,7 +954,8 @@ void DecodeWindow::publish_readout(const Tensor& value, const Tensor& host, cons
     auto* mapped = map(value, host);
     auto* second_mapped = second ? map(second, second_host) : nullptr;
     if (mapped && (!second || second_mapped)) {
-        sample_publish_packets_cuda(value.dense(), mapped, second ? second.dense() : DenseTensor{}, second_mapped);
+        sample_publish_packets_cuda(value.dense(), mapped, second ? second.dense() : tensor::DenseTensor{},
+                                    second_mapped);
         return;
     }
     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(host.dense().data_ptr(), value.dense().data_ptr(), value.nbytes(),
@@ -1191,26 +964,30 @@ void DecodeWindow::publish_readout(const Tensor& value, const Tensor& host, cons
         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(second_host.dense().data_ptr(), second.dense().data_ptr(),
                                                     second.nbytes(), cudaMemcpyDeviceToHost, stream_));
 }
-Tensor DecodeWindow::sample(const Tensor& logits, const Tensor& greedy_host, const Tensor& compact_host, int rows) {
+tensor::Tensor DecodeWindow::sample(const tensor::Tensor& logits, const tensor::Tensor& greedy_host,
+                                    const tensor::Tensor& compact_host, int rows) {
     auto flat = logits.dense().reshape({rows, -1}).contiguous();
-    Tensor compact;
+    tensor::Tensor compact;
     if ((rows > 1 || sampling_) && logits.size(-1) >= 64) {
         if (!sampling_)
             throw std::logic_error("compact sampling was not configured");
-        compact = Tensor{sample_top_k_compact_if_cuda(flat, 64, sampling_->control.dense().data_ptr<int32_t>())};
+        compact =
+            tensor::Tensor{sample_top_k_compact_if_cuda(flat, 64, sampling_->control.dense().data_ptr<int32_t>())};
     }
     auto greedy = sample_greedy_cuda(flat);
     publish_readout(greedy, greedy_host, compact, compact_host);
-    return Tensor{std::move(greedy)};
+    return tensor::Tensor{std::move(greedy)};
 }
-Tensor DecodeWindow::buffer(const std::vector<int64_t>& shape, const TensorOptions& options, bool zero) {
-    Tensor result = zero ? cuda::zeros(shape, options) : cuda::empty(shape, options);
+tensor::Tensor DecodeWindow::buffer(const std::vector<int64_t>& shape, const tensor::TensorOptions& options,
+                                    bool zero) {
+    tensor::Tensor result = zero ? cuda::zeros(shape, options) : cuda::empty(shape, options);
     buffers_.push_back(result);
     return result;
 }
-void BatchDecodeInputs::allocate(DecodeWindow& window, Device device, std::int64_t rows, bool position_history) {
-    const auto opts = TensorOptions().dtype(kInt64);
-    host_ = window.buffer({position_history ? 4 : 3, rows}, opts.device(kCPU).pinned_memory(true));
+void BatchDecodeInputs::allocate(DecodeWindow& window, tensor::Device device, std::int64_t rows,
+                                 bool position_history) {
+    const auto opts = tensor::TensorOptions().dtype(tensor::kInt64);
+    host_ = window.buffer({position_history ? 4 : 3, rows}, opts.device(tensor::kCPU).pinned_memory(true));
     device_ = window.buffer({3, rows}, opts.device(device));
     window_ = &window;
     window.batch_input_host_ = host_;
@@ -1239,8 +1016,8 @@ void BatchDecodeInputs::set(std::int64_t row, std::int64_t token, std::int64_t p
 
 bool BatchDecodeInputs::writes_position_history() const noexcept { return window_->mapped_batch_input_ != nullptr; }
 
-std::int64_t position_history_growth(const DenseTensor& previous, const DenseTensor& positions,
-                                     const DenseTensor& storage, std::int64_t maximum) {
+std::int64_t position_history_growth(const tensor::DenseTensor& previous, const tensor::DenseTensor& positions,
+                                     const tensor::DenseTensor& storage, std::int64_t maximum) {
     if (positions.dim() < 1 || (previous.defined() && (previous.dim() != positions.dim() ||
                                                        previous.scalar_type() != positions.scalar_type() ||
                                                        previous.device() != positions.device())))
@@ -1262,8 +1039,8 @@ std::int64_t position_history_growth(const DenseTensor& previous, const DenseTen
     return 0;
 }
 
-DenseTensor reserve_position_history(const DenseTensor& previous, const DenseTensor& positions, DenseTensor& storage,
-                                     std::int64_t maximum) {
+tensor::DenseTensor reserve_position_history(const tensor::DenseTensor& previous, const tensor::DenseTensor& positions,
+                                             tensor::DenseTensor& storage, std::int64_t maximum) {
     const auto count = previous.defined() ? previous.size(-1) : 0;
     if (const auto capacity = position_history_growth(previous, positions, storage, maximum)) {
         auto shape = positions.sizes().vec();
@@ -1276,11 +1053,11 @@ DenseTensor reserve_position_history(const DenseTensor& previous, const DenseTen
     return storage.narrow(-1, 0, count + positions.size(-1));
 }
 
-DenseTensor BatchDecodeInputs::append_positions(std::int64_t row, const DenseTensor& previous,
-                                                const DenseTensor& positions, DenseTensor& storage,
-                                                std::int64_t maximum) {
+tensor::DenseTensor BatchDecodeInputs::append_positions(std::int64_t row, const tensor::DenseTensor& previous,
+                                                        const tensor::DenseTensor& positions,
+                                                        tensor::DenseTensor& storage, std::int64_t maximum) {
     const auto rows = host_.size(1);
-    if (!writes_position_history() || positions.dim() != 1 || positions.scalar_type() != kInt64 ||
+    if (!writes_position_history() || positions.dim() != 1 || positions.scalar_type() != tensor::kInt64 ||
         positions.device() != device_.device() || row < 0 || positions.numel() > rows - row)
         throw std::invalid_argument("invalid batch position history destination");
     auto result = reserve_position_history(previous, positions, storage, maximum);
@@ -1312,7 +1089,7 @@ void BatchDecodeInputs::upload() {
         cuda::copy_into(device_.dense(), host_.dense().narrow(0, 0, 3), true);
 }
 
-Tensor batch_graph_readout(Tensor logits, bool greedy) {
+tensor::Tensor batch_graph_readout(tensor::Tensor logits, bool greedy) {
     const auto rows = logits.size(0);
     auto flat = logits.dense().reshape({rows, -1});
     if (greedy)
@@ -1320,16 +1097,16 @@ Tensor batch_graph_readout(Tensor logits, bool greedy) {
     return flat;
 }
 
-void DecodeWindow::retain_result(Tensor value) {
+void DecodeWindow::retain_result(tensor::Tensor value) {
     if (value)
         buffers_.push_back(std::move(value));
 }
-void DecodeWindow::retain(std::span<const Tensor> owners) { retain({}, owners); }
-void DecodeWindow::retain(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners) {
+void DecodeWindow::retain(std::span<const tensor::Tensor> owners) { retain({}, owners); }
+void DecodeWindow::retain(std::span<const tensor::DenseTensor* const> dense, std::span<const tensor::Tensor> owners) {
     if (!ownership_)
         throw std::logic_error("cannot retain storage for a retired CUDA decode window");
     const auto scratch = Executor::current().storage();
-    std::vector<Tensor> retained;
+    std::vector<tensor::Tensor> retained;
     retained.reserve(dense.size() + owners.size() + scratch.size());
     for (const auto* tensor : dense)
         retained.emplace_back(*tensor);
@@ -1345,12 +1122,12 @@ void DecodeWindow::retain(std::span<const DenseTensor* const> dense, std::span<c
     ownership_->has_snapshot = true;
 }
 std::uint64_t DecodeWindow::binding_generation() const noexcept { return ownership_ ? ownership_->generation : 0; }
-bool DecodeWindow::matches(std::span<const Tensor> owners) const { return matches({}, owners); }
-bool DecodeWindow::matches(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners) const {
+bool DecodeWindow::matches(std::span<const tensor::Tensor> owners) const { return matches({}, owners); }
+bool DecodeWindow::matches(std::span<const tensor::DenseTensor* const> dense,
+                           std::span<const tensor::Tensor> owners) const {
     if (!ownership_ || !ownership_->has_snapshot)
         return false;
     const auto& layouts = ownership_->layouts;
-    const bool trace = env_flag("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false);
     if (const auto& bindings = ownership_->dense_bindings) {
         std::size_t index = 0;
         bool equal = true;
@@ -1368,67 +1145,36 @@ bool DecodeWindow::matches(std::span<const DenseTensor* const> dense, std::span<
                 }
             }
         if (equal)
-            Executor::current().visit_storage([&](const DenseTensor& tensor) {
+            Executor::current().visit_storage([&](const tensor::DenseTensor& tensor) {
                 if (equal && !bindings->matches(index++, tensor))
                     equal = false;
             });
         if (equal && index == bindings->size())
             return true;
-        if (!trace)
-            return false;
-    }
-    if (dense.size() + owners.size() > layouts.size()) {
-        if (trace)
-            std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu expected=%zu\n",
-                         dense.size(), owners.size(), layouts.size());
         return false;
     }
+    if (dense.size() + owners.size() > layouts.size())
+        return false;
     auto layout = layouts.begin();
     for (const auto* tensor : dense)
         if (!decode_graph_detail::same_layout(*layout++, *tensor)) {
-            if (trace) {
-                std::fprintf(stderr, "runtime_graph_storage_miss kind=dense index=%zu expected_shape=",
-                             std::size_t(layout - layouts.begin() - 1));
-                for (auto dimension : (layout - 1)->shape)
-                    std::fprintf(stderr, "%lld,", static_cast<long long>(dimension));
-                std::fprintf(stderr, " actual_shape=");
-                for (auto dimension : tensor->sizes())
-                    std::fprintf(stderr, "%lld,", static_cast<long long>(dimension));
-                std::fprintf(stderr, "\n");
-            }
             return false;
         }
     for (const auto& tensor : owners)
         if (!decode_graph_detail::same_layout(*layout++, tensor)) {
-            if (trace) {
-                std::fprintf(stderr, "runtime_graph_storage_miss kind=owner index=%zu expected_shape=",
-                             std::size_t(layout - layouts.begin() - 1));
-                for (auto dimension : (layout - 1)->shape)
-                    std::fprintf(stderr, "%lld,", static_cast<long long>(dimension));
-                std::fprintf(stderr, " actual_shape=");
-                for (int axis = 0; axis < tensor.dim(); ++axis)
-                    std::fprintf(stderr, "%lld,", static_cast<long long>(tensor.size(axis)));
-                std::fprintf(stderr, "\n");
-            }
             return false;
         }
     bool scratch_matches = true;
     std::size_t scratch_count = 0;
-    Executor::current().visit_storage([&](const DenseTensor& tensor) {
+    Executor::current().visit_storage([&](const tensor::DenseTensor& tensor) {
         ++scratch_count;
         if (!scratch_matches)
             return;
         if (layout == layouts.end() || !decode_graph_detail::same_layout(*layout, tensor)) {
-            if (trace)
-                std::fprintf(stderr, "runtime_graph_storage_miss kind=scratch index=%zu\n",
-                             std::size_t(layout - layouts.begin()));
             scratch_matches = false;
         } else
             ++layout;
     });
-    if (trace && dense.size() + owners.size() + scratch_count != layouts.size())
-        std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu scratch=%zu expected=%zu\n",
-                     dense.size(), owners.size(), scratch_count, layouts.size());
     return scratch_matches && layout == layouts.end();
 }
 void DecodeWindow::prepare_pool() {
@@ -1451,16 +1197,13 @@ void DecodeWindow::share_pool(DecodeWindow& other) {
 std::size_t DecodeWindow::routed_upload_growth(std::size_t bytes) const {
     return routed_upload_ && routed_upload_->device.defined() && routed_upload_->device.nbytes() >= bytes ? 0 : bytes;
 }
-void DecodeWindow::reserve_routed_upload(std::size_t bytes, Device device) {
+void DecodeWindow::reserve_routed_upload(std::size_t bytes, tensor::Device device) {
     if (!bytes)
         return;
     const auto stream = current_stream();
     if (active || !device.is_cuda() || stream.device_index() != device.index || stream.stream() != stream_)
         throw std::logic_error("routed upload reservation requires the graph stream before recording");
-    if (routed_upload()->reserve(bytes, TensorOptions{}.device(device)) &&
-        cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
-        std::fprintf(stderr, "native_routed_upload_reserve role=%s rows=%d bytes=%zu\n", profile_role_.c_str(),
-                     profile_rows_, bytes);
+    routed_upload()->reserve(bytes, tensor::TensorOptions{}.device(device));
 }
 std::shared_ptr<weights::RoutedUploadPacket> DecodeWindow::routed_upload() {
     if (!routed_upload_)
@@ -1488,9 +1231,6 @@ std::unique_ptr<DecodeWindow::Capture> DecodeWindow::begin_capture(DecodeStream*
             plans.splice(plans.begin(), plans, found);
             state.pass = 0;
             state.finished = state.seeded = true;
-            if (state.trace_passes)
-                std::fprintf(stderr, "runtime_decode_capture_plan role=%s rows=%d reused=1\n", profile_role_.c_str(),
-                             profile_rows_);
         }
     }
     return capture;
@@ -1507,11 +1247,6 @@ bool DecodeWindow::Capture::next() {
         throw std::logic_error("unfinished MFQ capture pass");
     if (state.pass == 3)
         return false;
-    if (state.trace_passes)
-        report_process_residency(state.stream.device_index(), window.profile_role_.c_str(), window.profile_rows_,
-                                 "capture_begin", state.pass + 1);
-    if (state.trace_passes)
-        state.pass_started = std::chrono::steady_clock::now();
     if (state.retrying) {
         window.tasks_.clear();
         window.barriers_.clear();
@@ -1529,8 +1264,6 @@ bool DecodeWindow::Capture::next() {
         }
         ++state.pass;
     }
-    if (state.trace_passes)
-        state.pass_cleared = std::chrono::steady_clock::now();
     state.finished = false;
     if (state.pass == 0) {
         state.plan.begin();
@@ -1585,9 +1318,6 @@ bool DecodeWindow::Capture::next() {
             (state.warm_tasks || state.warm_barriers || window.layer_profile_ || window.mapped_batch_input_);
         if (window.batch_input_captured_) {
             window.upload_batch_input();
-            if (env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
-                std::fprintf(stderr, "runtime_graph_input_copy captured=1 bytes=%zu position_history=%d\n",
-                             window.batch_input_host_.nbytes(), int(window.mapped_batch_input_ != nullptr));
         }
     }
     auto& executor = Executor::current();
@@ -1599,18 +1329,6 @@ bool DecodeWindow::Capture::next() {
     state.ffn_serial = &executor.mode().ffn.serial;
     state.previous_ffn_serial = *state.ffn_serial;
     *state.ffn_serial = true;
-    if (state.trace_passes && state.pass == 3) {
-        const bool enabled = executor.options().projection.parallel;
-        std::fprintf(stderr,
-                     "runtime_decode_managed_branch_policy role=%s rows=%d caller_serial=%d caller_batch_serial=%d "
-                     "enabled=%d allowed=%d\n",
-                     window.profile_role_.c_str(), window.profile_rows_, int(state.caller_serial),
-                     int(state.caller_batch_serial), int(enabled), int(window.allows_managed_branches(enabled)));
-    }
-    if (state.trace_passes) {
-        state.body_started = std::chrono::steady_clock::now();
-        state.reset_cpu_marks();
-    }
     return true;
 }
 bool DecodeWindow::Capture::finish() {
@@ -1618,13 +1336,6 @@ bool DecodeWindow::Capture::finish() {
     auto& window = state.window;
     if (state.pass < 0 || state.finished)
         throw std::logic_error("invalid MFQ capture pass");
-    const auto finish_started =
-        state.trace_passes ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    if (state.trace_passes) {
-        state.cpu_marking = false;
-        state.note_cpu_mark(-1, "finish", finish_started, true);
-    }
-    auto sync_started = finish_started, sync_finished = finish_started;
     state.release_ffn();
     if (state.pass == 3) {
         window.graphs_.end_segment(window.barriers_.size(), 1);
@@ -1636,27 +1347,7 @@ bool DecodeWindow::Capture::finish() {
     } else {
         state.plan.end_warmup();
         state.warmup.clear();
-        if (state.trace_passes)
-            sync_started = std::chrono::steady_clock::now();
         state.synchronize();
-        if (state.trace_passes)
-            sync_finished = std::chrono::steady_clock::now();
-    }
-    if (state.trace_passes) {
-        const auto finished = std::chrono::steady_clock::now();
-        const auto ms = [](auto begin, auto end) {
-            return std::chrono::duration<double, std::milli>(end - begin).count();
-        };
-        const auto sync_ms = ms(sync_started, sync_finished);
-        std::fprintf(stderr,
-                     "runtime_decode_capture_pass role=%s rows=%d pass=%d ms=%.3f "
-                     "setup_ms=%.3f clear_ms=%.3f body_ms=%.3f finish_ms=%.3f sync_ms=%.3f\n",
-                     window.profile_role_.c_str(), window.profile_rows_, state.pass, ms(state.pass_started, finished),
-                     ms(state.pass_started, state.body_started), ms(state.pass_started, state.pass_cleared),
-                     ms(state.body_started, finish_started), ms(finish_started, finished) - sync_ms, sync_ms);
-        state.report_cpu_marks();
-        report_process_residency(state.stream.device_index(), window.profile_role_.c_str(), window.profile_rows_,
-                                 "capture_end", state.pass);
     }
     if (state.seeded && (state.pass == 1 || state.pass == 2) && !state.same_branches())
         state.rediscover();
@@ -1672,7 +1363,6 @@ bool DecodeWindow::Capture::finish() {
 bool DecodeWindow::Capture::retry(std::exception_ptr failure) {
     auto& state = *impl_;
     auto& window = state.window;
-    state.cpu_marking = false;
     state.release_ffn();
     state.failure = failure;
     try {
@@ -1705,11 +1395,6 @@ bool DecodeWindow::Capture::retry(std::exception_ptr failure) {
         std::fprintf(stderr, "runtime_decode_capture_failure role=%s rows=%d pass=%d\n", window.profile_role_.c_str(),
                      window.profile_rows_, state.pass);
         report_window_error("capture", "record");
-        try {
-            report_process_residency(state.stream.device_index(), window.profile_role_.c_str(), window.profile_rows_,
-                                     "capture_failure", state.pass);
-        } catch (...) {
-        }
         return false;
     }
 }
@@ -1726,7 +1411,7 @@ void DecodeWindow::Capture::pause() {
     state.registration.reset();
     state.paused = true;
 }
-std::vector<std::pair<Device, std::size_t>> DecodeWindow::Capture::growth() const {
+std::vector<std::pair<tensor::Device, std::size_t>> DecodeWindow::Capture::growth() const {
     if (!impl_->paused)
         throw std::logic_error("MFQ capture growth requires pause");
     return impl_->plan.growth();
@@ -1776,7 +1461,7 @@ void DecodeWindow::Capture::resume(bool admitted) {
     } else {
         try {
             state.plan.materialize();
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             if (!state.seeded)
                 throw;
             state.rediscover();
@@ -1796,14 +1481,7 @@ void DecodeWindow::Capture::complete() {
     auto& window = state.window;
     if (state.pass != 3 || !state.finished)
         throw std::logic_error("incomplete MFQ window capture");
-    const bool trace = tyloi::cuda::env_flag("TYLOINFER_TRACE_MOE_SERVE", false);
-    if (trace)
-        std::fprintf(stderr, "decode_window capture_sync=begin role=%s rows=%d branches=%zu\n",
-                     window.profile_role_.c_str(), window.profile_rows_, window.branch_pools_.size());
     state.synchronize();
-    if (trace)
-        std::fprintf(stderr, "decode_window capture_sync=end role=%s rows=%d\n", window.profile_role_.c_str(),
-                     window.profile_rows_);
     window.capture_ns_ =
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - state.started).count();
     // Host work is rebuilt in strict warmup. Only the sizes of known stream
@@ -1876,36 +1554,14 @@ void DecodeWindow::run() {
         verification_control_.dense().fill_(ranked ? 1 : 0);
         verification_enabled_ = ranked;
     }
-    const auto* trace_option = tyloi::cuda::env_lookup("TYLOINFER_TRACE_MOE_SERVE");
-    const bool trace_all = trace_option && trace_option[0] == '3';
-    const bool trace =
-        trace_option && trace_option[0] && trace_option[0] != '0' && (trace_all || replays_ < 2 || replays_ % 64 == 0);
-    // Value 2 adds one summary per replay, including later slow tokens that
-    // the sampled verbose trace would otherwise omit. Ordinary runs add no I/O.
-    const bool trace_steps = trace_all || (trace_option && trace_option[0] == '2');
     const HostRegistrationBlock registration;
-    const tyloi::cpu::ScopedHostAffinity placement(
-        ::tyloi::cuda::options::decode_host_pin() ? tyloi::cpu::planned_host_core() : -1);
-    if (trace_steps && replays_ < 2)
-        report_process_residency(current_stream().device_index(), profile_role_.c_str(), profile_rows_, "replay_begin",
-                                 static_cast<int>(replays_ + 1));
+    const tyloi::memory::ScopedHostAffinity placement(-1);
     const char* phase = "reset";
-    const auto checkpoint = [&](const char* next) {
-        phase = next;
-        if (trace) {
-            std::fprintf(stderr, "decode_window operation=replay replay=%llu phase=%s tasks=%zu\n",
-                         static_cast<unsigned long long>(replays_), phase, tasks_.size());
-            std::fflush(stderr);
-        }
-    };
+    const auto checkpoint = [&](const char* next) { phase = next; };
     std::vector<std::shared_ptr<void>> retained;
     try {
         std::optional<RoutedReplayProfile> route_profile;
-        if (trace_steps) {
-            route_profile.emplace();
-            route_profile->collect_host_copy_details = env_flag("TYLOINFER_TRACE_HOST_COPY", false);
-        }
-        WindowSubmission submission(trace_steps ? &*route_profile : routed_replay_profile);
+        WindowSubmission submission(routed_replay_profile);
         using Clock = std::chrono::steady_clock;
         const auto reset_before = reset_ns_, launch_before = launch_ns_, serve_before = serve_ns_,
                    wait_before = wait_ns_, finish_before = finish_ns_;
@@ -1933,29 +1589,15 @@ void DecodeWindow::run() {
             if (!graph->launch(stream_, error))
                 throw std::runtime_error(error);
             checkpoint("submit");
-            if (::tyloi::cuda::options::single_window_flush()) {
-                check_stream_progress(stream_);
-                flushed_window_stream = stream_;
-                has_flushed_window = true;
-            }
+            check_stream_progress(stream_);
+            flushed_window_stream = stream_;
+            has_flushed_window = true;
             sample(launch_ns_);
             checkpoint("serve");
             {
                 const WaitingComputeScope submission;
                 for (; task_begin < task_end; ++task_begin) {
-                    if (trace)
-                        std::fprintf(stderr, "decode_window serve_task=%zu segment=%zu\n", task_begin, segment);
-                    const auto task_start = trace_steps ? Clock::now() : Clock::time_point{};
                     tasks_[task_begin].serve();
-                    if (trace_steps) {
-                        const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - task_start).count();
-                        if (ms >= 5.)
-                            std::fprintf(
-                                stderr,
-                                "runtime_decode_slow_task role=%s rows=%d replay=%llu task=%zu segment=%zu ms=%.3f\n",
-                                profile_role_.c_str(), profile_rows_, static_cast<unsigned long long>(replays_ + 1),
-                                task_begin, segment, ms);
-                    }
                 }
             }
             sample(serve_ns_);
@@ -1986,16 +1628,9 @@ void DecodeWindow::run() {
         sample(profile_ns_);
         replay_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(previous - started).count();
         ++replays_;
-        if (layer_profile_) {
-            const auto* setting = env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS_EVERY");
-            const auto interval = setting ? std::strtoull(setting, nullptr, 10) : 0;
-            if (interval && replays_ % interval == 0)
-                report_layer_profile();
-        }
+        if (layer_profile_)
+            report_layer_profile();
         const auto elapsed = std::chrono::duration<double, std::milli>(previous - started).count();
-        if (trace_steps && replays_ <= 2)
-            report_process_residency(current_stream().device_index(), profile_role_.c_str(), profile_rows_,
-                                     "replay_end", static_cast<int>(replays_));
         if (route_profile) {
             const auto& routed = *route_profile;
             double gpu_ms = 0;
@@ -2071,7 +1706,7 @@ void DecodeWindow::run() {
                          static_cast<unsigned long long>(routed.resident_gate_up_bytes),
                          static_cast<unsigned long long>(routed.resident_down_bytes));
             if (routed.collect_host_copy_details) {
-                const auto report_copies = [&](const char* phase, const HostCopyProfile& copy) {
+                const auto report_copies = [&](const char* phase, const memory::HostCopyProfile& copy) {
                     if (!copy.calls)
                         return;
                     std::fprintf(
@@ -2125,7 +1760,7 @@ void DecodeWindow::run() {
             }
             const auto& retired = routed.source_pin_release;
             if (retired.pool_release_calls ||
-                retired.release[static_cast<std::size_t>(HostReleaseReason::unpooled)].calls) {
+                retired.release[static_cast<std::size_t>(memory::HostReleaseReason::unpooled)].calls) {
                 std::fprintf(stderr,
                              "runtime_pin_retire_storage role=%s rows=%d replay=%llu "
                              "pool_return_calls=%zu pool_return_bytes=%zu retained_peak_bytes=%zu idle_peak_bytes=%zu "
@@ -2141,36 +1776,29 @@ void DecodeWindow::run() {
                              retired.pool_release_calls, retired.pool_release_bytes, retired.pool_retained_peak,
                              retired.pool_idle_peak, retired.pool_pending_peak, retired.pool_pending_slots_peak,
                              retired.pool_sync_at_full_queue,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::byte_full)].calls,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::byte_full)].bytes,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::byte_full)].ms,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::queue_full)].calls,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::queue_full)].bytes,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::queue_full)].ms,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::no_worker)].calls,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::no_worker)].bytes,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::no_worker)].ms,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::no_idle)].calls,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::no_idle)].bytes,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::no_idle)].ms,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::closed)].calls,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::closed)].bytes,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::closed)].ms,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::oversize)].calls,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::oversize)].bytes,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::oversize)].ms,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::unpooled)].calls,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::unpooled)].bytes,
-                             retired.release[static_cast<std::size_t>(HostReleaseReason::unpooled)].ms);
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::byte_full)].calls,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::byte_full)].bytes,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::byte_full)].ms,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::queue_full)].calls,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::queue_full)].bytes,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::queue_full)].ms,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::no_worker)].calls,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::no_worker)].bytes,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::no_worker)].ms,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::no_idle)].calls,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::no_idle)].bytes,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::no_idle)].ms,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::closed)].calls,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::closed)].bytes,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::closed)].ms,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::oversize)].calls,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::oversize)].bytes,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::oversize)].ms,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::unpooled)].calls,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::unpooled)].bytes,
+                             retired.release[static_cast<std::size_t>(memory::HostReleaseReason::unpooled)].ms);
             }
         }
-        if (trace && replays_ <= 64 && elapsed >= 45.0)
-            std::cerr << "runtime_decode_window_slow role=" << profile_role_ << " rows=" << profile_rows_
-                      << " replay=" << replays_ << " ms=" << elapsed << " reset_ms=" << (reset_ns_ - reset_before) / 1e6
-                      << " launch_ms=" << (launch_ns_ - launch_before) / 1e6
-                      << " serve_ms=" << (serve_ns_ - serve_before) / 1e6
-                      << " wait_ms=" << (wait_ns_ - wait_before) / 1e6
-                      << " finish_ms=" << (finish_ns_ - finish_before) / 1e6 << '\n';
         checkpoint("complete");
     } catch (...) {
         report_window_error("replay", phase);

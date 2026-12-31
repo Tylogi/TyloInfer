@@ -3,21 +3,23 @@
 #include <memory>
 #include <string>
 
+namespace tyloi::test {
+
 inline int cpu_calibration_checks() {
-    using tyloi::collect_moe_cpu_calibration;
-    using tyloi::reset_moe_cpu_calibration;
-    using tyloi::start_moe_cpu_calibration;
-    tyloi::MoeCpuCostModel model;
-    tyloi::MoeCpuCalibrationState state;
-    const tyloi::MoeCpuCostModel::Key key{1, 2, 3, 1};
+    using tyloi::weights::collect_moe_cpu_calibration;
+    using tyloi::weights::reset_moe_cpu_calibration;
+    using tyloi::weights::start_moe_cpu_calibration;
+    tyloi::weights::MoeCpuCostModel model;
+    tyloi::weights::MoeCpuCalibrationState state;
+    const tyloi::weights::MoeCpuCostModel::Key key{1, 2, 3, 1};
     std::promise<void> promise;
     const auto ready = promise.get_future().share();
-    start_moe_cpu_calibration(state, key, [ready] { ready.get(); });
-    const bool still_pending = collect_moe_cpu_calibration(state, model, false);
+    tyloi::weights::start_moe_cpu_calibration(state, key, [ready] { ready.get(); });
+    const bool still_pending = tyloi::weights::collect_moe_cpu_calibration(state, model, false);
     const auto pending_observations = model.observations(key);
     bool rejected = false;
     try {
-        start_moe_cpu_calibration(state, key, [] {});
+        tyloi::weights::start_moe_cpu_calibration(state, key, [] {});
     } catch (const std::logic_error&) {
         rejected = true;
     }
@@ -26,25 +28,26 @@ inline int cpu_calibration_checks() {
         throw std::runtime_error("pending CPU calibration blocked or altered costs");
     if (!rejected)
         throw std::runtime_error("CPU calibration accepted concurrent work");
-    collect_moe_cpu_calibration(state, model, true);
+    tyloi::weights::collect_moe_cpu_calibration(state, model, true);
     if (state.busy() || model.observations(key) != 1 || state.jobs() != 1 || state.observations() != 1)
         throw std::runtime_error("CPU calibration lost its completed observation");
-    tyloi::MoeCpuCostModel stable;
+    tyloi::weights::MoeCpuCostModel stable;
     const auto inject_measurement = [&](double elapsed) {
         std::promise<double> measured;
         state.pending = measured.get_future();
         state.key = key;
         measured.set_value(elapsed);
-        collect_moe_cpu_calibration(state, stable, true);
+        tyloi::weights::collect_moe_cpu_calibration(state, stable, true);
     };
     for (const auto elapsed : {1000., 1200., 1100.})
         inject_measurement(elapsed);
     if (stable.estimate(key) != 1100 || stable.observations(key) != 3)
         throw std::runtime_error("CPU background median differs from measured work");
-    start_moe_cpu_calibration(state, key, [] { throw std::runtime_error("required calibration error"); });
+    tyloi::weights::start_moe_cpu_calibration(state, key,
+                                              [] { throw std::runtime_error("required calibration error"); });
     rejected = false;
     try {
-        collect_moe_cpu_calibration(state, stable, true);
+        tyloi::weights::collect_moe_cpu_calibration(state, stable, true);
     } catch (const std::runtime_error& error) {
         rejected = std::string(error.what()) == "required calibration error";
     }
@@ -60,10 +63,10 @@ inline int cpu_calibration_checks() {
         throw std::runtime_error("invalid background timing corrupted CPU costs");
     std::weak_ptr<int> weak;
     {
-        tyloi::MoeCpuCalibrationState lifetime;
+        tyloi::weights::MoeCpuCalibrationState lifetime;
         auto owner = std::make_shared<int>(7);
         weak = owner;
-        start_moe_cpu_calibration(lifetime, key, [owner] {
+        tyloi::weights::start_moe_cpu_calibration(lifetime, key, [owner] {
             if (*owner != 7)
                 throw std::runtime_error("CPU calibration input changed");
         });
@@ -72,15 +75,15 @@ inline int cpu_calibration_checks() {
     }
     if (!weak.expired())
         throw std::runtime_error("CPU calibration retained inputs after cleanup");
-    reset_moe_cpu_calibration(state, stable);
+    tyloi::weights::reset_moe_cpu_calibration(state, stable);
     if (state.jobs() || state.observations() || state.work_ns() || stable.estimate(key) != 1100)
         throw std::runtime_error("CPU diagnostic reset changed observed costs");
     return 8;
 }
 
 inline int cpu_cost_checks() {
-    tyloi::MoeCpuCostModel model;
-    const tyloi::MoeCpuCostModel::Key key{17, 17, 23, 1};
+    tyloi::weights::MoeCpuCostModel model;
+    const tyloi::weights::MoeCpuCostModel::Key key{17, 17, 23, 1};
     int cases = 0;
     if (model.estimate(key) != 0)
         throw std::runtime_error("unmeasured CPU work has a fabricated cost");
@@ -147,12 +150,12 @@ inline int cpu_cost_checks() {
             throw std::runtime_error("empty CPU geometry accepted");
         ++cases;
     }
-    tyloi::MoeCpuCostModel shared;
+    tyloi::weights::MoeCpuCostModel shared;
     int calibrations = 0;
     // Forty-eight layer instances, three compatible FFN signatures. Actual
     // retained samples are shared; no per-layer measurement is fabricated.
     for (int layer = 0; layer < 48; ++layer) {
-        tyloi::MoeCpuCostModel::Key same{std::uintptr_t(layer % 3 + 1), 7, 9, 1};
+        tyloi::weights::MoeCpuCostModel::Key same{std::uintptr_t(layer % 3 + 1), 7, 9, 1};
         if (!shared.estimate(same)) {
             shared.observe(same, 1000.0 * (layer % 3 + 1), 1);
             ++calibrations;
@@ -163,3 +166,5 @@ inline int cpu_cost_checks() {
     ++cases;
     return cases + cpu_calibration_checks();
 }
+
+} // namespace tyloi::test

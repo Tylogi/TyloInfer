@@ -13,7 +13,7 @@ namespace tyloi::cuda::gguf {
 
 namespace {
 // Same normalized Sylvester butterfly as Strata's CPU hadamard_rotate
-// (MIT, LICENSES/Strata-MIT.txt). The basis is per weight, with no global
+// (MIT, NOTICE). The basis is per weight, with no global
 // model state; adjoint and intermediate dtype rounding are explicit.
 void rotate_cpu(float* values, std::int64_t rows, std::int64_t width, int block, const std::vector<std::int8_t>& signs,
                 bool adjoint) {
@@ -35,8 +35,8 @@ void rotate_cpu(float* values, std::int64_t rows, std::int64_t width, int block,
             x[i] *= normalization * (adjoint && !signs.empty() ? float(signs[i]) : 1.f);
     }
 }
-void rotate_gpu(const GgmlInputRotation& rotation, const ::tyloi::DenseTensor& input,
-                const ::tyloi::DenseTensor& output, bool adjoint) {
+void rotate_gpu(const encoding::GgmlInputRotation& rotation, const tensor::DenseTensor& input,
+                const tensor::DenseTensor& output, bool adjoint) {
     const MfqCudaGuard guard(input.get_device());
     const auto stream = mfq_get_current_cuda_stream(input.get_device());
     if (!(rotation.signs_cpu.empty() ||
@@ -50,7 +50,7 @@ void rotate_gpu(const GgmlInputRotation& rotation, const ::tyloi::DenseTensor& i
         signs = rotation.signs_device.data_ptr<std::int8_t>();
     }
     const auto width = input.size(-1), rows = input.numel() / width;
-    if (input.scalar_type() == ::tyloi::kFloat16)
+    if (input.scalar_type() == tensor::kFloat16)
         tyloi::cuda::hadamard::apply_f16(input.data_ptr(), signs, output.data_ptr(), rows, width, rotation.block,
                                          adjoint, stream.stream());
     else
@@ -59,11 +59,11 @@ void rotate_gpu(const GgmlInputRotation& rotation, const ::tyloi::DenseTensor& i
 }
 } // namespace
 
-void apply_rotation_inplace(const GgmlInputRotation& r, ::tyloi::DenseTensor input, bool adjoint) {
+void apply_rotation_inplace(const encoding::GgmlInputRotation& r, tensor::DenseTensor input, bool adjoint) {
     if (!(r.block > 0 && !(r.block & (r.block - 1)) && input.dim() >= 1 && input.is_contiguous() &&
           input.size(-1) > 0 && input.size(-1) % r.block == 0 &&
           (r.signs_cpu.empty() || int64_t(r.signs_cpu.size()) == input.size(-1)) &&
-          (input.scalar_type() == ::tyloi::kFloat32 || input.scalar_type() == ::tyloi::kFloat16)))
+          (input.scalar_type() == tensor::kFloat32 || input.scalar_type() == tensor::kFloat16)))
         throw std::runtime_error("GGUF Hadamard activation geometry/precision differs");
     const auto width = input.size(-1), rows = input.numel() / width;
     if (!rows)
@@ -71,17 +71,17 @@ void apply_rotation_inplace(const GgmlInputRotation& r, ::tyloi::DenseTensor inp
     if (input.is_cuda()) {
         rotate_gpu(r, input, input, adjoint);
     } else {
-        if (input.scalar_type() == ::tyloi::kFloat32)
+        if (input.scalar_type() == tensor::kFloat32)
             rotate_cpu(input.data_ptr<float>(), rows, width, r.block, r.signs_cpu, adjoint);
         else {
-            auto values = input.to(::tyloi::kFloat32).contiguous();
+            auto values = input.to(tensor::kFloat32).contiguous();
             rotate_cpu(values.data_ptr<float>(), rows, width, r.block, r.signs_cpu, adjoint);
-            input.copy_(values.to(::tyloi::kFloat16));
+            input.copy_(values.to(tensor::kFloat16));
         }
     }
 }
-::tyloi::DenseTensor apply_rotation(const GgmlInputRotation& r, ::tyloi::DenseTensor input, bool adjoint) {
-    auto source = (input.scalar_type() == ::tyloi::kFloat16 ? input : input.to(::tyloi::kFloat32)).contiguous();
+tensor::DenseTensor apply_rotation(const encoding::GgmlInputRotation& r, tensor::DenseTensor input, bool adjoint) {
+    auto source = (input.scalar_type() == tensor::kFloat16 ? input : input.to(tensor::kFloat32)).contiguous();
     if (!(r.block > 0 && !(r.block & (r.block - 1)) && source.dim() >= 1 && source.size(-1) > 0 &&
           source.size(-1) % r.block == 0 && (r.signs_cpu.empty() || int64_t(r.signs_cpu.size()) == source.size(-1))))
         throw std::runtime_error("GGUF Hadamard activation geometry differs");

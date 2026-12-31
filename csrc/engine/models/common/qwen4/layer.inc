@@ -1,4 +1,4 @@
-Layer::RoutingInput Layer::prepare_routing(const Tensor& input, const Moe& weights,
+Layer::RoutingInput Layer::prepare_routing(const tyloi::tensor::Tensor& input, const Moe& weights,
         std::int64_t projection_rows) const {
     auto source = ops::contiguous(ops::cast(ops::reshape(input, {-1, input.size(-1)}),
         ops::Ffn::input_type(weights.gate_up.front(), input.scalar_type())));
@@ -6,7 +6,7 @@ Layer::RoutingInput Layer::prepare_routing(const Tensor& input, const Moe& weigh
     return {std::move(source), std::move(logits)};
 }
 
-Tensor feed_forward(const Layer& layer, const Tensor& input, std::int64_t projection_rows,
+tyloi::tensor::Tensor feed_forward(const Layer& layer, const tyloi::tensor::Tensor& input, std::int64_t projection_rows,
                     std::int64_t prefill_offset, std::int64_t prefill_rows, ops::MoeExecution execution) {
     const auto& ffn = layer.ffn;
     if (const auto* dense = std::get_if<Mlp>(&ffn)) return mlp(*dense, input);
@@ -31,11 +31,11 @@ Tensor feed_forward(const Layer& layer, const Tensor& input, std::int64_t projec
     return ops::reshape(output, shape);
 }
 
-Tensor forward(const Layer& weights, LayerState& request,
-                    Tensor x, const Tensor& ids,
-                    const Tensor& positions, const Tensor& full_positions,
-                    int64_t confirmed, const Tensor& host_ids,
-                    std::int64_t prefill_offset, std::int64_t prefill_rows, Tensor* attention_input,
+tyloi::tensor::Tensor forward(const Layer& weights, LayerState& request,
+                    tyloi::tensor::Tensor x, const tyloi::tensor::Tensor& ids,
+                    const tyloi::tensor::Tensor& positions, const tyloi::tensor::Tensor& full_positions,
+                    int64_t confirmed, const tyloi::tensor::Tensor& host_ids,
+                    std::int64_t prefill_offset, std::int64_t prefill_rows, tyloi::tensor::Tensor* attention_input,
                     const ops::Residual::Result* previous, ops::Residual::Result* deferred) {
     request.retained_prefix = confirmed > 0 && ids.size(1) <= 8;
     const auto device = weights.device;
@@ -54,7 +54,7 @@ Tensor forward(const Layer& weights, LayerState& request,
         range.finish();
     }
     if (attention_input) *attention_input = attention_mix.mixed;
-    Tensor attention_output;
+    tyloi::tensor::Tensor attention_output;
     {
         ::tyloi::ops::ProfileRange range(weights.gdn ? "prefill.gdn" : "prefill.qsa", device);
         attention_output = weights.gdn
@@ -70,7 +70,7 @@ Tensor forward(const Layer& weights, LayerState& request,
         range.finish();
     }
     attention_output = {};
-    Tensor ffn_output;
+    tyloi::tensor::Tensor ffn_output;
     {
         ::tyloi::ops::ProfileRange range("prefill.ffn", device);
         ffn_output = feed_forward(weights, ffn_mix.mixed, 0, prefill_offset, prefill_rows,
@@ -84,8 +84,8 @@ Tensor forward(const Layer& weights, LayerState& request,
     return output;
 }
 
-Tensor prefill_ple(const Layer& weights, LayerState& request,
-                        Tensor x, const Tensor& ids, const Tensor& host_ids) {
+tyloi::tensor::Tensor prefill_ple(const Layer& weights, LayerState& request,
+                        tyloi::tensor::Tensor x, const tyloi::tensor::Tensor& ids, const tyloi::tensor::Tensor& host_ids) {
     if (weights.ple) {
         ::tyloi::ops::ProfileRange range("prefill.ple", weights.device);
         auto ple = weights.ple->forward(request.ple, x, ids, true, 0, host_ids);
@@ -95,9 +95,9 @@ Tensor prefill_ple(const Layer& weights, LayerState& request,
     return x;
 }
 
-Tensor prefill_attention_core(const Layer& weights, LayerState& request,
-                                   const Tensor& input, const Tensor& positions,
-                                   const Tensor& full_positions) {
+tyloi::tensor::Tensor prefill_attention_core(const Layer& weights, LayerState& request,
+                                   const tyloi::tensor::Tensor& input, const tyloi::tensor::Tensor& positions,
+                                   const tyloi::tensor::Tensor& full_positions) {
     ::tyloi::ops::ProfileRange range(weights.gdn ? "prefill.gdn" : "prefill.qsa",
                                      weights.device);
     auto output = weights.gdn
@@ -108,9 +108,9 @@ Tensor prefill_attention_core(const Layer& weights, LayerState& request,
 }
 
 tyloi::ops::Residual::Result prefill_attention(const Layer& weights, LayerState& request,
-                                        Tensor x, const Tensor& ids,
-                                        const Tensor& host_ids, const Tensor& positions,
-                                        const Tensor& full_positions, Tensor* attention_input) {
+                                        tyloi::tensor::Tensor x, const tyloi::tensor::Tensor& ids,
+                                        const tyloi::tensor::Tensor& host_ids, const tyloi::tensor::Tensor& positions,
+                                        const tyloi::tensor::Tensor& full_positions, tyloi::tensor::Tensor* attention_input) {
     const auto device = weights.device;
     x = prefill_ple(weights, request, std::move(x), ids, host_ids);
     tyloi::ops::Residual::Result mix;

@@ -30,7 +30,7 @@ static bool decline_mmq_preparation(const float*, void*, int32_t*, int, int64_t,
 }
 
 void test_gguf_mmq_preparation() {
-    auto small = random_values({9, 256}, kFloat32, 33);
+    auto small = random_values({9, 256}, tyloi::tensor::kFloat32, 33);
     const auto fallback = [&] {
         return cuda::gguf::GgufPrefillInputScope::prepare_mmq(small.dense().clone(), GGML_TYPE_Q8_0);
     };
@@ -57,13 +57,13 @@ void test_gguf_mmq_preparation() {
     for (int rows : {9, 128, 512})
         for (int columns : {256, 2048, 4096, 8192})
             for (auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q2_K}) {
-                auto input = random_values({rows, columns}, kFloat32, 29);
+                auto input = random_values({rows, columns}, tyloi::tensor::kFloat32, 29);
                 auto scaled = ops::empty({rows, columns}, input.options());
                 const auto bytes = int64_t(cuda::gguf::mmq::activation_bytes(rows, columns));
-                auto expected = ops::empty({bytes}, input.options().dtype(kUInt8));
-                auto actual = ops::empty({bytes}, input.options().dtype(kUInt8));
-                auto exponents = ops::empty({rows}, input.options().dtype(kInt32));
-                auto expected_exponents = ops::empty({rows}, input.options().dtype(kInt32));
+                auto expected = ops::empty({bytes}, input.options().dtype(tyloi::tensor::kUInt8));
+                auto actual = ops::empty({bytes}, input.options().dtype(tyloi::tensor::kUInt8));
+                auto exponents = ops::empty({rows}, input.options().dtype(tyloi::tensor::kInt32));
+                auto expected_exponents = ops::empty({rows}, input.options().dtype(tyloi::tensor::kInt32));
                 TYLOINFER_CUDA_CHECK(cudaMemsetAsync(expected.dense().data_ptr(), 0xa5, bytes, stream));
                 TYLOINFER_CUDA_CHECK(cudaMemsetAsync(actual.dense().data_ptr(), 0xa5, bytes, stream));
                 const auto baseline = [&] {
@@ -87,7 +87,7 @@ void test_gguf_mmq_preparation() {
                 cuda::test::capture_test_window(graph, candidate, [] {}, [] {});
                 require(graph.valid(), "scaled MMQ did not capture");
                 for (int changed = 0; changed < 7; ++changed) {
-                    auto next = random_values({rows, columns}, kFloat32, 31 + changed);
+                    auto next = random_values({rows, columns}, tyloi::tensor::kFloat32, 31 + changed);
                     input.dense().copy_(next.dense());
                     graph.run();
                     baseline();
@@ -104,9 +104,11 @@ void test_gguf_mmq_preparation() {
 }
 
 static int residual_admission_calls = 0;
-static Tensor (*residual_reuse_function)(const Tensor&, const Tensor&) = nullptr;
+static tyloi::tensor::Tensor (*residual_reuse_function)(const tyloi::tensor::Tensor&,
+                                                        const tyloi::tensor::Tensor&) = nullptr;
 static int residual_reuse_calls = 0, residual_reuse_hits = 0;
-static Tensor residual_reuse_probe(const Tensor& input, const Tensor& weight) {
+static tyloi::tensor::Tensor residual_reuse_probe(const tyloi::tensor::Tensor& input,
+                                                  const tyloi::tensor::Tensor& weight) {
     const auto rows = input.numel() / input.size(-1);
     if (input.size(-1) != 8192 || rows != 128)
         return residual_reuse_function(input, weight);
@@ -123,31 +125,29 @@ static Tensor residual_reuse_probe(const Tensor& input, const Tensor& weight) {
 void test_gguf_dense_direct() {
     if (!optimizations::qwen4::mmq_scaled_available())
         return;
-    PackageEnvironment tensorcore("TYLOINFER_PREFILL_TENSORCORE");
-    tensorcore.set("0");
     int cases = 0;
     for (auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K})
         for (auto shape : {std::array{256, 8192}, std::array{8192, 256}, std::array{2048, 2048}, std::array{4, 8192},
                            std::array{132, 256}, std::array{128, 512}, std::array{256, 1024}}) {
             auto weight = quantized_residual_weight(shape[0], shape[1], type, 17);
-            const auto& packed = *weight.representation<GgmlQuantizedTensor>();
+            const auto& packed = *weight.representation<tyloi::encoding::GgmlQuantizedTensor>();
             for (int rows : {128, 512}) {
-                auto input = random_values({rows, shape[1]}, kFloat32, 37);
+                auto input = random_values({rows, shape[1]}, tyloi::tensor::kFloat32, 37);
                 const auto run = [&](bool direct) {
                     const cuda::gguf::GgufMmqPreparationScope scope(optimizations::qwen4::mmq_scaled_cuda, direct);
-                    return Tensor{cuda::gguf::project(packed, input.dense())};
+                    return tyloi::tensor::Tensor{cuda::gguf::project(packed, input.dense())};
                 };
                 same(run(true), run(false));
-                auto changed = random_values({rows, shape[1]}, kFloat32, 73);
+                auto changed = random_values({rows, shape[1]}, tyloi::tensor::kFloat32, 73);
                 input.dense().copy_(changed.dense());
                 same(run(true), run(false));
                 {
                     const cuda::gguf::GgufMmqPreparationScope outer(optimizations::qwen4::mmq_scaled_cuda, true);
                     {
                         const cuda::gguf::GgufMmqPreparationScope inner(nullptr, false);
-                        same(Tensor{cuda::gguf::project(packed, input.dense())}, run(false));
+                        same(tyloi::tensor::Tensor{cuda::gguf::project(packed, input.dense())}, run(false));
                     }
-                    same(Tensor{cuda::gguf::project(packed, input.dense())}, run(true));
+                    same(tyloi::tensor::Tensor{cuda::gguf::project(packed, input.dense())}, run(true));
                 }
                 ++cases;
             }
@@ -158,23 +158,24 @@ void test_gguf_dense_direct() {
     std::cout << "GGUF dense direct: 56 geometries, four formats, changed inputs, partial-tile fallback and nested "
                  "scope restoration PASS\n";
 }
-static ops::ResidualResult residual_admission_probe(const ops::ResidualWeights&, std::int64_t, double, const Tensor&,
-                                                    const Tensor&, const Tensor&) {
+static ops::ResidualResult residual_admission_probe(const ops::ResidualWeights&, std::int64_t, double,
+                                                    const tyloi::tensor::Tensor&, const tyloi::tensor::Tensor&,
+                                                    const tyloi::tensor::Tensor&) {
     ++residual_admission_calls;
     return {};
 }
 void test_residual_admission() {
-    ops::ResidualWeights weights{random_values({32}, kFloat32, 31), {}, {}, {}};
-    ops::ResidualConfig config{32, 1, 1e-6, false, Device(kCUDA)};
+    ops::ResidualWeights weights{random_values({32}, tyloi::tensor::kFloat32, 31), {}, {}, {}};
+    ops::ResidualConfig config{32, 1, 1e-6, false, tyloi::tensor::Device(tyloi::tensor::kCUDA)};
     ops::Residual baseline(weights, config);
     for (int limit : {0, 1, 8}) {
         config.prepare = residual_admission_probe;
         config.prepare_max_tokens = limit;
         ops::Residual candidate(weights, config);
         for (int tokens : {1, 2, 8, 9, 128}) {
-            auto input = random_values({1, tokens, 32}, kFloat32, 23);
-            auto branch = random_values({1, tokens, 32}, kFloat32, 19);
-            auto gate = random_values({1, tokens, 1}, kFloat32, 7);
+            auto input = random_values({1, tokens, 32}, tyloi::tensor::kFloat32, 23);
+            auto branch = random_values({1, tokens, 32}, tyloi::tensor::kFloat32, 19);
+            auto gate = random_values({1, tokens, 1}, tyloi::tensor::kFloat32, 7);
             residual_admission_calls = 0;
             same(candidate.pre(input).mixed, baseline.pre(input).mixed);
             same(candidate.pre_after(branch, input, gate).mixed, baseline.pre_after(branch, input, gate).mixed);
@@ -189,34 +190,35 @@ void test_moe_hc_chain(const models::qwen4::Layer& layer) {
     gguf_routed_reduce_test::run_fused_expert_reduce();
     std::cout << "F32 shared reduce: original F16 rounding, mapped CPU masks and tails PASS\n";
     constexpr int hidden = 2048, streams = 4, width = 8192, rank = 256;
-    ops::ResidualWeights weights{random_values({width}, kFloat32, 6),
+    ops::ResidualWeights weights{random_values({width}, tyloi::tensor::kFloat32, 6),
                                  quantized_residual_weight(rank, width, GGML_TYPE_Q8_0),
                                  quantized_residual_weight(width, rank, GGML_TYPE_Q8_0),
                                  quantized_residual_weight(streams, width, GGML_TYPE_Q8_0)};
-    ops::ResidualConfig config{hidden, streams, 1e-6, false, Device(kCUDA)};
+    ops::ResidualConfig config{hidden, streams, 1e-6, false, tyloi::tensor::Device(tyloi::tensor::kCUDA)};
     ops::Residual generic(weights, config);
     layer.configure_residual(config);
     ops::Residual candidate(weights, config);
     for (int tokens : {1, 2, 3, 4, 8, 9, 16, 32, 33, 128}) {
-        auto input = random_values({1, tokens, width}, kFloat32, 93);
+        auto input = random_values({1, tokens, width}, tyloi::tensor::kFloat32, 93);
         require(!generic.can_chain(input), "generic HC changed chaining admission");
         require(candidate.can_chain(input) == (tokens <= config.prepare_max_tokens),
                 "package HC window admission differs");
-        require(!candidate.can_chain(input.dense().to(kFloat16)), "Half residual changed chaining admission");
+        require(!candidate.can_chain(input.dense().to(tyloi::tensor::kFloat16)),
+                "Half residual changed chaining admission");
     }
-    auto input = random_values({1, 1, width}, kFloat32, 93);
+    auto input = random_values({1, 1, width}, tyloi::tensor::kFloat32, 93);
     auto wrong = config;
     wrong.final = true; // Model config never installs final callbacks.
     wrong.prepare = nullptr;
     require(!ops::Residual(weights, wrong).can_chain(input), "missing prepare callback admitted chaining");
     auto mixed = weights;
-    mixed.up = random_values({width, rank}, kBFloat16, 18);
+    mixed.up = random_values({width, rank}, tyloi::tensor::kBFloat16, 18);
     require(!ops::Residual(mixed, config).can_chain(input), "mixed BF16 Up admitted chaining");
     auto partial = weights;
     partial.up = quantized_residual_weight(width, rank, GGML_TYPE_Q5_K);
     require(!ops::Residual(partial, config).can_chain(input), "unverified HC format admitted chaining");
     require(!candidate.can_chain(ops::reshape(input, {1, 8192, 1})), "wrong residual feature width admitted chaining");
-    require(!candidate.can_chain(random_values({1, 8192, 2}, kFloat32, 9).dense().select(2, 0)),
+    require(!candidate.can_chain(random_values({1, 8192, 2}, tyloi::tensor::kFloat32, 9).dense().select(2, 0)),
             "strided residual admitted chaining");
     for (bool projections : {false, true}) {
         auto policy = cuda::Executor::current().options();
@@ -235,9 +237,9 @@ void test_moe_hc_chain(const models::qwen4::Layer& layer) {
     };
     int replays = 0;
     for (int rows : {1, 2, 3, 4, 8, 12, 16, 32})
-        for (auto branch_type : {kFloat16, kFloat32})
-            for (auto gate_type : {kFloat16, kFloat32}) {
-                input = random_values({1, rows, width}, kFloat32, 93);
+        for (auto branch_type : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
+            for (auto gate_type : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
+                input = random_values({1, rows, width}, tyloi::tensor::kFloat32, 93);
                 auto branch = random_values({1, rows, hidden}, branch_type, 24),
                      gate = random_values({1, rows, streams}, gate_type, 71);
                 ops::ResidualResult actual;
@@ -253,7 +255,7 @@ void test_moe_hc_chain(const models::qwen4::Layer& layer) {
                 require(original_graph.valid() && original_graph.nodes() == graph.nodes() + 1,
                         "chained HC graph did not remove exactly the separate post node");
                 for (int replay = 0; replay < 8; ++replay) {
-                    input.dense().copy_(random_values({1, rows, width}, kFloat32, 94 + replay).dense());
+                    input.dense().copy_(random_values({1, rows, width}, tyloi::tensor::kFloat32, 94 + replay).dense());
                     branch.dense().copy_(random_values({1, rows, hidden}, branch_type, 25 + replay).dense());
                     gate.dense().copy_(random_values({1, rows, streams}, gate_type, 72 + replay).dense());
                     if (replay == 4)
@@ -283,10 +285,12 @@ void test_residual_operator(const models::qwen4::Layer& layer) {
                     if (rank == 2048 && (streams != 4 || hidden != 256 || type != GGML_TYPE_Q8_0))
                         continue;
                     const int width = hidden * streams;
-                    ops::ResidualWeights weights{
-                        random_values({width}, kFloat32, 6), quantized_residual_weight(rank, width, type),
-                        quantized_residual_weight(width, rank, type), quantized_residual_weight(streams, width, type)};
-                    ops::ResidualConfig config{hidden, streams, 1e-6, false, Device(kCUDA)};
+                    ops::ResidualWeights weights{random_values({width}, tyloi::tensor::kFloat32, 6),
+                                                 quantized_residual_weight(rank, width, type),
+                                                 quantized_residual_weight(width, rank, type),
+                                                 quantized_residual_weight(streams, width, type)};
+                    ops::ResidualConfig config{hidden, streams, 1e-6, false,
+                                               tyloi::tensor::Device(tyloi::tensor::kCUDA)};
                     ops::Residual baseline(weights, config);
                     layer.configure_residual(config);
                     if (config.reuse_projection_input) {
@@ -298,7 +302,7 @@ void test_residual_operator(const models::qwen4::Layer& layer) {
                         if (tokens > 9 && !(streams == 4 && hidden == 2048 && rank == 256))
                             continue;
                         residual_reuse_calls = residual_reuse_hits = 0;
-                        auto input = random_values({1, tokens, width}, kFloat32, 93);
+                        auto input = random_values({1, tokens, width}, tyloi::tensor::kFloat32, 93);
                         const auto compare = [&](const auto& a, const auto& b) {
                             try {
                                 same(a.mixed, b.mixed);
@@ -309,8 +313,9 @@ void test_residual_operator(const models::qwen4::Layer& layer) {
                                           << " rank=" << rank << " format=" << type << " M=" << tokens << '\n';
                                 for (const auto& pair : {std::pair{a.mixed, b.mixed}, std::pair{a.residual, b.residual},
                                                          std::pair{a.gate, b.gate}}) {
-                                    DenseTensor x = pair.first.dense().to(kFloat32).cpu(),
-                                                y = pair.second.dense().to(kFloat32).cpu();
+                                    tyloi::tensor::DenseTensor
+                                        x = pair.first.dense().to(tyloi::tensor::kFloat32).cpu(),
+                                        y = pair.second.dense().to(tyloi::tensor::kFloat32).cpu();
                                     float error = 0;
                                     for (std::int64_t i = 0; i < x.numel(); ++i)
                                         error =
@@ -321,7 +326,7 @@ void test_residual_operator(const models::qwen4::Layer& layer) {
                             }
                         };
                         compare(optimized.pre(input), baseline.pre(input));
-                        for (auto dtype : {kFloat16, kFloat32}) {
+                        for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
                             auto branch = random_values({1, tokens, hidden}, dtype, 24);
                             auto gate = random_values({1, tokens, streams}, dtype, 71);
                             compare(optimized.pre_after(branch, input, gate), baseline.pre_after(branch, input, gate));
@@ -352,15 +357,15 @@ void test_verification_residual(const models::qwen4::Layer& layer) {
                 if (hidden == 2048 && (streams != 4 || rank != 256))
                     continue;
                 const int width = hidden * streams;
-                ops::ResidualWeights weights{random_values({width}, kFloat32, 6),
+                ops::ResidualWeights weights{random_values({width}, tyloi::tensor::kFloat32, 6),
                                              quantized_residual_weight(rank, width, GGML_TYPE_Q8_0),
                                              quantized_residual_weight(width, rank, GGML_TYPE_Q8_0),
                                              quantized_residual_weight(streams, width, GGML_TYPE_Q8_0)};
-                ops::ResidualConfig config{hidden, streams, 1e-6, false, Device(kCUDA)};
+                ops::ResidualConfig config{hidden, streams, 1e-6, false, tyloi::tensor::Device(tyloi::tensor::kCUDA)};
                 ops::Residual baseline(weights, config);
                 layer.configure_residual(config);
                 ops::Residual optimized(weights, config);
-                for (auto dtype : {kFloat16, kFloat32})
+                for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
                     for (int tokens : {2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 20, 24, 28, 31, 32, 33}) {
                         auto input = random_values({1, tokens, width}, dtype, 93);
                         auto branch = random_values({1, tokens, hidden}, dtype, 24);
@@ -377,8 +382,8 @@ void test_verification_residual(const models::qwen4::Layer& layer) {
                                 for (const auto& p : {std::pair{actual.mixed, expected.mixed},
                                                       std::pair{actual.residual, expected.residual},
                                                       std::pair{actual.gate, expected.gate}}) {
-                                    auto a = p.first.dense().to(kFloat32).cpu(),
-                                         b = p.second.dense().to(kFloat32).cpu();
+                                    auto a = p.first.dense().to(tyloi::tensor::kFloat32).cpu(),
+                                         b = p.second.dense().to(tyloi::tensor::kFloat32).cpu();
                                     float max_error = 0;
                                     int differences = 0;
                                     std::int64_t first = -1;
@@ -419,7 +424,8 @@ void test_verification_residual(const models::qwen4::Layer& layer) {
                  "fallback PASS\n";
 }
 
-static Tensor residual_no_reuse_probe(const Tensor& input, const Tensor& weight) {
+static tyloi::tensor::Tensor residual_no_reuse_probe(const tyloi::tensor::Tensor& input,
+                                                     const tyloi::tensor::Tensor& weight) {
     if (input.size(-1) == 8192 && input.numel() / input.size(-1) == 128) {
         require(!cuda::ProjectionInputScope::accepts(input.dense()),
                 "mixed-format residual unexpectedly enabled packet reuse");
@@ -432,10 +438,11 @@ void test_residual_dense_up(const models::qwen4::Layer& layer) {
     // Qwen4 may mix Q8 Down/injection with a BF16 Up. Exercise the packet
     // admission boundary independently from the all-GGUF residual fixture.
     const int hidden = 2048, streams = 4, width = hidden * streams, rank = 256;
-    ops::ResidualWeights weights{
-        random_values({width}, kFloat32, 6), quantized_residual_weight(rank, width, GGML_TYPE_Q8_0),
-        random_values({width, rank}, kBFloat16, 31), quantized_residual_weight(streams, width, GGML_TYPE_Q8_0)};
-    ops::ResidualConfig config{hidden, streams, 1e-6, false, Device(kCUDA)};
+    ops::ResidualWeights weights{random_values({width}, tyloi::tensor::kFloat32, 6),
+                                 quantized_residual_weight(rank, width, GGML_TYPE_Q8_0),
+                                 random_values({width, rank}, tyloi::tensor::kBFloat16, 31),
+                                 quantized_residual_weight(streams, width, GGML_TYPE_Q8_0)};
+    ops::ResidualConfig config{hidden, streams, 1e-6, false, tyloi::tensor::Device(tyloi::tensor::kCUDA)};
     ops::Residual baseline(weights, config);
     layer.configure_residual(config);
     if (config.reuse_projection_input) {
@@ -445,9 +452,9 @@ void test_residual_dense_up(const models::qwen4::Layer& layer) {
     ops::Residual optimized(weights, config);
     for (int tokens : {9, 33, 128, 512})
         for (int seed : {93, 19, 412}) {
-            auto input = random_values({1, tokens, width}, kFloat32, seed);
-            auto branch = random_values({1, tokens, hidden}, kFloat16, seed + 1);
-            auto gate = random_values({1, tokens, streams}, kFloat32, seed + 2);
+            auto input = random_values({1, tokens, width}, tyloi::tensor::kFloat32, seed);
+            auto branch = random_values({1, tokens, hidden}, tyloi::tensor::kFloat16, seed + 1);
+            auto gate = random_values({1, tokens, streams}, tyloi::tensor::kFloat32, seed + 2);
             const auto compare = [&](const auto& a, const auto& b) {
                 same(a.mixed, b.mixed);
                 same(a.residual, b.residual);

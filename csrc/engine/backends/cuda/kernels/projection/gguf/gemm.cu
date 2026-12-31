@@ -1,5 +1,4 @@
 #include "linear.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/tensor/encoding/ggml/quant.h"
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "decode.cuh"
@@ -711,15 +710,6 @@ void grouped_decode_f16(ggml_type type, const GemmJob* jobs, int experts, std::u
         throw std::invalid_argument("unsupported CUDA GGUF grouped decode");
     }
     checked();
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<bool> reported[GGML_TYPE_COUNT]{};
-        if (!reported[type].exchange(true, std::memory_order_relaxed))
-            std::fprintf(stderr,
-                         "native_gguf_prefill_decode format=%d values_per_thread=8 four_value_groups=%d rows=%lld "
-                         "columns=%lld\n",
-                         int(type), int(type >= GGML_TYPE_PTQ1_0 && type <= GGML_TYPE_TQK4 ? 2 : 0),
-                         static_cast<long long>(rows), static_cast<long long>(columns));
-    }
 }
 void gate_up_swiglu_f16(const void* gate_up, std::int64_t tokens, std::int64_t width, void* hidden, float limit,
                         cudaStream_t stream) {

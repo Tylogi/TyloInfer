@@ -39,7 +39,7 @@ template <class Image> class RoutedPinnedSources {
             }
         return false;
     }
-    void add(std::uint64_t key, Owner before, Owner after, HostCopy copy, Owner& view) {
+    void add(std::uint64_t key, Owner before, Owner after, memory::HostCopy copy, Owner& view) {
         if (copy.bytes > SIZE_MAX - bytes_)
             throw std::overflow_error("pinned phase size overflows");
         const auto index = changes_.size();
@@ -60,7 +60,7 @@ template <class Image> class RoutedPinnedSources {
         if (changes_.empty())
             return 0;
         try {
-            PageableReturnBatch batch(changes_.size());
+            memory::PageableReturnBatch batch(changes_.size());
             struct References {
                 std::size_t held = 0, views = 0;
             };
@@ -93,8 +93,8 @@ template <class Image> class RoutedPinnedSources {
             return 0;
         }
     }
-    template <class Publish, class Copy = decltype(&copy_host_ranges)>
-    void complete(Publish publish, Copy copy = &copy_host_ranges) {
+    template <class Publish, class Copy = decltype(&memory::copy_host_ranges)>
+    void complete(Publish publish, Copy copy = &memory::copy_host_ranges) {
         if (changes_.empty())
             return;
         // A throwing copier must have retired its workers before returning.
@@ -108,7 +108,7 @@ template <class Image> class RoutedPinnedSources {
 
   private:
     std::vector<Change> changes_;
-    std::vector<HostCopy> copies_;
+    std::vector<memory::HostCopy> copies_;
     std::vector<std::pair<Owner*, std::size_t>> views_;
     std::size_t bytes_ = 0;
 };

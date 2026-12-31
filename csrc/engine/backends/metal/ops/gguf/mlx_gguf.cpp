@@ -15,7 +15,6 @@
 #include "engine/backends/metal/native/indirect.h"
 #include "engine/backends/metal/native/tensor/buffer.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "mlx_moe_ops.h"
 
 #include <mlx/allocator.h>
@@ -765,7 +764,7 @@ gguf_matmul<8, BM, bfloat, bfloat>(packed, x, y, params[0], params[1], params[3]
     return kernel;
 }
 
-bool use_nax() { return !mlx_metal_nax_disabled() && metal_supports_nax(); }
+bool use_nax() { return metal_supports_nax(); }
 int checked_int(std::size_t value) {
     if (value > INT_MAX)
         throw std::overflow_error("GGUF tensor dimension exceeds runtime limits");
@@ -926,12 +925,12 @@ MlxGgufWeight MlxGgufWeight::from_bytes(std::string_view dtype, std::span<const 
     return from_bytes_impl(dtype, bytes, std::move(shape), nullptr, {}, false, stage);
 }
 MlxGgufWeight MlxGgufWeight::from_bytes(std::string_view dtype, std::span<const std::uint8_t> bytes, Shape shape,
-                                        const tyloi::source::Source& source, const std::string& name,
+                                        const tyloi::weights::Source& source, const std::string& name,
                                         bool native_projection) {
     return from_bytes_impl(dtype, bytes, std::move(shape), &source, name, native_projection);
 }
 MlxGgufWeight MlxGgufWeight::from_bytes_impl(std::string_view dtype, std::span<const std::uint8_t> bytes, Shape shape,
-                                             const tyloi::source::Source* source, const std::string& name,
+                                             const tyloi::weights::Source* source, const std::string& name,
                                              bool native_projection, bool stage) {
     const auto geometry = packed_geometry(dtype, shape, bytes.size());
     const std::int64_t packed_shape[]{geometry.rows, geometry.row_bytes};

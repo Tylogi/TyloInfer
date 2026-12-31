@@ -28,7 +28,7 @@ void close(float actual, float expected, float tolerance, const char* name) {
 }
 
 void check_single_pass_prepare(int batch, int tokens, int hidden) {
-    const auto gpu = Device{DeviceType::cuda, 0};
+    const auto gpu = tyloi::tensor::Device{tyloi::tensor::DeviceType::cuda, 0};
     const int rows = batch * tokens;
     std::vector<float> input(rows * 4 * hidden), previous(rows * 4), gamma(hidden);
     for (std::size_t i = 0; i < input.size(); ++i)
@@ -37,15 +37,16 @@ void check_single_pass_prepare(int batch, int tokens, int hidden) {
         previous[i] = .1f + float(i % 7) * .07f;
     for (int i = 0; i < hidden; ++i)
         gamma[i] = .5f + float(i % 13) / 16;
-    auto residual = tensor(input).reshape({batch, tokens, 4, hidden}).to(gpu).to(kFloat16).contiguous();
-    auto pre = tensor(previous).reshape({batch, tokens, 4}).to(gpu).contiguous();
-    auto weight = tensor(gamma).to(gpu).contiguous();
+    auto residual =
+        tyloi::cuda::tensor(input).reshape({batch, tokens, 4, hidden}).to(gpu).to(tyloi::tensor::kFloat16).contiguous();
+    auto pre = tyloi::cuda::tensor(previous).reshape({batch, tokens, 4}).to(gpu).contiguous();
+    auto weight = tyloi::cuda::tensor(gamma).to(gpu).contiguous();
     auto prepared = deepseek_v41_hc_prepare_cuda(residual, pre, weight, 1.e-20);
     auto input_only = deepseek_v41_hc_input_cuda(residual, pre, weight, 1.e-20);
     if (!input_only.equal(prepared.at(1)))
         throw std::runtime_error("mHC encoder projection input changed without coefficient prediction");
     auto normalized = prepared.at(0).cpu();
-    auto branch = prepared.at(1).to(kFloat32).cpu();
+    auto branch = prepared.at(1).to(tyloi::tensor::kFloat32).cpu();
     for (int row = 0; row < rows; ++row) {
         double flat_square = 0, branch_square = 0;
         std::vector<float> mixed(hidden, 0);
@@ -80,9 +81,9 @@ void check_single_pass_prepare(int batch, int tokens, int hidden) {
         mix[i] = float(int(i * 11 % 37) - 18) / 5;
     for (int i = 0; i < 24; ++i)
         bases[i] = float(i - 12) / 9;
-    auto mixes = tensor(mix).reshape({batch, tokens, 24}).to(gpu).contiguous();
-    auto scale = tensor(scales).to(gpu).contiguous();
-    auto base = tensor(bases).to(gpu).contiguous();
+    auto mixes = tyloi::cuda::tensor(mix).reshape({batch, tokens, 24}).to(gpu).contiguous();
+    auto scale = tyloi::cuda::tensor(scales).to(gpu).contiguous();
+    auto base = tyloi::cuda::tensor(bases).to(gpu).contiguous();
     auto reference = dsv4_hc_pre_cuda(residual, mixes, scale, base, 20, 1.e-6);
     auto coefficients = dsv4_hc_coefficients_cuda(mixes, scale, base, 20, 1.e-6);
     if (!coefficients.at(1).equal(reference.at(1)) || !coefficients.at(2).equal(reference.at(2)))
@@ -94,7 +95,10 @@ void check_single_pass_prepare(int batch, int tokens, int hidden) {
     auto projected_coefficients = dsv4_hc_coefficients_cuda(projected.contiguous(), scale, base, 20, 1.e-6);
     for (int index = 0; index < 4; ++index) {
         auto expected = index == 0 ? prepared[1] : projected_coefficients[index - 1];
-        const auto error = (fused[index].to(kFloat32) - expected.to(kFloat32)).abs().max().item<double>();
+        const auto error = (fused[index].to(tyloi::tensor::kFloat32) - expected.to(tyloi::tensor::kFloat32))
+                               .abs()
+                               .max()
+                               .item<double>();
         if (!std::isfinite(error) || error > (index == 0 ? .0021 : .00003))
             throw std::runtime_error("two-stage mHC changed branch or coefficient values");
     }
@@ -109,14 +113,14 @@ void check_single_pass_prepare(int batch, int tokens, int hidden) {
 
 void check_candidate_scores(int heads) {
     namespace tb = tyloi::cuda;
-    auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-    auto q = tb::randn({2, 3, heads, 128}, options).to(tyloi::kFloat16).contiguous();
-    auto k = tb::randn({2, 131, 128}, options).to(tyloi::kFloat16).contiguous();
-    auto weights = tb::randn({2, 3, heads}, options).to(tyloi::kFloat16).contiguous();
+    auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
+    auto q = tb::randn({2, 3, heads, 128}, options).to(tyloi::tensor::kFloat16).contiguous();
+    auto k = tb::randn({2, 131, 128}, options).to(tyloi::tensor::kFloat16).contiguous();
+    auto weights = tb::randn({2, 3, heads}, options).to(tyloi::tensor::kFloat16).contiguous();
     std::vector<int64_t> ids(2 * 3 * 79);
     for (size_t i = 0; i < ids.size(); ++i)
         ids[i] = i % 13 == 0 ? -1 : int64_t((i * 17) % 131);
-    auto selected = tb::tensor(ids).reshape({2, 3, 79}).to(tyloi::kCUDA).contiguous();
+    auto selected = tb::tensor(ids).reshape({2, 3, 79}).to(tyloi::tensor::kCUDA).contiguous();
     auto full = dsv4_indexer_scores_cuda(q, k, weights, 126, 1);
     auto safe = selected.clamp(0., 130.);
     auto expected = tb::where(selected >= 0., full.gather(-1, safe), -std::numeric_limits<float>::infinity());
@@ -136,9 +140,13 @@ void check_v41_geometry() {
     for (std::int64_t index = 0; index < static_cast<std::int64_t>(values.size()); ++index) {
         values[static_cast<std::size_t>(index)] = static_cast<float>((index * 17) % 97 - 48) / 64.0f;
     }
-    const auto gpu = Device{DeviceType::cuda, 0};
-    auto residual = tensor(values).reshape({batch, tokens, streams, hidden}).to(gpu).to(kFloat16).contiguous();
-    auto mixes = zeros({batch, tokens, 24}, TensorOptions{}.device(gpu).dtype(kFloat32));
+    const auto gpu = tyloi::tensor::Device{tyloi::tensor::DeviceType::cuda, 0};
+    auto residual = tyloi::cuda::tensor(values)
+                        .reshape({batch, tokens, streams, hidden})
+                        .to(gpu)
+                        .to(tyloi::tensor::kFloat16)
+                        .contiguous();
+    auto mixes = zeros({batch, tokens, 24}, tyloi::tensor::TensorOptions{}.device(gpu).dtype(tyloi::tensor::kFloat32));
     auto scale = ones({3}, mixes.options());
     auto base = zeros({24}, mixes.options());
 
@@ -150,8 +158,8 @@ void check_v41_geometry() {
     }
     default_context(0)->stream().synchronize();
 
-    const auto rounded = residual.to(kFloat32).cpu();
-    const auto reduced = expansion[0].to(kFloat32).cpu();
+    const auto rounded = residual.to(tyloi::tensor::kFloat32).cpu();
+    const auto reduced = expansion[0].to(tyloi::tensor::kFloat32).cpu();
     const auto post = expansion[1].cpu();
     const auto combination = expansion[2].cpu();
     for (std::int64_t row = 0; row < batch * tokens; ++row) {
@@ -174,7 +182,7 @@ void check_v41_geometry() {
     auto branch = expansion[0].contiguous();
     auto output = dsv4_hc_post_cuda(branch, residual, expansion[1], expansion[2]);
     default_context(0)->stream().synchronize();
-    const auto output_host = output.to(kFloat32).cpu();
+    const auto output_host = output.to(tyloi::tensor::kFloat32).cpu();
     for (std::int64_t row = 0; row < batch * tokens; ++row) {
         for (std::int64_t destination = 0; destination < streams; ++destination) {
             for (std::int64_t feature = 0; feature < hidden; ++feature) {
@@ -232,10 +240,10 @@ void check_released_activation_boundaries() {
         values[static_cast<std::size_t>(index)] = index == 31 ? 448.0f : static_cast<float>(index - 15) / 13.0f;
         values[static_cast<std::size_t>(32 + index)] = index == 31 ? -28.0f : static_cast<float>(index - 15) / 17.0f;
     }
-    const auto gpu = Device{DeviceType::cuda, 0};
-    auto input = tensor(values).reshape({2, 32}).to(gpu).to(kFloat16).contiguous();
-    const auto rounded = input.to(kFloat32).cpu();
-    const auto got8 = deepseek_v41_mxfp8_e4m3_sim_cuda(input).to(kFloat32).cpu();
+    const auto gpu = tyloi::tensor::Device{tyloi::tensor::DeviceType::cuda, 0};
+    auto input = tyloi::cuda::tensor(values).reshape({2, 32}).to(gpu).to(tyloi::tensor::kFloat16).contiguous();
+    const auto rounded = input.to(tyloi::tensor::kFloat32).cpu();
+    const auto got8 = deepseek_v41_mxfp8_e4m3_sim_cuda(input).to(tyloi::tensor::kFloat32).cpu();
     for (int group = 0; group < 2; ++group) {
         float maximum = 0.0f;
         for (int lane = 0; lane < 32; ++lane) {
@@ -255,9 +263,9 @@ void check_released_activation_boundaries() {
         fp4_values[static_cast<std::size_t>(lane)] = lane == 15 ? 6.0f : static_cast<float>(lane - 7) / 2.0f;
         fp4_values[static_cast<std::size_t>(16 + lane)] = lane == 15 ? -3.0f : static_cast<float>(lane - 7) / 4.0f;
     }
-    input = tensor(fp4_values).reshape({2, 16}).to(gpu).to(kFloat16).contiguous();
-    const auto fp4_rounded = input.to(kFloat32).cpu();
-    const auto got4 = deepseek_v41_mxfp4_e4m3_scale_sim_cuda(input).to(kFloat32).cpu();
+    input = tyloi::cuda::tensor(fp4_values).reshape({2, 16}).to(gpu).to(tyloi::tensor::kFloat16).contiguous();
+    const auto fp4_rounded = input.to(tyloi::tensor::kFloat32).cpu();
+    const auto got4 = deepseek_v41_mxfp4_e4m3_scale_sim_cuda(input).to(tyloi::tensor::kFloat32).cpu();
     for (int group = 0; group < 2; ++group) {
         float maximum = 0.0f;
         for (int lane = 0; lane < 16; ++lane) {
@@ -279,18 +287,19 @@ void check_v41_indexer_geometry() {
     constexpr std::int64_t heads = 32;
     constexpr std::int64_t width = 128;
     constexpr std::int64_t keys = 65;
-    const auto gpu = Device{DeviceType::cuda, 0};
-    const auto half_gpu = TensorOptions{}.device(gpu).dtype(kFloat16);
+    const auto gpu = tyloi::tensor::Device{tyloi::tensor::DeviceType::cuda, 0};
+    const auto half_gpu = tyloi::tensor::TensorOptions{}.device(gpu).dtype(tyloi::tensor::kFloat16);
     auto query = full({batch, tokens, heads, width}, 0.5, half_gpu);
     std::vector<float> key_values(keys * width);
     for (std::int64_t key = 0; key < keys; ++key) {
         std::fill_n(key_values.begin() + key * width, width, static_cast<float>(key + 1) / 128.0f);
     }
-    auto key = tensor(key_values).reshape({batch, keys, width}).to(gpu).to(kFloat16).contiguous();
+    auto key =
+        tyloi::cuda::tensor(key_values).reshape({batch, keys, width}).to(gpu).to(tyloi::tensor::kFloat16).contiguous();
     auto weights = full({batch, tokens, heads}, 1.0 / static_cast<double>(heads), half_gpu);
     auto scores = dsv4_indexer_scores_cuda(query, key, weights, 4, 2);
     default_context(0)->stream().synchronize();
-    const auto host = scores.to(kFloat32).cpu();
+    const auto host = scores.to(tyloi::tensor::kFloat32).cpu();
     for (std::int64_t token = 0; token < tokens; ++token) {
         const std::int64_t visible = (4 + token + 1) / 2;
         for (std::int64_t key_index = 0; key_index < keys; ++key_index) {
@@ -310,7 +319,7 @@ void check_v41_indexer_geometry() {
     if (selected.sizes().vec() != std::vector<std::int64_t>({batch, tokens, keys})) {
         throw std::runtime_error("small V4.1 index pools retained padded duplicate routes");
     }
-    const auto ids = selected.to(kInt32).cpu();
+    const auto ids = selected.to(tyloi::tensor::kInt32).cpu();
     for (std::int64_t row = 0; row < tokens; ++row) {
         for (std::int64_t index = 0; index < keys; ++index) {
             if (ids.data_ptr<std::int32_t>()[row * keys + index] != index) {

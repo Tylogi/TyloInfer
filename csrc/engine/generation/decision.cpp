@@ -3,7 +3,6 @@
 #include "engine/generation/prefill/preparation.h"
 #include "engine/generation/session.h"
 #include "engine/models/source/decision.h"
-#include "engine/models/common/vision/grid_vision.h"
 #include "engine/ops/ops.h"
 #include "engine/scheduler/request.h"
 #include "engine/state/session/sessions.h"
@@ -14,7 +13,7 @@
 #include <stdexcept>
 
 namespace tyloi::models {
-Tensor CausalModel::decision_logits(const Tensor& hidden, const Tensor& labels) const {
+tensor::Tensor CausalModel::decision_logits(const tensor::Tensor& hidden, const tensor::Tensor& labels) const {
     auto projected = logits(hidden);
     return labels ? ops::index_select(projected, -1, labels) : projected;
 }
@@ -81,9 +80,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
     auto& state = *request.state;
     const auto& decisions = *request.decisions;
     const auto* spec = model_->decisions();
-    auto& media = request.submitted.input.media;
-    if (media && decisions.reads.size() > 1)
-        index_grid_pixels(*media);
+    const auto& media = request.submitted.input.media;
     const auto& first = decisions.reads.front().prompt;
     auto common = first.size();
     for (const auto& read : decisions.reads) {
@@ -111,11 +108,11 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
         const auto prefix = std::size_t(read.bidirectional_prefix);
         const auto boundary = !caching || prefix == total ? 0 : prefix ? prefix : std::min(common, total - 1);
         const auto key = "decision:" + readout + ":" + std::to_string(prefix) + ":" + decisions.cache_salt;
-        auto reused =
-            boundary
-                ? cache_->restore_best(state, *executor_, executor_->residency(), *budget_, nullptr, "", read.prompt, boundary, key)
-                      .tokens
-                : 0;
+        auto reused = boundary ? cache_
+                                     ->restore_best(state, *executor_, executor_->residency(), *budget_, nullptr, "",
+                                                    read.prompt, boundary, key)
+                                     .tokens
+                               : 0;
         if (prefix && reused != prefix)
             reused = 0;
         if (!reused)
@@ -128,7 +125,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
             if (output.stopped())
                 co_return;
         }
-        Tensor hidden;
+        tensor::Tensor hidden;
         double prefill_ms = 0.0;
         for (auto offset = reused; offset < total;) {
             const auto limit = offset < boundary ? boundary : total;
@@ -161,7 +158,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
             }
         }
         const bool selected = spec ? spec->vocabulary_readout : !decisions.full_vocabulary;
-        const auto labels = selected ? ops::tensor(std::span(read.labels), hidden.device()) : Tensor{};
+        const auto labels = selected ? ops::tensor(std::span(read.labels), hidden.device()) : tensor::Tensor{};
         auto result = probabilities(ops::read_floats(model_->decision_logits(hidden, labels)), read, spec, selected,
                                     model_info_.vocab_size, decisions.reads.size());
         result.prompt_tokens = total;

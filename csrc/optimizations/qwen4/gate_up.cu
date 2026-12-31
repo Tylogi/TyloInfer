@@ -8,7 +8,6 @@
 #include "engine/backends/cuda/kernels/projection/gguf/dot/whole_affine_k.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
 #include <type_traits>
@@ -240,11 +239,6 @@ bool gate_up_cuda(ggml_type type, const std::uint64_t* gate, const std::uint64_t
                          Tile * Lanes, shared, stream, gate, up, gate_stride, up_stride, experts, rows, columns, ids,
                          groups, routes, static_cast<const block_q8_1*>(input), gate_output, up_output,
                          static_cast<block_q8_1*>(hidden));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, "qwen4_package_gate_up", reinterpret_cast<const void*>(kernel),
-                                                "M=" + std::to_string(tokens) + " tile=" + std::to_string(Capacity) +
-                                                    " format=" + std::to_string(Format) +
-                                                    " fused_hidden=" + std::to_string(Fused));
         return true;
     };
     const auto extent = [&]<int Format, bool Fused>() {

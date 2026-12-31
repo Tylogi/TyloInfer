@@ -9,7 +9,7 @@
 namespace tyloi::models::deepseek_v41 {
 namespace {
 
-using json = tyloi::Metadata;
+using json = tyloi::weights::Metadata;
 
 const json& object_at(const json& root, const char* name) {
     const auto found = root.find(name);

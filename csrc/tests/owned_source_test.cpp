@@ -42,7 +42,7 @@ void verify_file(const std::filesystem::path& directory) {
     const std::array<std::byte, 6> payload{std::byte{1},  std::byte{3},  std::byte{7},
                                            std::byte{11}, std::byte{19}, std::byte{23}};
     {
-        tyloi::TemporaryFile file(directory);
+        tyloi::io::TemporaryFile file(directory);
         require(file.write_some(payload.data(), payload.size(), 0) == payload.size(), "temporary write failed");
         std::array<std::byte, 6> actual{};
         require(file.read_some(actual.data(), actual.size(), 0) == actual.size() && actual == payload,
@@ -54,8 +54,8 @@ void verify_file(const std::filesystem::path& directory) {
 }
 
 void verify_source(const std::filesystem::path& directory) {
-    using tyloi::source::OwnedRanges;
-    using tyloi::source::Source;
+    using tyloi::weights::OwnedRanges;
+    using tyloi::weights::Source;
     Source::TensorReader read;
     Source::TensorBatchReader batch;
     std::weak_ptr<const void> lifetime;
@@ -64,9 +64,9 @@ void verify_source(const std::filesystem::path& directory) {
         first[i] = std::byte((i * 17 + 5) & 255);
     for (std::size_t i = 0; i < second.size(); ++i)
         second[i] = std::byte((i * 29 + 3) & 255);
-    OwnedRanges::Range a, b;
+    tyloi::weights::OwnedRanges::Range a, b;
     {
-        OwnedRanges source(directory);
+        tyloi::weights::OwnedRanges source(directory);
         lifetime = source.weak_owner();
         rejected([&] { source.reader(); }, "unpublished source returned a reader");
         a = source.append(first.data(), first.size());
@@ -117,10 +117,10 @@ void verify_source(const std::filesystem::path& directory) {
 }
 
 void verify_failure(const std::filesystem::path& directory) {
-    using tyloi::source::OwnedRanges;
+    using tyloi::weights::OwnedRanges;
     const std::array<std::byte, 1> payload{std::byte{9}};
     {
-        OwnedRanges source(directory);
+        tyloi::weights::OwnedRanges source(directory);
         source.append(payload.data(), payload.size());
         rejected([&] { source.append(nullptr, 1); }, "invalid append unexpectedly succeeded");
         const auto stats = source.stats();
@@ -131,14 +131,14 @@ void verify_failure(const std::filesystem::path& directory) {
         rejected([&] { source.reader(); }, "failed import returned a reader");
     }
     {
-        OwnedRanges source(directory);
+        tyloi::weights::OwnedRanges source(directory);
         source.append(payload.data(), payload.size());
         source.abort();
         require(source.stats().failed && source.stats().backing_bytes == 0, "aborted import retained bytes");
         require(std::filesystem::is_empty(directory), "abort did not close its file");
     }
     {
-        OwnedRanges source(directory);
+        tyloi::weights::OwnedRanges source(directory);
         source.append(payload.data(), payload.size());
         source.seal();
         source.abort();
@@ -150,7 +150,8 @@ void verify_failure(const std::filesystem::path& directory) {
         std::ofstream output(obstruction);
         output << 'x';
     }
-    rejected([&] { OwnedRanges source(obstruction / "child"); }, "unwritable backing path was accepted");
+    rejected([&] { tyloi::weights::OwnedRanges source(obstruction / "child"); },
+             "unwritable backing path was accepted");
     std::filesystem::remove(obstruction);
     require(std::filesystem::is_empty(directory), "failed source construction left files");
 }

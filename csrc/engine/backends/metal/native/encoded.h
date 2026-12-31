@@ -11,14 +11,14 @@ class MlxLinear;
 class MlxEmbedding;
 struct PreparedProjectionGroup;
 } // namespace tyloi::metal
-namespace tyloi::source {
+namespace tyloi::weights {
 class Source;
 }
 
 namespace tyloi::encoding {
 
 // A packed Metal weight. Both operations share the underlying format buffers.
-class MetalTensor final : public TensorImpl {
+class MetalTensor final : public tensor::TensorImpl {
   public:
     MetalTensor(std::shared_ptr<const metal::MlxLinear> linear, std::shared_ptr<const metal::MlxEmbedding> embedding,
                 std::vector<std::int64_t> shape);
@@ -39,15 +39,15 @@ class MetalTensor final : public TensorImpl {
     bool defined() const noexcept override { return bool(linear_); }
     std::int64_t dim() const noexcept override { return shape_.size(); }
     std::int64_t numel() const override;
-    std::size_t nbytes() const override { return std::size_t(numel()) * scalar_size(scalar_type()); }
+    std::size_t nbytes() const override { return std::size_t(numel()) * tensor::scalar_size(scalar_type()); }
     std::size_t backing_nbytes() const override;
     std::int64_t size(std::int64_t dimension) const override;
-    ScalarType scalar_type() const noexcept override { return kFloat16; }
-    const Device& device() const noexcept override { return device_; }
+    tensor::ScalarType scalar_type() const noexcept override { return tensor::kFloat16; }
+    const tensor::Device& device() const noexcept override { return device_; }
     bool is_contiguous() const noexcept override { return false; }
     bool is_encoded() const noexcept override { return true; }
-    std::vector<const DenseTensor*> buffers() const override { return {}; }
-    std::vector<std::shared_ptr<TensorStorage>> backings() const override;
+    std::vector<const tensor::DenseTensor*> buffers() const override { return {}; }
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const override;
     void record_stream(std::uintptr_t, std::shared_ptr<void> = {}) const override {
         throw std::runtime_error("Metal tensor stream recording is not supported");
     }
@@ -57,9 +57,10 @@ class MetalTensor final : public TensorImpl {
     std::shared_ptr<const metal::MlxEmbedding> embedding_;
     std::shared_ptr<const metal::PreparedProjectionGroup> group_;
     std::vector<std::int64_t> shape_;
-    Device device_{DeviceType::metal};
+    tensor::Device device_{tensor::DeviceType::metal};
 };
 
-Tensor load_metal_encoded(const source::Source& source, const std::string& name, bool native_projection = true);
+tensor::Tensor load_metal_encoded(const weights::Source& source, const std::string& name,
+                                  bool native_projection = true);
 
 } // namespace tyloi::encoding

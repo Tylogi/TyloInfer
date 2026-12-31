@@ -4,11 +4,11 @@
 #include "engine/models/common/mlp.h"
 
 namespace tyloi::cuda::minicpmo45 {
-using DenseTensor = ::tyloi::DenseTensor;
+using DenseTensor = tensor::DenseTensor;
 
 struct Layer {
     ::tyloi::models::FullAttention attention;
-    ::tyloi::Tensor ffn_norm;
+    tensor::Tensor ffn_norm;
     tyloi::models::Mlp ffn;
     int device = 0;
     bool cpu = false;

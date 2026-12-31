@@ -1,4 +1,8 @@
-import { isLoopbackHost, normalizeHost, LOOPBACK_HOST } from '../../contracts/rules/network.ts';
+import {
+  isLoopbackHost,
+  normalizeHost,
+  LOOPBACK_HOST,
+} from '../../shared/contracts/rules/network.ts';
 import manifest from '#manifest' with { type: 'json' };
 import Fastify, {
   type FastifyInstance,
@@ -13,16 +17,16 @@ import { stat, realpath } from 'node:fs/promises';
 import { resolve, sep, extname, dirname } from 'node:path';
 import { finished } from 'node:stream/promises';
 import { isIP, type Socket } from 'node:net';
-import type { Database } from '../../inference/db/database.ts';
-import { ServerError, storageFailure } from '../../inference/errors.ts';
-import type { Models } from '../../inference/models/models.ts';
-import type { Downloads } from '../../inference/models/downloads/index.ts';
-import type { Hub, HubProvider } from '../../inference/models/hub.ts';
+import type { Database } from '../../shared/inference/db/database.ts';
+import { ServerError, storageFailure } from '../../shared/inference/errors.ts';
+import type { Models } from '../../shared/inference/models/models.ts';
+import type { Downloads } from '../../shared/inference/models/downloads/index.ts';
+import type { Hub, HubProvider } from '../../shared/inference/models/hub.ts';
 import type { Sessions } from '../sessions/sessions.ts';
-import type { SessionStorageArchive } from '../../contracts/api/sessions.ts';
-import type { Media } from '../../inference/media/media.ts';
-import type { Voice } from '../../inference/voice.ts';
-import type { Hardware } from '../../inference/hardware.ts';
+import type { SessionStorageArchive } from '../../shared/contracts/api/sessions.ts';
+import type { Media } from '../../shared/inference/media/media.ts';
+import type { Voice } from '../../shared/inference/voice.ts';
+import type { Hardware } from '../../shared/inference/hardware.ts';
 import { Auth } from './auth.ts';
 import { HttpRequest } from './http.ts';
 import { GenerationController, restoreToolInputs } from './generation.ts';
@@ -68,7 +72,8 @@ export interface ApiOptions {
   origins?: string[];
   webDirectory?: string;
   voice?: Voice;
-  hardware?: () => Promise<Hardware>;
+  hardware?: (signal?: AbortSignal) => Promise<Hardware>;
+  monitor?: Pick<ResourceMonitor, 'sample'>;
 }
 
 export class Api {
@@ -77,7 +82,7 @@ export class Api {
   readonly #options: ApiOptions;
   readonly #generation: GenerationController;
   readonly #directories: Directories;
-  readonly #monitor = new ResourceMonitor();
+  readonly #monitor: Pick<ResourceMonitor, 'sample'>;
   readonly #startedAt = new Date().toISOString();
   readonly #connections = new Set<Socket>();
   readonly #inflight = new Set<Promise<unknown>>();
@@ -96,6 +101,7 @@ export class Api {
       throw new ServerError(400, 'invalid_server_id', 'Server ID must be a UUID');
     this.id = options.id ?? randomUUID();
     this.#options = options;
+    this.#monitor = options.monitor ?? new ResourceMonitor();
     this.#directories = new Directories(() => options.models.options.roots);
     this.auth = new Auth(options.database, options.token);
     this.#generation = new GenerationController(options.models, options.sessions);
@@ -678,7 +684,7 @@ export class Api {
       write,
       async ({ params: { id }, body: input, http }) => {
         const model = await models.get(id, http.signal);
-        return this.track(model.loadPlan(object(input), undefined, http.signal));
+        return this.track(model.loadPlan(object(input), http.signal));
       },
     );
     app.get<Id>('/api/models/:id/files', read, async ({ params: { id } }) => {
@@ -842,10 +848,10 @@ export class Api {
         throw new ServerError(400, 'invalid_setting', 'enabled must be boolean');
       return models.optimizations.configure(id, body.enabled);
     });
-    app.get('/api/hardware', read, () => {
+    app.get('/api/hardware', read, ({ http }) => {
       if (!this.#options.hardware)
         throw new ServerError(503, 'hardware_unavailable', 'Hardware probing is unavailable');
-      return this.#options.hardware();
+      return this.#options.hardware(http.signal);
     });
     app.get('/api/voice', read, () => this.voice.status());
     app.post('/api/voice/download', downloadAccess, async ({ body: input }, reply) => {

@@ -147,31 +147,35 @@ __global__ void ple_conv_add_kernel(const float* input, const float* weight, con
 } // namespace
 
 template <bool Normalize>
-static std::vector<DenseTensor> prepare_ple(const DenseTensor& key, const DenseTensor& query, const DenseTensor& value,
-                                            const DenseTensor& norm, int64_t hidden, int64_t streams, double eps,
-                                            const DenseTensor& key_norm = {}, const DenseTensor& query_norm = {}) {
-    const auto valid = [](const DenseTensor& x) {
+static std::vector<tyloi::tensor::DenseTensor>
+prepare_ple(const tyloi::tensor::DenseTensor& key, const tyloi::tensor::DenseTensor& query,
+            const tyloi::tensor::DenseTensor& value, const tyloi::tensor::DenseTensor& norm, int64_t hidden,
+            int64_t streams, double eps, const tyloi::tensor::DenseTensor& key_norm = {},
+            const tyloi::tensor::DenseTensor& query_norm = {}) {
+    const auto valid = [](const tyloi::tensor::DenseTensor& x) {
         return x.is_cuda() && x.is_contiguous() &&
-               (x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kBFloat16 ||
-                x.scalar_type() == ::tyloi::kFloat32);
+               (x.scalar_type() == tyloi::tensor::kFloat16 || x.scalar_type() == tyloi::tensor::kBFloat16 ||
+                x.scalar_type() == tyloi::tensor::kFloat32);
     };
     if (!(valid(key) && valid(query) && valid(value) && key.sizes() == query.sizes() && hidden > 0 && hidden <= 8192 &&
           streams > 0 && key.numel() == value.numel() * streams && value.numel() % hidden == 0 &&
           key.device() == query.device() && key.device() == value.device() && norm.is_cuda() && norm.is_contiguous() &&
-          norm.scalar_type() == ::tyloi::kFloat32 && norm.numel() == hidden * streams && norm.device() == key.device()))
+          norm.scalar_type() == tyloi::tensor::kFloat32 && norm.numel() == hidden * streams &&
+          norm.device() == key.device()))
         throw std::runtime_error("PLE fused gate geometry/dtype invalid");
     if constexpr (Normalize) {
-        const auto valid_norm = [&](const DenseTensor& weight) {
-            return weight.is_cuda() && weight.is_contiguous() && weight.scalar_type() == ::tyloi::kFloat32 &&
+        const auto valid_norm = [&](const tyloi::tensor::DenseTensor& weight) {
+            return weight.is_cuda() && weight.is_contiguous() && weight.scalar_type() == tyloi::tensor::kFloat32 &&
                    weight.device() == key.device() && weight.numel() == hidden * streams;
         };
-        if (hidden <= 128 || key.scalar_type() == ::tyloi::kBFloat16 || query.scalar_type() == ::tyloi::kBFloat16 ||
-            !valid_norm(key_norm) || !valid_norm(query_norm))
+        if (hidden <= 128 || key.scalar_type() == tyloi::tensor::kBFloat16 ||
+            query.scalar_type() == tyloi::tensor::kBFloat16 || !valid_norm(key_norm) || !valid_norm(query_norm))
             throw std::runtime_error("PLE fused input normalization geometry/dtype invalid");
     }
     MfqCudaGuard guard(key.device());
-    DenseTensor gated = ::tyloi::cuda::empty(key.sizes(), key.options().dtype(::tyloi::kFloat32));
-    DenseTensor normalized = ::tyloi::cuda::empty(key.sizes(), key.options().dtype(::tyloi::kFloat32));
+    tyloi::tensor::DenseTensor gated = ::tyloi::cuda::empty(key.sizes(), key.options().dtype(tyloi::tensor::kFloat32));
+    tyloi::tensor::DenseTensor normalized =
+        ::tyloi::cuda::empty(key.sizes(), key.options().dtype(tyloi::tensor::kFloat32));
     const auto launch = [&](auto k) {
         const auto launch_query = [&](auto q) {
             const auto launch_value = [&](auto v) {
@@ -187,23 +191,23 @@ static std::vector<DenseTensor> prepare_ple(const DenseTensor& key, const DenseT
                         Normalize ? key_norm.data_ptr<float>() : nullptr,
                         Normalize ? query_norm.data_ptr<float>() : nullptr);
             };
-            if (value.scalar_type() == ::tyloi::kFloat16)
+            if (value.scalar_type() == tyloi::tensor::kFloat16)
                 launch_value(__half{});
-            else if (value.scalar_type() == ::tyloi::kBFloat16)
+            else if (value.scalar_type() == tyloi::tensor::kBFloat16)
                 launch_value(__nv_bfloat16{});
             else
                 launch_value(float{});
         };
-        if (query.scalar_type() == ::tyloi::kFloat16)
+        if (query.scalar_type() == tyloi::tensor::kFloat16)
             launch_query(__half{});
-        else if (query.scalar_type() == ::tyloi::kBFloat16)
+        else if (query.scalar_type() == tyloi::tensor::kBFloat16)
             launch_query(__nv_bfloat16{});
         else
             launch_query(float{});
     };
-    if (key.scalar_type() == ::tyloi::kFloat16)
+    if (key.scalar_type() == tyloi::tensor::kFloat16)
         launch(__half{});
-    else if (key.scalar_type() == ::tyloi::kBFloat16)
+    else if (key.scalar_type() == tyloi::tensor::kBFloat16)
         launch(__nv_bfloat16{});
     else
         launch(float{});
@@ -211,21 +215,29 @@ static std::vector<DenseTensor> prepare_ple(const DenseTensor& key, const DenseT
     return {gated, normalized};
 }
 
-std::vector<DenseTensor> ple_gate_norm_cuda(const DenseTensor& key, const DenseTensor& query, const DenseTensor& value,
-                                            const DenseTensor& norm, int64_t hidden, int64_t streams, double eps) {
+std::vector<tyloi::tensor::DenseTensor> ple_gate_norm_cuda(const tyloi::tensor::DenseTensor& key,
+                                                           const tyloi::tensor::DenseTensor& query,
+                                                           const tyloi::tensor::DenseTensor& value,
+                                                           const tyloi::tensor::DenseTensor& norm, int64_t hidden,
+                                                           int64_t streams, double eps) {
     return prepare_ple<false>(key, query, value, norm, hidden, streams, eps);
 }
-std::vector<DenseTensor> ple_prepare_cuda(const DenseTensor& key, const DenseTensor& query, const DenseTensor& value,
-                                          const DenseTensor& key_norm, const DenseTensor& query_norm,
-                                          const DenseTensor& norm, int64_t hidden, int64_t streams, double eps) {
+std::vector<tyloi::tensor::DenseTensor>
+ple_prepare_cuda(const tyloi::tensor::DenseTensor& key, const tyloi::tensor::DenseTensor& query,
+                 const tyloi::tensor::DenseTensor& value, const tyloi::tensor::DenseTensor& key_norm,
+                 const tyloi::tensor::DenseTensor& query_norm, const tyloi::tensor::DenseTensor& norm, int64_t hidden,
+                 int64_t streams, double eps) {
     return prepare_ple<true>(key, query, value, norm, hidden, streams, eps, key_norm, query_norm);
 }
 
-std::vector<DenseTensor> ple_conv_add_cuda(const DenseTensor& input, const DenseTensor& source_weight,
-                                           const std::optional<DenseTensor>& previous, int64_t dilation,
-                                           const DenseTensor& gated, bool half_output) {
-    if (!(input.is_cuda() && input.is_contiguous() && input.dim() == 3 && input.scalar_type() == ::tyloi::kFloat32 &&
-          gated.is_contiguous() && gated.scalar_type() == ::tyloi::kFloat32 && gated.sizes() == input.sizes() &&
+std::vector<tyloi::tensor::DenseTensor> ple_conv_add_cuda(const tyloi::tensor::DenseTensor& input,
+                                                          const tyloi::tensor::DenseTensor& source_weight,
+                                                          const std::optional<tyloi::tensor::DenseTensor>& previous,
+                                                          int64_t dilation, const tyloi::tensor::DenseTensor& gated,
+                                                          bool half_output) {
+    if (!(input.is_cuda() && input.is_contiguous() && input.dim() == 3 &&
+          input.scalar_type() == tyloi::tensor::kFloat32 && gated.is_contiguous() &&
+          gated.scalar_type() == tyloi::tensor::kFloat32 && gated.sizes() == input.sizes() &&
           gated.device() == input.device() && dilation > 0))
         throw std::runtime_error("PLE fused convolution input invalid");
     auto weight = source_weight;
@@ -237,13 +249,13 @@ std::vector<DenseTensor> ple_conv_add_cuda(const DenseTensor& input, const Dense
     const int64_t history = (weight.size(1) - 1) * dilation;
     const std::vector<int64_t> shape{input.size(0), history, input.size(2)};
     if (!(!previous ||
-          (previous->is_cuda() && previous->is_contiguous() && previous->scalar_type() == ::tyloi::kFloat32 &&
+          (previous->is_cuda() && previous->is_contiguous() && previous->scalar_type() == tyloi::tensor::kFloat32 &&
            previous->sizes().vec() == shape && previous->device() == input.device())))
         throw std::runtime_error("PLE convolution state invalid");
     MfqCudaGuard guard(input.device());
-    weight = weight.to(::tyloi::kFloat32).contiguous();
-    auto output =
-        ::tyloi::cuda::empty(input.sizes(), input.options().dtype(half_output ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
+    weight = weight.to(tyloi::tensor::kFloat32).contiguous();
+    auto output = ::tyloi::cuda::empty(
+        input.sizes(), input.options().dtype(half_output ? tyloi::tensor::kFloat16 : tyloi::tensor::kFloat32));
     auto next = ::tyloi::cuda::empty(shape, input.options());
     const int64_t count = std::max(input.numel(), next.numel());
     const auto launch = [&](auto out) {

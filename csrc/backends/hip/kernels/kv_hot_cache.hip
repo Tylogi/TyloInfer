@@ -321,10 +321,9 @@ void HotKvCache::append(const tb::Tensor& k,const tb::Tensor& v,const tb::Tensor
 }
 bool HotKvCache::append_decode(const tb::Tensor& k,const tb::Tensor& v,const tb::Tensor& positions,
         const tb::Tensor& index_rows,const tb::Tensor& index_storage,bool begin_prepare) {
-    const auto* option=std::getenv("TYLOINFER_KV_APPEND_FUSED");
-    if((option && option[0]=='0') || !exclusive() || positions.numel()<1 || positions.numel()>32 ||
+    if(!exclusive() || positions.numel()<1 || positions.numel()>32 ||
         positions.numel()>keys.size(2) || positions.scalar_type()!=tb::kInt64 || !positions.is_contiguous())return false;
-    if(!option && positions.numel()>8)return false;
+    if(positions.numel()>8)return false;
     const int count=int(positions.numel()),cells=int(keys.size(2)),cold_cells=int(cold_keys.size(2)),heads=int(keys.size(1)),
         kw=int(keys.size(3)),vw=int(values.size(3));
     const auto compatible=[&](const tb::Tensor& source,const tb::Tensor& target,int width) {

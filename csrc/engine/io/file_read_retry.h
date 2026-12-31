@@ -10,7 +10,7 @@
 #include <system_error>
 #include <type_traits>
 
-namespace tyloi::file_read_detail {
+namespace tyloi::io {
 
 bool is_quota_error(const std::error_code& error) noexcept;
 
@@ -159,4 +159,4 @@ void submit_file_read_wave(std::size_t count, bool& serial, Submit submit, Compl
     drain(count);
 }
 
-} // namespace tyloi::file_read_detail
+} // namespace tyloi::io

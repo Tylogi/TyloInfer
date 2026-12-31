@@ -93,20 +93,20 @@ std::unique_ptr<SegmentPlan> segment_make_plan(std::vector<tyloi::weights::Segme
 }
 
 namespace {
-std::function<SegmentPlan::Reader(const std::string&)> source_reader(const tyloi::source::Source& source) {
+std::function<SegmentPlan::Reader(const std::string&)> source_reader(const tyloi::weights::Source& source) {
     return [&source, serial = source.supports_parallel_tensor_reads()
                                   ? std::shared_ptr<std::mutex>{}
                                   : std::make_shared<std::mutex>()](const std::string& name) {
         auto batch = source.tensor_batch_reader(name);
-        auto reader = batch ? tyloi::source::Source::TensorReader{} : source.tensor_reader(name);
-        const auto extent = tyloi::require_tensor(source, name).nbytes;
+        auto reader = batch ? tyloi::weights::Source::TensorReader{} : source.tensor_reader(name);
+        const auto extent = tyloi::weights::require_tensor(source, name).nbytes;
         return SegmentPlan::Reader{extent, [reader = std::move(reader), batch = std::move(batch), serial](
                                                std::uint64_t offset, std::span<const std::span<std::byte>> targets) {
                                        std::unique_lock<std::mutex> lock;
                                        if (serial)
                                            lock = std::unique_lock<std::mutex>(*serial);
                                        if (batch) {
-                                           std::vector<tyloi::ReadSpan> spans;
+                                           std::vector<encoding::ReadSpan> spans;
                                            spans.reserve(targets.size());
                                            for (const auto target : targets) {
                                                spans.push_back({offset, target.data(), target.size()});
@@ -142,7 +142,7 @@ struct MlxExpertSegmentCache::Impl {
     std::unordered_set<const void*> metadata_owners;
     int workers;
     bool prefill_read_ahead;
-    tyloi::HostParallelPool io;
+    tyloi::memory::HostParallelPool io;
     mutable std::mutex mutex;
     std::list<std::uint64_t> replaceable;
     bool prefill_priority_active = false;
@@ -180,7 +180,7 @@ struct MlxExpertSegmentCache::Impl {
         }
     }
 
-    void record_metadata(const std::vector<std::shared_ptr<tyloi::TensorStorage>>& storage) {
+    void record_metadata(const std::vector<std::shared_ptr<tensor::TensorStorage>>& storage) {
         auto owners = metadata_owners;
         auto bytes = metadata_bytes.load(std::memory_order_relaxed);
         for (const auto& item : storage) {
@@ -628,17 +628,17 @@ void MlxExpertSegmentCache::Plan::reserve_metadata(std::size_t bytes) {
     impl_->metadata_reserve += bytes;
 }
 
-MlxExpertSegmentCache::Plan MlxExpertSegmentCache::plan(const tyloi::source::Source& source,
+MlxExpertSegmentCache::Plan MlxExpertSegmentCache::plan(const tyloi::weights::Source& source,
                                                         std::vector<tyloi::weights::Segments> layers) {
     return Plan(segment_make_plan(std::move(layers), source_reader(source)));
 }
 MlxExpertSegmentCache::MlxExpertSegmentCache(Plan plan, std::size_t budget, int workers, bool read_ahead)
     : impl_(std::make_shared<Impl>(std::move(plan.impl_), budget, workers, read_ahead, plan.reserve_capacity_)) {}
-MlxExpertSegmentCache::MlxExpertSegmentCache(const tyloi::source::Source& source,
+MlxExpertSegmentCache::MlxExpertSegmentCache(const tyloi::weights::Source& source,
                                              std::vector<tyloi::weights::Segments> layers, std::size_t budget,
                                              int workers, bool read_ahead)
     : MlxExpertSegmentCache(plan(source, std::move(layers)), budget, workers, read_ahead) {}
-void MlxExpertSegmentCache::record_metadata(const std::vector<std::shared_ptr<tyloi::TensorStorage>>& storage) {
+void MlxExpertSegmentCache::record_metadata(const std::vector<std::shared_ptr<tensor::TensorStorage>>& storage) {
     impl_->record_metadata(storage);
 }
 const std::vector<array>& MlxExpertSegmentCache::address_tables(std::size_t layer) const {

@@ -10,7 +10,7 @@
 #include "engine/weights/loader.h"
 #include "engine/weights/moe/spec.h"
 #include "engine/backends/cuda/executor/residency/float_bank.h"
-#include "engine/backends/cuda/executor/residency/prepare/channel_fp8.h"
+#include "engine/backends/cuda/executor/residency/prepare/load.h"
 #include "memory_tensor_source.h"
 
 #include <algorithm>
@@ -36,7 +36,7 @@ static void check(bool ok, const char* message) {
         throw std::runtime_error(message);
 }
 struct StreamedWeight {
-    tyloi::Tensor weight;
+    tyloi::tensor::Tensor weight;
 
     template <class Visit> void visit_tensors(const Visit& visit) { visit(weight); }
 };
@@ -47,18 +47,22 @@ static void check_dense_loading() {
     MemoryTensorSource source;
     TestExecution execution;
     const auto gpu = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
-    const auto cpu = gpu.for_layer(Device(kCPU));
+    const auto cpu = gpu.for_layer(tyloi::tensor::Device(tyloi::tensor::kCPU));
     const uint32_t rank = 2;
     const int64_t shape[] = {2, 2};
     const size_t header = sizeof(rank) + sizeof(shape);
-    auto same = [](const Tensor& actual, const DenseTensor& expected) {
+    auto same = [](const tyloi::tensor::Tensor& actual, const tyloi::tensor::DenseTensor& expected) {
         const auto value = actual.dense().cpu().contiguous();
         return value.scalar_type() == expected.scalar_type() && value.sizes() == expected.sizes() &&
                std::memcmp(value.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0;
     };
-    for (const auto& [name, dtype] : std::vector<std::pair<std::string, ScalarType>>{
-             {"BF16", kBFloat16}, {"F16", kFloat16}, {"F32", kFloat32}, {"I64", kInt64}, {"I32", kInt32}}) {
-        const auto expected = tensor(std::vector<float>{-3.25, 0, 1.125, 7}).reshape({2, 2}).to(dtype);
+    for (const auto& [name, dtype] :
+         std::vector<std::pair<std::string, tyloi::tensor::ScalarType>>{{"BF16", tyloi::tensor::kBFloat16},
+                                                                        {"F16", tyloi::tensor::kFloat16},
+                                                                        {"F32", tyloi::tensor::kFloat32},
+                                                                        {"I64", tyloi::tensor::kInt64},
+                                                                        {"I32", tyloi::tensor::kInt32}}) {
+        const auto expected = tyloi::cuda::tensor(std::vector<float>{-3.25, 0, 1.125, 7}).reshape({2, 2}).to(dtype);
         source.records[0].dtype = name;
         source.records[0].stored_dtype = name;
         source.bytes.resize(header + expected.nbytes());
@@ -73,11 +77,12 @@ static void check_dense_loading() {
                       "linear loader changed dtype, values or placement");
             }
             if (name == "F32") {
-                const Tensor input = tensor(std::vector<float>{1, 2}).reshape({1, 2}).to(execution.device);
-                const auto reference = tensor(std::vector<float>{-3.25, 15.125}).reshape({1, 2});
+                const tyloi::tensor::Tensor input =
+                    tyloi::cuda::tensor(std::vector<float>{1, 2}).reshape({1, 2}).to(execution.device);
+                const auto reference = tyloi::cuda::tensor(std::vector<float>{-3.25, 15.125}).reshape({1, 2});
                 const auto linear = gpu.weight("weight");
                 check(same(tyloi::ops::project(input, linear), reference), "loaded linear output changed");
-                const auto verify_group = [&](const std::vector<Tensor>& group) {
+                const auto verify_group = [&](const std::vector<tyloi::tensor::Tensor>& group) {
                     const auto outputs = tyloi::ops::project_group(input, group);
                     check(outputs.size() == 2 && same(outputs[0], reference) && same(outputs[1], reference),
                           "loaded projection group output changed");
@@ -88,7 +93,7 @@ static void check_dense_loading() {
         }
         const auto native = gpu.native("weight");
         check(native.device() == execution.device && same(native, expected), "dense native dtype/value changed");
-        const auto promoted = name == "BF16" || name == "F16" ? kFloat32 : dtype;
+        const auto promoted = name == "BF16" || name == "F16" ? tyloi::tensor::kFloat32 : dtype;
         for (const auto& loader : {gpu, cpu}) {
             const auto value = loader.tensor("weight");
             check(value.device() == loader.placement.target && value.scalar_type() == promoted &&
@@ -122,12 +127,15 @@ static void check_floating_expert_sources() {
     using namespace tyloi;
     TestExecution execution;
     const std::vector<std::int64_t> shape{3, 2, 7};
-    const auto header = dense::prefix(shape);
+    const auto header = tyloi::encoding::dense::prefix(shape);
     constexpr auto name = "predictor.block.0.mlp.experts.gate.weight";
     for (const auto& [tag, dtype] :
-         std::array{std::pair{"BF16", kBFloat16}, std::pair{"F16", kFloat16}, std::pair{"F32", kFloat32}}) {
-        const auto expected =
-            cuda::arange(42, TensorOptions{}.dtype(kFloat32)).reshape({3, 2, 7}).to(dtype).contiguous();
+         std::array{std::pair{"BF16", tyloi::tensor::kBFloat16}, std::pair{"F16", tyloi::tensor::kFloat16},
+                    std::pair{"F32", tyloi::tensor::kFloat32}}) {
+        const auto expected = cuda::arange(42, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32))
+                                  .reshape({3, 2, 7})
+                                  .to(dtype)
+                                  .contiguous();
         MemoryTensorSource source;
         source.records[0] = {name, tag, tag, shape, header.size() + expected.nbytes()};
         source.bytes.resize(header.size() + expected.nbytes());
@@ -141,7 +149,7 @@ static void check_floating_expert_sources() {
         auto& weights = execution.weights;
         weights.begin_load();
         const auto cuda_loader = tyloi::weights::Loader(source, weights, {}, {.target = execution.device});
-        const auto cpu_loader = cuda_loader.for_layer(Device(kCPU));
+        const auto cpu_loader = cuda_loader.for_layer(tyloi::tensor::Device(tyloi::tensor::kCPU));
         check(cpu_loader.routed_resident_bytes(name) == source.bytes.size() &&
                   cuda_loader.routed_resident_bytes(name) == 0,
               "floating routed residency estimate disagrees with source capability");
@@ -191,11 +199,13 @@ static void check_floating_expert_prefill() {
     TestExecution execution;
     constexpr std::int64_t experts = 3, width = 16, rows = 48, routes = 2;
     const std::vector<std::int64_t> shape{experts, width, width};
-    const auto header = dense::prefix(shape);
+    const auto header = tyloi::encoding::dense::prefix(shape);
     std::vector<float> values(experts * width * width);
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = (static_cast<float>((17 * i + i / 7) % 15) - 7) / 16;
-    const auto payload = cuda::tensor(values, TensorOptions{}.dtype(kFloat32)).to(kBFloat16).contiguous();
+    const auto payload = cuda::tensor(values, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32))
+                             .to(tyloi::tensor::kBFloat16)
+                             .contiguous();
 
     MemoryTensorSource source;
     source.bytes.resize(header.size() + payload.nbytes());
@@ -225,17 +235,21 @@ static void check_floating_expert_prefill() {
         scores[row * routes] = row % 2 ? .625f : .75f;
         scores[row * routes + 1] = 1.f - scores[row * routes];
     }
-    const auto options = TensorOptions{}.device(execution.device);
-    const Tensor input = cuda::tensor(activations, options.dtype(kFloat32)).to(kFloat16).reshape({rows, width});
-    const Tensor weights = cuda::tensor(scores, options.dtype(kFloat32)).reshape({rows, routes});
-    const Tensor selections = cuda::tensor(ids, options.dtype(kInt32)).reshape({rows, routes});
+    const auto options = tyloi::tensor::TensorOptions{}.device(execution.device);
+    const tyloi::tensor::Tensor input = cuda::tensor(activations, options.dtype(tyloi::tensor::kFloat32))
+                                            .to(tyloi::tensor::kFloat16)
+                                            .reshape({rows, width});
+    const tyloi::tensor::Tensor weights =
+        cuda::tensor(scores, options.dtype(tyloi::tensor::kFloat32)).reshape({rows, routes});
+    const tyloi::tensor::Tensor selections =
+        cuda::tensor(ids, options.dtype(tyloi::tensor::kInt32)).reshape({rows, routes});
     auto mode = cuda::Executor::current_ffn();
     mode.batch_serial = false;
     const auto scope = execution.executor.enter(mode);
-    const auto run = [&](std::span<const Tensor> gate_up, const Tensor& down) {
+    const auto run = [&](std::span<const tyloi::tensor::Tensor> gate_up, const tyloi::tensor::Tensor& down) {
         tyloi::weights::ExpertBatch batch(gate_up, down, selections, 0, rows, ops::MlpActivation::silu_gated, true);
         auto result = ops::Ffn::routed(input, weights, batch, {});
-        check(result.reduced && result.values.scalar_type() == kBFloat16,
+        check(result.reduced && result.values.scalar_type() == tyloi::tensor::kBFloat16,
               "floating expert prefill changed BF16 output or route reduction");
         return result.values.dense().cpu().contiguous();
     };
@@ -252,7 +266,7 @@ static void check_bounded_native_loading() {
     constexpr auto chunk = cuda::WeightUploadStaging::chunk_bytes;
     constexpr std::size_t tail = 18, payload_bytes = 2 * chunk + tail;
     const std::vector<std::int64_t> shape{1, 1, payload_bytes / sizeof(std::uint16_t)};
-    const auto header = dense::prefix(shape);
+    const auto header = tyloi::encoding::dense::prefix(shape);
     MemoryTensorSource source;
     source.records[0] = {"weight", "BF16", "BF16", shape, header.size() + payload_bytes};
     source.bytes.resize(header.size() + payload_bytes);
@@ -263,7 +277,7 @@ static void check_bounded_native_loading() {
 
     TestExecution execution;
     const auto gpu = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
-    const auto cpu = gpu.for_layer(Device(kCPU));
+    const auto cpu = gpu.for_layer(tyloi::tensor::Device(tyloi::tensor::kCPU));
     std::vector<std::size_t> reads;
     std::vector<const std::byte*> slots;
     bool fail = true;
@@ -299,7 +313,7 @@ static void check_bounded_native_loading() {
     slots.clear();
     {
         const auto result = gpu.native("weight").dense().cpu();
-        check(result.scalar_type() == kBFloat16 && result.sizes().vec() == shape &&
+        check(result.scalar_type() == tyloi::tensor::kBFloat16 && result.sizes().vec() == shape &&
                   std::memcmp(result.data_ptr(), payload, payload_bytes) == 0,
               "bounded native weight changed dtype, shape or bits after retry");
         check(reads == std::vector<std::size_t>{chunk, chunk, tail} && slots[0] == slots[2],
@@ -310,7 +324,7 @@ static void check_bounded_native_loading() {
     reads.clear();
     slots.clear();
     const auto host = cpu.native("weight").dense();
-    check(host.scalar_type() == kBFloat16 && host.sizes().vec() == shape &&
+    check(host.scalar_type() == tyloi::tensor::kBFloat16 && host.sizes().vec() == shape &&
               reads == std::vector<std::size_t>{payload_bytes} && slots[0] == host.data_ptr<std::byte>() &&
               std::memcmp(host.data_ptr(), payload, payload_bytes) == 0,
           "native CPU weight did not read directly into its final storage");
@@ -328,7 +342,7 @@ static void check_bounded_native_loading() {
 
 static void check_mapped_fp8_loading(bool transient = false) {
     using namespace tyloi;
-    namespace fp = channel_fp8;
+    namespace fp = tyloi::encoding::fp8;
     TestExecution execution;
     const auto path =
         std::filesystem::temp_directory_path() /
@@ -340,7 +354,7 @@ static void check_mapped_fp8_loading(bool transient = false) {
             std::filesystem::remove(path, error);
         }
     } cleanup{path};
-    ChannelFp8Tensor mapped, copied;
+    tyloi::encoding::ChannelFp8Tensor mapped, copied;
     {
         MemoryTensorSource source;
         const auto layout = fp::layout(2, 3, fp::ScaleKind::Bf16, true);
@@ -360,7 +374,7 @@ static void check_mapped_fp8_loading(bool transient = false) {
             check(bool(stream), "cannot write FP8 file backing fixture");
         }
         mapped = weights::load_mapped_channel_fp8(source, source.records[0], {path, 1, sizeof(values)});
-        copied = weights::load_channel_fp8(source.bytes, Device(kCPU));
+        copied = weights::load_channel_fp8(source.bytes, tyloi::tensor::Device(tyloi::tensor::kCPU));
     }
     check(mapped.dynamic_activations && mapped.values.sizes() == copied.values.sizes() &&
               std::memcmp(mapped.values.data_ptr(), copied.values.data_ptr(), copied.values.nbytes()) == 0 &&
@@ -373,9 +387,10 @@ static void check_mapped_fp8_loading(bool transient = false) {
     auto third = copied;
     third.values = copied.values.clone();
     third.values.data_ptr<std::uint8_t>()[0] = 0x54;
-    std::array<StreamedWeight, 3> layers{{{Tensor{std::make_shared<ChannelFp8Tensor>(mapped)}},
-                                          {Tensor{std::make_shared<ChannelFp8Tensor>(second)}},
-                                          {Tensor{std::make_shared<ChannelFp8Tensor>(third)}}}};
+    std::array<StreamedWeight, 3> layers{
+        {{tyloi::tensor::Tensor{std::make_shared<tyloi::encoding::ChannelFp8Tensor>(mapped)}},
+         {tyloi::tensor::Tensor{std::make_shared<tyloi::encoding::ChannelFp8Tensor>(second)}},
+         {tyloi::tensor::Tensor{std::make_shared<tyloi::encoding::ChannelFp8Tensor>(third)}}}};
     const weights::LayerFileRanges files{{mapped.values.data_ptr(), {path, 1, mapped.values.nbytes()}}};
     const auto stream = weights::LayerStream::prepare(execution.device, true, layers, files, transient);
     check(stream->transient() == transient && (stream->device_bytes() == 0) == transient,
@@ -383,9 +398,9 @@ static void check_mapped_fp8_loading(bool transient = false) {
     check(stream->file_bytes() == copied.values.nbytes(), "streaming did not retain the FP8 file interval");
     mapped = {};
 
-    const auto check_layer = [&](std::size_t index, const ChannelFp8Tensor& expected) {
+    const auto check_layer = [&](std::size_t index, const tyloi::encoding::ChannelFp8Tensor& expected) {
         execution.executor.stage_layer(index);
-        const auto* fp8 = layers[index].weight.representation<ChannelFp8Tensor>();
+        const auto* fp8 = layers[index].weight.representation<tyloi::encoding::ChannelFp8Tensor>();
         const auto values = fp8->values.cpu();
         const auto scales = fp8->scales.cpu();
         check(std::memcmp(values.data_ptr(), expected.values.data_ptr(), expected.values.nbytes()) == 0 &&
@@ -403,7 +418,7 @@ static void check_mapped_fp8_loading(bool transient = false) {
             stream->release();
             check(stream->device_bytes() == 0 && backing.expired(), "idle stream retained device backing");
             check(layers[0].weight.buffers().front()->data_ptr() == nullptr, "idle layer kept an old device address");
-            trim_host_cache();
+            memory::trim_host_cache();
             check(stream->file_bytes() == copied.values.nbytes(), "idle RAM images were not reclaimable");
             stream->release();
             check_layer(2, third);
@@ -417,21 +432,22 @@ static void check_native_block_fp8_loading() {
     constexpr std::int64_t outputs = 129, width = 256;
     TestExecution execution;
     MemoryTensorSource source;
-    const auto header = fp8sq::block128_prefix({outputs, width}, "BF16", {2, 2}, "weight");
+    const auto header = tyloi::encoding::fp8sq::block128_prefix({outputs, width}, "BF16", {2, 2}, "weight");
     source.bytes.resize(header.size() + outputs * width + 8);
     std::memcpy(source.bytes.data(), header.data(), header.size());
     std::fill(source.bytes.begin() + header.size(), source.bytes.end() - 8, std::uint8_t{0x38});
     const std::uint16_t scales[]{0x3f80, 0x4000, 0x4040, 0x4080};
     std::memcpy(source.bytes.data() + source.bytes.size() - 8, scales, 8);
-    source.records[0] = {"weight", std::string(fp8sq::kNativeBlock128Dtype), "F8_E4M3",
+    source.records[0] = {"weight", std::string(tyloi::encoding::fp8sq::kNativeBlock128Dtype), "F8_E4M3",
                          std::vector<std::int64_t>{outputs, width}, source.bytes.size()};
     const auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
     const auto weight = loader.weight("weight");
     for (const auto tokens : {1, 4, 65}) {
-        for (const auto type : {kFloat16, kFloat32, kBFloat16}) {
-            const Tensor input = cuda::ones({1, tokens, width}, TensorOptions{}.device(execution.device).dtype(type));
-            const auto result = ops::project(input, weight).dense().to(kFloat32).cpu().contiguous();
-            check(result.sizes() == IntArrayRef{1, tokens, outputs},
+        for (const auto type : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32, tyloi::tensor::kBFloat16}) {
+            const tyloi::tensor::Tensor input =
+                cuda::ones({1, tokens, width}, tyloi::tensor::TensorOptions{}.device(execution.device).dtype(type));
+            const auto result = ops::project(input, weight).dense().to(tyloi::tensor::kFloat32).cpu().contiguous();
+            check(result.sizes() == tyloi::tensor::IntArrayRef{1, tokens, outputs},
                   "native block FP8 projection changed the leading dimensions");
             for (std::int64_t row = 0; row < tokens; ++row)
                 for (std::int64_t column = 0; column < outputs; ++column)
@@ -440,7 +456,7 @@ static void check_native_block_fp8_loading() {
                           "native block FP8 projection changed scales or output values");
         }
     }
-    source.bytes[fp8sq::kHeaderBytes] &= 0xf8;
+    source.bytes[tyloi::encoding::fp8sq::kHeaderBytes] &= 0xf8;
     bool rejected = false;
     try {
         static_cast<void>(loader.weight("weight"));

@@ -1,8 +1,8 @@
-import type { Operation } from '../../contracts/rpc/outcomes.ts';
-import { loadJobProgress } from '../../contracts/format/load-progress.ts';
+import type { Operation } from '../../shared/contracts/rpc/outcomes.ts';
+import { loadJobProgress } from '../../shared/contracts/format/load-progress.ts';
 import { randomUUID } from 'node:crypto';
-import type { InferenceService } from '../../inference/service.ts';
-import { ServerError } from '../../inference/errors.ts';
+import type { InferenceService } from '../../shared/inference/service.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
 
 const kinds: Record<string, string> = {
   'models/load': 'model.load',

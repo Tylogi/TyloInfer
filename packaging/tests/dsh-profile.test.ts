@@ -4,13 +4,12 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import app from '../../package.json' with { type: 'json' };
-import { isRecord } from '../../app/contracts/api/protocol.ts';
+import { isRecord } from '../../app/shared/contracts/api/protocol.ts';
 import { startHost } from '../../app/desktop/agent/host.mts';
-import { agentBootDependencies, collectLocalModuleGraph } from '../staging/dependencies.ts';
-import { DirectoryLock } from '../../app/inference/db/lock.ts';
+import { DirectoryLock } from '../../app/shared/inference/db/lock.ts';
 import { reportingPlugins } from '../../app/plugins/dsh-privacy.ts';
 
-void test('DSH entry includes the listener and inference graph', async () => {
+void test('DSH entry bundles the listener and inference runtime cleanly', async () => {
   const distDir = resolve(import.meta.dirname, '../../app/plugins/dist/dsh');
   const plugin: unknown = JSON.parse(await readFile(join(distDir, 'package.json'), 'utf8'));
   assert.ok(
@@ -21,12 +20,10 @@ void test('DSH entry includes the listener and inference graph', async () => {
   );
   const entry = plugin.exports['.'].default;
   if (typeof entry !== 'string') throw new Error('Missing DSH entry');
-  const modules = collectLocalModuleGraph([entry], {
-    distDir,
-    allowedExternal: ['#manifest', ...Object.keys(plugin.dependencies)],
-  });
-  for (const file of ['inference/service.js', 'inference/token2wav.js', 'server/listener.js'])
-    assert.ok(modules.includes(file), file);
+  const bundle = await readFile(join(distDir, entry), 'utf8');
+  assert.match(bundle, /\bHttpListener\b/);
+  assert.match(bundle, /\bInferenceService\b/);
+  assert.match(bundle, /\.\/voice\//);
 });
 void test(
   'official DSH boots with the engine plugin and releases the catalog on exit',
@@ -38,7 +35,9 @@ void test(
     const data = join(directory, 'data');
     let host: ReturnType<typeof startHost> | undefined;
     try {
-      const dependencies = agentBootDependencies();
+      const dependencies = JSON.parse(
+        await readFile(join(root, 'dist/desktop/agent/boot-deps.json'), 'utf8'),
+      ) as Record<string, string>;
       dependencies['@tyloinfer/dsh-plugin'] = app.version;
       await writeFile(
         join(directory, 'package.json'),

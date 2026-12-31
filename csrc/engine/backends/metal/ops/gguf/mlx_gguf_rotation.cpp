@@ -53,7 +53,7 @@ float4 gguf_rotation_signs(S signs, uint col) {
 }
 } // namespace
 
-void MlxGgufWeight::configure_hadamard(const tyloi::source::Source& model, const std::string& name) {
+void MlxGgufWeight::configure_hadamard(const tyloi::weights::Source& model, const std::string& name) {
     if (const auto* transforms = model.hadamard_transforms()) {
         const auto found = transforms->find(name);
         if (found == transforms->end())
@@ -70,7 +70,7 @@ void MlxGgufWeight::configure_hadamard(const tyloi::source::Source& model, const
             throw std::invalid_argument("GGUF Hadamard descriptors are missing");
         return;
     }
-    const auto rotations = tyloi::Metadata::parse(found->second);
+    const auto rotations = tyloi::weights::Metadata::parse(found->second);
     if (!rotations.contains(name))
         return;
     const auto& entry = rotations.at(name);

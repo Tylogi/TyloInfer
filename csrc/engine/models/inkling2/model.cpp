@@ -5,7 +5,6 @@
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/batch.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/executor/kv/read_ahead.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
@@ -51,35 +50,35 @@ namespace {
 namespace gpu = tyloi::cuda;
 #endif
 
-Tensor norm(const Tensor& input, const Tensor& weight, double epsilon) {
+tensor::Tensor norm(const tensor::Tensor& input, const tensor::Tensor& weight, double epsilon) {
     return ops::rms_norm(input, weight, epsilon, 0);
 }
 constexpr int max_decode_rows = 32;
 using ops::RelativeCache;
 struct Controller {
-    Tensor down;
-    std::vector<Tensor> gain_forget;
+    tensor::Tensor down;
+    std::vector<tensor::Tensor> gain_forget;
 };
 
 struct Block {
-    std::vector<Tensor> query;
-    Tensor k, v, output, key_taps, value_taps;
-    Tensor q_norm, k_norm, v_norm, ffn_norm, query_clip, relative_clip, relative_bias;
-    Tensor attention_query, ffn_query, loop_query, unit;
-    std::array<Tensor, 4> convolution;
+    std::vector<tensor::Tensor> query;
+    tensor::Tensor k, v, output, key_taps, value_taps;
+    tensor::Tensor q_norm, k_norm, v_norm, ffn_norm, query_clip, relative_clip, relative_bias;
+    tensor::Tensor attention_query, ffn_query, loop_query, unit;
+    std::array<tensor::Tensor, 4> convolution;
     std::array<Controller, 4> controllers;
-    Tensor router, router_bias, gate_up, down;
+    tensor::Tensor router, router_bias, gate_up, down;
     std::int64_t query_heads, kv_heads, top_k, intermediate;
     bool sliding;
 };
 
 struct Layer {
     state::KvView cache;
-    std::array<Tensor, 4> history;
+    std::array<tensor::Tensor, 4> history;
 };
 
 struct ConvolutionJournal {
-    Tensor previous, input;
+    tensor::Tensor previous, input;
 };
 using LayerJournal = std::array<ConvolutionJournal, 4>;
 
@@ -97,7 +96,7 @@ struct Request;
 
 #if TYLOINFER_HAS_CUDA
 struct TargetGraph {
-    gpu::DecodeWindow window{gpu::options::layer_timings()};
+    gpu::DecodeWindow window{false};
     gpu::BatchDecodeInputs inputs;
     VerificationOutput output;
     std::vector<std::int64_t> reserves;
@@ -124,8 +123,8 @@ struct Model;
 struct Request final : State {
     explicit Request(const Model&);
     void preallocate() override;
-    std::vector<std::pair<Device, std::size_t>> preallocate_growth() const override;
-    std::vector<std::pair<Device, std::size_t>> growth(const Input&, const ForwardOptions&) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const Input&, const ForwardOptions&) const override;
     BatchGrowth growth_rows(std::int64_t count, std::int64_t tokens, std::int64_t reserve) const;
     std::string session_cache_key() const override;
     void reset(std::int64_t count) override;
@@ -138,8 +137,8 @@ struct Request final : State {
     bool retains_partial_prefix(std::int64_t) const noexcept override { return speculating(); }
     void commit_speculative() override;
     void rollback_speculative(std::int64_t accepted) override;
-    std::vector<Tensor> storage() const override;
-    std::vector<Tensor*> graph_state() override;
+    std::vector<tensor::Tensor> storage() const override;
+    std::vector<tensor::Tensor*> graph_state() override;
     bool supports_text_session_state() const override { return true; }
     bool supports_host_text_session_state() const noexcept override { return true; }
     bool supports_paged_text_session_state() const override { return true; }
@@ -156,12 +155,12 @@ struct Request final : State {
 
 struct Model final : CausalModel {
     Config config;
-    Device device, kv_device;
-    ScalarType kv_dtype = kFloat16;
+    tensor::Device device, kv_device;
+    tensor::ScalarType kv_dtype = tensor::kFloat16;
     int kv_width = 0;
     ModelGraph graph;
-    Tensor embed, head;
-    Tensor embedding_norm, output_norm, output_query;
+    tensor::Tensor embed, head;
+    tensor::Tensor embedding_norm, output_norm, output_query;
     std::vector<Block> weights;
     std::unique_ptr<Mtp> draft;
 
@@ -176,37 +175,38 @@ struct Model final : CausalModel {
             result.raw_row_bytes = std::size_t(metadata().hidden_size) * draft->target_layers().size() * sizeof(float);
         return result;
     }
-    MfqModelCapabilities capabilities() const override {
+    ModelCapabilities capabilities() const override {
         return {graph.architecture, true, false, false, false, false, false, supports_speculation(), "model"};
     }
     tyloi::engine::Metrics metrics() const override {
         return {{"kv_memory_supported", 1.0},
                 {"kv_quantization_supported", 0.0},
-                {"relative_kv_int8", double(kv_dtype == kUInt8)},
+                {"relative_kv_int8", double(kv_dtype == tensor::kUInt8)},
                 {"vision_available", 0.0},
                 {"mtp_available", double(supports_speculation())}};
     }
     Mtp* predictor() const noexcept override { return draft.get(); }
     bool supports_speculation() const override { return draft != nullptr; }
     std::unique_ptr<State> make_state() const override { return std::make_unique<Request>(*this); }
-    StepSequence<Prepared> prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&, State&) const override {
+    StepSequence<Prepared> prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
+                                   State&) const override {
         throw std::invalid_argument("Inkling supports text input only");
     }
-    Tensor embedding(const Tensor& ids, int) const override {
+    tensor::Tensor embedding(const tensor::Tensor& ids, int) const override {
         return norm(ops::contiguous(ops::embedding(ids, embed)), embedding_norm, metadata().rms_norm_eps);
     }
-    Tensor normalize(const Tensor& value, std::int64_t, std::int64_t) const override {
+    tensor::Tensor normalize(const tensor::Tensor& value, std::int64_t, std::int64_t) const override {
         return norm(ops::contiguous(value), output_norm, metadata().rms_norm_eps);
     }
-    Tensor softcap(const Tensor& scores) const override {
+    tensor::Tensor softcap(const tensor::Tensor& scores) const override {
         const auto cap = metadata().final_logit_softcapping;
         return cap > 0 ? ops::softcap(scores, cap) : scores;
     }
-    Tensor logits(const Tensor& hidden, bool capped, LogitPrecision) const override {
+    tensor::Tensor logits(const tensor::Tensor& hidden, bool capped, LogitPrecision) const override {
         auto scores = ops::slice(ops::project(hidden, head), -1, 0, metadata().vocab_size);
         return capped ? softcap(scores) : scores;
     }
-    Tensor forward(Input, State&, const ForwardOptions&) const override;
+    tensor::Tensor forward(Input, State&, const ForwardOptions&) const override;
     StepSequence<Decoded> decode(Input, State&, const ForwardOptions&, const DecodeOptions&) const override;
     std::unique_ptr<Batch> make_batch(const BatchConfig&) const override;
 };
@@ -282,7 +282,8 @@ void Request::rollback_speculative(std::int64_t accepted) {
     verification.reset();
 }
 
-std::vector<std::pair<Device, std::size_t>> Request::growth(const Input& input, const ForwardOptions& options) const {
+std::vector<std::pair<tensor::Device, std::size_t>> Request::growth(const Input& input,
+                                                                    const ForwardOptions& options) const {
     const auto [count, tokens] = input.shape();
     auto demand = growth_rows(count, tokens, std::max(options.kv_capacity, input.kv_length));
     auto& bytes = demand.front().second;
@@ -323,7 +324,7 @@ BatchGrowth Request::growth_rows(std::int64_t count, std::int64_t tokens, std::i
     return result;
 }
 
-std::vector<std::pair<Device, std::size_t>> Request::preallocate_growth() const {
+std::vector<std::pair<tensor::Device, std::size_t>> Request::preallocate_growth() const {
     std::size_t bytes = 0;
     const auto context = model.metadata().max_position_embeddings;
     for (std::size_t i = 0; i < layers.size(); ++i) {
@@ -334,7 +335,7 @@ std::vector<std::pair<Device, std::size_t>> Request::preallocate_growth() const 
     return {{model.kv_device, bytes}};
 }
 
-std::string Request::session_cache_key() const { return model.kv_dtype == kUInt8 ? ";relative-kv-int8" : ""; }
+std::string Request::session_cache_key() const { return model.kv_dtype == tensor::kUInt8 ? ";relative-kv-int8" : ""; }
 
 void Request::preallocate() {
     if (cursor)
@@ -349,8 +350,8 @@ void Request::preallocate() {
     }
 }
 
-std::vector<Tensor> state_storage(const std::vector<Layer>& layers) {
-    std::vector<Tensor> roots;
+std::vector<tensor::Tensor> state_storage(const std::vector<Layer>& layers) {
+    std::vector<tensor::Tensor> roots;
     for (const auto& layer : layers) {
         if (layer.cache.defined()) {
             roots.push_back(layer.cache.physical_key);
@@ -363,10 +364,10 @@ std::vector<Tensor> state_storage(const std::vector<Layer>& layers) {
     return roots;
 }
 
-std::vector<Tensor> Request::storage() const { return state_storage(layers); }
+std::vector<tensor::Tensor> Request::storage() const { return state_storage(layers); }
 
-std::vector<Tensor*> Request::graph_state() {
-    std::vector<Tensor*> inputs;
+std::vector<tensor::Tensor*> Request::graph_state() {
+    std::vector<tensor::Tensor*> inputs;
     for (auto& layer : layers)
         for (auto& history : layer.history) {
             if (!history.defined())
@@ -402,10 +403,10 @@ TextSessionState Request::capture_text_session_state(const std::vector<std::int6
         } else
             saved.full_attention = capture_kv(cache, cursor, result.bytes, true);
         saved.full_attention.destination = model.device;
-        std::array<Tensor, 4> concatenated;
+        std::array<tensor::Tensor, 4> concatenated;
         for (std::size_t j = 0; j < concatenated.size(); ++j)
             concatenated[j] = layer.history[j];
-        saved.convolution = ops::copy(ops::cat(concatenated, -1), Device{kCPU});
+        saved.convolution = ops::copy(ops::cat(concatenated, -1), tensor::Device{tensor::kCPU});
         result.bytes += session_tensor_bytes(saved.convolution);
     }
     result.payload = std::move(blocks);
@@ -437,7 +438,7 @@ class SessionRestore final : public Restore {
                 kv.capacity < std::min(saved_.cache_pos, kv.ring ? model.config.window : kv.capacity) ||
                 !saved.convolution || !saved.convolution.device().is_cpu() || saved.convolution.dim() != 3 ||
                 saved.convolution.size(0) != 1 || saved.convolution.size(1) != model.config.taps - 1 ||
-                saved.convolution.size(2) != width || saved.convolution.scalar_type() != kFloat32)
+                saved.convolution.size(2) != width || saved.convolution.scalar_type() != tensor::kFloat32)
                 throw std::invalid_argument("invalid Inkling session layer");
             kv.destination = model.kv_device;
         }
@@ -483,7 +484,7 @@ class SessionRestore final : public Restore {
         }
     }
 
-    std::vector<Tensor> storage() const override { return state_storage(next_); }
+    std::vector<tensor::Tensor> storage() const override { return state_storage(next_); }
     void publish() noexcept override {
         request_.release_graphs();
         request_.layers = std::move(next_);
@@ -514,10 +515,10 @@ tyloi::engine::Metrics Request::metrics() const {
             {"relative_kv_ram_bytes", model.kv_device.is_cpu() ? double(bytes) : 0.0}};
 }
 
-Tensor convolve(std::span<Layer* const> layers, const Block& block, Tensor input, int slot, const Tensor& dynamic = {},
-                std::span<LayerJournal* const> journals = {}) {
-    input = ops::contiguous(ops::cast(input, kFloat32));
-    std::array<Tensor*, max_decode_rows> histories{};
+tensor::Tensor convolve(std::span<Layer* const> layers, const Block& block, tensor::Tensor input, int slot,
+                        const tensor::Tensor& dynamic = {}, std::span<LayerJournal* const> journals = {}) {
+    input = ops::contiguous(ops::cast(input, tensor::kFloat32));
+    std::array<tensor::Tensor*, max_decode_rows> histories{};
     for (std::size_t i = 0; i < layers.size(); ++i) {
         auto& history = layers[i]->history[slot];
         if (!history) {
@@ -536,31 +537,33 @@ Tensor convolve(std::span<Layer* const> layers, const Block& block, Tensor input
 }
 
 template <class Staged>
-Tensor attention(std::span<Layer* const> layers, std::span<const std::int64_t> cursors, const Model& model,
-                 const Block& block, const std::array<Tensor, 3>& inputs, bool repeated, const Tensor& positions,
-                 const Tensor& cache_positions, const Tensor& lengths, std::span<const std::int64_t> reserves,
-                 std::span<LayerJournal* const> journals, Staged&& take_staged) {
+tensor::Tensor attention(std::span<Layer* const> layers, std::span<const std::int64_t> cursors, const Model& model,
+                         const Block& block, const std::array<tensor::Tensor, 3>& inputs, bool repeated,
+                         const tensor::Tensor& positions, const tensor::Tensor& cache_positions,
+                         const tensor::Tensor& lengths, std::span<const std::int64_t> reserves,
+                         std::span<LayerJournal* const> journals, Staged&& take_staged) {
     const auto batch = inputs[0].size(0), tokens = inputs[0].size(1), width = model.metadata().head_dim;
     const auto epsilon = model.metadata().rms_norm_eps;
     const bool same = block.sliding && !repeated;
-    const auto project_normalized = [&](const Tensor& input, const Tensor& norm, std::span<const Tensor> weights) {
+    const auto project_normalized = [&](const tensor::Tensor& input, const tensor::Tensor& norm,
+                                        std::span<const tensor::Tensor> weights) {
         const auto source = ops::contiguous(input);
-        Tensor normalized;
+        tensor::Tensor normalized;
         auto result = ops::project_group_rms(source, norm, weights, epsilon, 0, normalized);
         return result.empty() ? ops::project_group(ops::rms_norm(source, norm, epsilon, 0), weights) : result;
     };
     const auto projected = project_normalized(inputs[0], block.q_norm, std::span{block.query}.first(same ? 6 : 4));
-    auto query = ops::reshape(ops::cast(projected[0], kFloat32), {batch, tokens, block.query_heads, width});
-    auto relative =
-        ops::reshape(ops::cast(projected[1], kFloat32), {batch, tokens, block.query_heads, model.config.relative_dim});
-    const auto cache_input = [&](int slot, const Tensor& input, const Tensor& norm, const Tensor& weight,
-                                 const Tensor& taps) {
+    auto query = ops::reshape(ops::cast(projected[0], tensor::kFloat32), {batch, tokens, block.query_heads, width});
+    auto relative = ops::reshape(ops::cast(projected[1], tensor::kFloat32),
+                                 {batch, tokens, block.query_heads, model.config.relative_dim});
+    const auto cache_input = [&](int slot, const tensor::Tensor& input, const tensor::Tensor& norm,
+                                 const tensor::Tensor& weight, const tensor::Tensor& taps) {
         if (same)
             return convolve(layers, block, projected[4 + slot], slot, {}, journals);
         const std::array group{weight, taps};
         const auto values = project_normalized(input, norm, std::span{group}.first(block.sliding ? 1 : 2));
-        const auto dynamic = block.sliding ? Tensor{}
-                                           : ops::reshape(ops::cast(values[1], kFloat32),
+        const auto dynamic = block.sliding ? tensor::Tensor{}
+                                           : ops::reshape(ops::cast(values[1], tensor::kFloat32),
                                                           {batch, tokens, block.kv_heads, model.config.taps});
         return convolve(layers, block, values[0], slot, dynamic, journals);
     };
@@ -578,7 +581,7 @@ Tensor attention(std::span<Layer* const> layers, std::span<const std::int64_t> c
         ops::normalize_loop_projections(norms, positions, model.config.log_scale_floor, model.config.log_scale_alpha);
     const auto& [half_q, half_k, half_v, rel] = normalized;
     const auto bias = ops::transpose(ops::matmul(rel, ops::transpose(block.relative_bias, 0, 1)), 1, 2);
-    const auto sinks = ops::contiguous(ops::transpose(ops::cast(projected[2], kFloat32), 1, 2));
+    const auto sinks = ops::contiguous(ops::transpose(ops::cast(projected[2], tensor::kFloat32), 1, 2));
     std::vector<ops::RelativeCache> caches, backing;
     const auto staged = take_staged();
     for (std::size_t row = 0; row < layers.size(); ++row) {
@@ -598,9 +601,9 @@ Tensor attention(std::span<Layer* const> layers, std::span<const std::int64_t> c
                     journals);
 }
 
-Tensor mixture(const Model& model, const Block& block, const Tensor& input, std::int64_t visit, std::int64_t visits,
-               RouteRows span, std::span<Layer* const> layers, std::span<LayerJournal* const> journals,
-               const Tensor& residual) {
+tensor::Tensor mixture(const Model& model, const Block& block, const tensor::Tensor& input, std::int64_t visit,
+                       std::int64_t visits, RouteRows span, std::span<Layer* const> layers,
+                       std::span<LayerJournal* const> journals, const tensor::Tensor& residual) {
     const auto flat = ops::contiguous(ops::reshape(input, {-1, input.size(-1)}));
     ops::MoeRouting policy;
     policy.activation = ops::RouterActivation::sigmoid;
@@ -612,7 +615,7 @@ Tensor mixture(const Model& model, const Block& block, const Tensor& input, std:
                                      span.total ? span.total : flat.size(0), visit, visits);
     if (!experts.reduced && input.size(1) == 1 && journals.empty() &&
         std::all_of(layers.begin(), layers.end(), [](const auto* layer) { return bool(layer->history[3]); })) {
-        std::array<Tensor*, max_decode_rows> histories{};
+        std::array<tensor::Tensor*, max_decode_rows> histories{};
         for (std::size_t i = 0; i < layers.size(); ++i)
             histories[i] = &layers[i]->history[3];
         if (auto fused = ops::routed_residual_convolution({histories.data(), layers.size()}, experts.values,
@@ -625,9 +628,10 @@ Tensor mixture(const Model& model, const Block& block, const Tensor& input, std:
         convolve(layers, block, ops::reshape(reduced, {input.size(0), input.size(1), input.size(2)}), 3, {}, journals));
 }
 
-Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* const> requests, const Tensor& positions,
-                      const Tensor& cache_positions, const Tensor& lengths, std::span<const std::int64_t> reserves,
-                      TargetTaps* taps = nullptr, std::span<Verification> journals = {}, RouteRows routes = {});
+tensor::Tensor forward_layers(const Model& model, tensor::Tensor hidden, std::span<Request* const> requests,
+                              const tensor::Tensor& positions, const tensor::Tensor& cache_positions,
+                              const tensor::Tensor& lengths, std::span<const std::int64_t> reserves,
+                              TargetTaps* taps = nullptr, std::span<Verification> journals = {}, RouteRows routes = {});
 
 std::vector<Verification> snapshot_convolutions(std::span<Request* const> states) {
     std::vector<Verification> result;
@@ -655,10 +659,10 @@ std::vector<Verification> snapshot_convolutions(std::span<Request* const> states
     return result;
 }
 
-VerificationOutput evaluate_target(const Model& model, std::span<Request* const> states, Tensor hidden,
-                                   const Tensor& positions, const Tensor& cache_positions, const Tensor& lengths,
-                                   std::span<const std::int64_t> reserves, bool keep_raw, bool verify,
-                                   RouteRows routes = {}) {
+VerificationOutput evaluate_target(const Model& model, std::span<Request* const> states, tensor::Tensor hidden,
+                                   const tensor::Tensor& positions, const tensor::Tensor& cache_positions,
+                                   const tensor::Tensor& lengths, std::span<const std::int64_t> reserves, bool keep_raw,
+                                   bool verify, RouteRows routes = {}) {
     const auto batch = hidden.size(0), tokens = hidden.size(1);
     auto journals = verify ? snapshot_convolutions(states) : std::vector<Verification>{};
     TargetTaps taps(keep_raw && model.draft ? model.draft->target_layers() : std::span<const std::int64_t>{}, 1,
@@ -666,7 +670,7 @@ VerificationOutput evaluate_target(const Model& model, std::span<Request* const>
     hidden = forward_layers(model, std::move(hidden), states, positions, cache_positions, lengths, reserves,
                             taps ? &taps : nullptr, journals, routes);
     auto normalized = model.normalize(hidden, batch, tokens);
-    Tensor raw;
+    tensor::Tensor raw;
     if (keep_raw) {
         taps.capture(model.metadata().num_hidden_layers, normalized);
         raw = taps.finish(hidden);
@@ -674,7 +678,7 @@ VerificationOutput evaluate_target(const Model& model, std::span<Request* const>
     return {{.hidden = std::move(normalized), .raw = std::move(raw)}, std::move(journals)};
 }
 
-Tensor Model::forward(Input input, State& state, const ForwardOptions& options) const {
+tensor::Tensor Model::forward(Input input, State& state, const ForwardOptions& options) const {
     auto* request = dynamic_cast<Request*>(&state);
     if (!request || &request->model != this)
         throw std::invalid_argument("Inkling state belongs to another model");
@@ -696,10 +700,10 @@ Tensor Model::forward(Input input, State& state, const ForwardOptions& options) 
     auto hidden = ops::contiguous(ops::cast(
         (input.embeddings ? input.embeddings
                           : embedding(ops::reshape(ops::copy(input.ids, device), {batch, tokens}), device.index)),
-        kFloat32));
+        tensor::kFloat32));
     if (hidden.size(-1) != metadata().hidden_size)
         throw std::invalid_argument("invalid Inkling input width");
-    const auto positions = input.positions ? ops::reshape(ops::cast(input.positions, kInt64, device), {tokens})
+    const auto positions = input.positions ? ops::reshape(ops::cast(input.positions, tensor::kInt64, device), {tokens})
                                            : ops::arange(cursor + request->position_delta,
                                                          cursor + request->position_delta + tokens, device);
     const auto position_options = device;
@@ -724,9 +728,9 @@ Tensor Model::forward(Input input, State& state, const ForwardOptions& options) 
 }
 
 #if TYLOINFER_HAS_CUDA
-StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, std::vector<Request*> states, Tensor host,
-                                     std::span<const std::int64_t> requested_reserve, bool raw, bool project_logits,
-                                     RouteRows routes) {
+StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, std::vector<Request*> states,
+                                     tensor::Tensor host, std::span<const std::int64_t> requested_reserve, bool raw,
+                                     bool project_logits, RouteRows routes) {
     const auto device = model.device;
     const auto batch = host.size(0), width = host.size(1), rows = batch * width;
     const bool verify = width > 1;
@@ -751,9 +755,8 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
                 co_return;
         }
         co_yield GraphPhase::ready;
-        std::vector<std::pair<Device, std::size_t>> pinned;
-        auto growth =
-            gpu::batch_graph_fixed_growth(device, gpu::options::layer_timings(), std::size_t(rows), experts, &pinned);
+        std::vector<std::pair<tensor::Device, std::size_t>> pinned;
+        auto growth = gpu::batch_graph_fixed_growth(device, false, std::size_t(rows), experts, &pinned);
         for (std::size_t lane = 0; lane < states.size(); ++lane) {
             Input input{.ids = ops::slice(host, 0, lane, lane + 1), .confirmed = verify ? 1 : 0};
             auto backing = states[lane]->growth(input, ForwardOptions{.kv_capacity = reserves[lane]});
@@ -818,8 +821,9 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
             [&] {
                 const auto& data = cell.inputs.tensor().dense();
                 const auto lengths = data.select(0, 2).reshape({batch, width});
-                auto hidden =
-                    model.embedding(data.select(0, 0).reshape({batch, width}), device.index).dense().to(kFloat32);
+                auto hidden = model.embedding(data.select(0, 0).reshape({batch, width}), device.index)
+                                  .dense()
+                                  .to(tensor::kFloat32);
                 auto result =
                     evaluate_target(model, states, std::move(hidden), data.select(0, 1), data.select(0, 2) - 1.0,
                                     lengths.select(1, width - 1).contiguous(), reserves, raw, verify, routes);
@@ -864,8 +868,8 @@ StepSequence<Decoded> Model::decode(Input input, State& state, const ForwardOpti
         (input.confirmed == 1 ? !draft || width < 2 || width > draft->maximum_draft_depth() + 1
                               : input.confirmed || width != 1))
         co_return;
-    const auto host =
-        ops::contiguous(ops::cast(input.host_ids ? input.host_ids : ops::copy(input.ids, Device{kCPU}), kInt64));
+    const auto host = ops::contiguous(ops::cast(
+        input.host_ids ? input.host_ids : ops::copy(input.ids, tensor::Device{tensor::kCPU}), tensor::kInt64));
     const auto reserve = std::max(options.kv_capacity, decode.reserve_until);
     auto capture = capture_target(*this, request->target_graphs, {request}, ops::reshape(host, {batch, width}),
                                   std::span{&reserve, std::size_t{1}}, input.raw_hidden != nullptr, false, {});
@@ -881,9 +885,10 @@ StepSequence<Decoded> Model::decode(Input input, State& state, const ForwardOpti
 StepSequence<Decoded> Model::decode(Input, State&, const ForwardOptions&, const DecodeOptions&) const { co_return; }
 
 #endif
-Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* const> requests, const Tensor& positions,
-                      const Tensor& cache_positions, const Tensor& lengths, std::span<const std::int64_t> reserves,
-                      TargetTaps* taps, std::span<Verification> verification, RouteRows routes) {
+tensor::Tensor forward_layers(const Model& model, tensor::Tensor hidden, std::span<Request* const> requests,
+                              const tensor::Tensor& positions, const tensor::Tensor& cache_positions,
+                              const tensor::Tensor& lengths, std::span<const std::int64_t> reserves, TargetTaps* taps,
+                              std::span<Verification> verification, RouteRows routes) {
     const auto& config = model.config;
     const auto loop_width = config.loop_end - config.loop_start;
     const auto loop_visits = 1 + (config.plan->execution_layers() - config.plan->weight_layers()) / loop_width;
@@ -893,7 +898,8 @@ Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* cons
     std::array<Layer*, max_decode_rows> layer_store{};
     std::array<LayerJournal*, max_decode_rows> journal_store{};
     const auto layers = std::span<Layer*>{layer_store.data(), requests.size()};
-    const auto mix = [](const std::vector<Tensor>& history, const Tensor& value, const Tensor& queries) {
+    const auto mix = [](const std::vector<tensor::Tensor>& history, const tensor::Tensor& value,
+                        const tensor::Tensor& queries) {
         const auto width = value.size(-1), heads = queries.numel() / width;
         return ops::reshape(ops::depth_mix(history, value, ops::reshape(queries, {heads, width}), 1e-6f),
                             {value.size(0), value.size(1), heads, width});
@@ -923,8 +929,8 @@ Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* cons
     gpu::KvReadAhead read_ahead(model.device, pinned_layers);
 
 #endif
-    std::vector<Tensor> depth, prelude_depth, previous_depth;
-    Tensor prelude, previous_output;
+    std::vector<tensor::Tensor> depth, prelude_depth, previous_depth;
+    tensor::Tensor prelude, previous_output;
     for (std::size_t i = 0; i < visits; ++i) {
         const auto& block = model.visit(i);
         for (std::size_t row = 0; row < layers.size(); ++row)
@@ -944,10 +950,10 @@ Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* cons
             hidden = prelude;
             depth = prelude_depth;
         }
-        const auto messages = repeated ? mix(previous_depth, previous_output, block.loop_query) : Tensor{};
+        const auto messages = repeated ? mix(previous_depth, previous_output, block.loop_query) : tensor::Tensor{};
         const auto mix_rows =
             block.attention_query.defined() ? mix(depth, hidden, block.attention_query) : ops::unsqueeze(hidden, 2);
-        const auto controller = [&](const Tensor& current, int branch) {
+        const auto controller = [&](const tensor::Tensor& current, int branch) {
             const auto& weights = block.controllers[branch];
             return ops::LoopControl{current,
                                     ops::select(messages, 2, branch),
@@ -956,7 +962,7 @@ Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* cons
                                     weights.gain_forget[1],
                                     block.unit};
         };
-        std::array<Tensor, 3> inputs;
+        std::array<tensor::Tensor, 3> inputs;
         for (int row = 0; row < 3; ++row)
             inputs[row] = ops::select(mix_rows, 2, block.sliding || !block.attention_query.defined() ? 0 : row);
         if (repeated) {
@@ -971,10 +977,10 @@ Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* cons
 #if TYLOINFER_HAS_CUDA
         const auto staged = [&] {
             const auto raw = read_ahead.take(i);
-            return std::vector<Tensor>(raw.begin(), raw.end());
+            return std::vector<tensor::Tensor>(raw.begin(), raw.end());
         };
 #else
-        const auto staged = [&] { return std::vector<Tensor>{}; };
+        const auto staged = [&] { return std::vector<tensor::Tensor>{}; };
 #endif
 
         auto current = attention(std::span<Layer* const>{layers.data(), layers.size()},
@@ -1012,14 +1018,16 @@ class ContinuousBatch final : public Batch {
     bool supports_target_taps() const noexcept override { return true; }
     bool prefers_uniform_verification() const noexcept override { return true; }
     std::size_t prefill_row_bytes() const override { return model_.info().prefill_row_bytes; }
-    StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> states, std::vector<Tensor> ids) override;
-    StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*> states, std::vector<Tensor> ids,
+    StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> states,
+                                               std::vector<tensor::Tensor> ids) override;
+    StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*> states, std::vector<tensor::Tensor> ids,
                                               std::span<const VerificationRow> verification) override;
     BatchGrowth activate_growth(const BatchState&) const override;
     void activate(BatchState&) override;
-    Tensor decode(std::span<const BatchRow>, Tensor ids, const Tensor&) override;
+    tensor::Tensor decode(std::span<const BatchRow>, tensor::Tensor ids, const tensor::Tensor&) override;
     StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow>, bool) override;
-    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&, bool, const Plan&) override;
+    StepSequence<std::optional<tensor::Tensor>> capture(std::span<const BatchRow>, const tensor::Tensor&, bool,
+                                                        const Plan&) override;
     void release(BatchState& state) override;
     bool pause_decode(BatchState& state) override {
 #if TYLOINFER_HAS_CUDA
@@ -1056,14 +1064,14 @@ class ContinuousBatch final : public Batch {
         explicit Row(const ContinuousBatch& owner) : state(owner.model_), owner(owner) {}
         State* target() noexcept override { return &state; }
         std::int64_t position() const override { return state.position(); }
-        std::vector<Tensor> storage() const override { return state.storage(); }
+        std::vector<tensor::Tensor> storage() const override { return state.storage(); }
         std::size_t resident_bytes() const override {
-            std::vector<std::shared_ptr<TensorStorage>> handles;
+            std::vector<std::shared_ptr<tensor::TensorStorage>> handles;
             for (const auto& tensor : storage()) {
                 auto more = tensor.backings();
                 handles.insert(handles.end(), more.begin(), more.end());
             }
-            return backing_bytes(handles);
+            return tensor::backing_bytes(handles);
         }
         BatchGrowth initial_growth_bytes() const override {
             return owner.config_.preallocate ? state.preallocate_growth() : BatchGrowth{};
@@ -1088,8 +1096,8 @@ class ContinuousBatch final : public Batch {
         return candidate->state;
     }
     std::vector<Request*> active(std::span<const BatchRow> rows) const;
-    Tensor evaluate(Tensor ids, const Tensor& positions, const Tensor& lengths, const std::vector<Request*>& states,
-                    std::span<const std::int64_t> reserves) const;
+    tensor::Tensor evaluate(tensor::Tensor ids, const tensor::Tensor& positions, const tensor::Tensor& lengths,
+                            const std::vector<Request*>& states, std::span<const std::int64_t> reserves) const;
 
     const Model& model_;
     BatchConfig config_;
@@ -1097,7 +1105,7 @@ class ContinuousBatch final : public Batch {
     std::unique_ptr<gpu::DecodeStream> stream_;
     std::unique_ptr<gpu::DecodeWindow> graph_;
     gpu::BatchDecodeInputs inputs_;
-    Tensor output_;
+    tensor::Tensor output_;
     std::vector<Request*> graph_states_;
     std::vector<std::int64_t> graph_reserves_;
     TargetGraphs verification_graphs_;
@@ -1114,14 +1122,15 @@ std::unique_ptr<BatchState> ContinuousBatch::make_state(std::int64_t tokens) {
     return std::make_unique<Row>(*this);
 }
 
-StepSequence<std::vector<Decoded>> ContinuousBatch::prefill(std::vector<BatchState*> states, std::vector<Tensor> ids) {
+StepSequence<std::vector<Decoded>> ContinuousBatch::prefill(std::vector<BatchState*> states,
+                                                            std::vector<tensor::Tensor> ids) {
     if (states.empty() || states.size() != ids.size())
         throw std::invalid_argument("invalid Inkling batch prompt");
     std::vector<Decoded> result;
     result.reserve(states.size());
     for (std::size_t i = 0; i < states.size(); ++i) {
         auto& row = request(states[i]);
-        Tensor raw;
+        tensor::Tensor raw;
         Input input;
         input.ids = std::move(ids[i]);
         if (row.predictor)
@@ -1132,7 +1141,8 @@ StepSequence<std::vector<Decoded>> ContinuousBatch::prefill(std::vector<BatchSta
     co_yield std::move(result);
 }
 
-StepSequence<std::vector<Decoded>> ContinuousBatch::verify(std::vector<BatchState*> rows, std::vector<Tensor> ids,
+StepSequence<std::vector<Decoded>> ContinuousBatch::verify(std::vector<BatchState*> rows,
+                                                           std::vector<tensor::Tensor> ids,
                                                            std::span<const VerificationRow> verification) {
     if (!model_.draft || rows.empty() || rows.size() > max_decode_rows || rows.size() != ids.size() ||
         rows.size() != verification.size())
@@ -1164,7 +1174,7 @@ StepSequence<std::vector<Decoded>> ContinuousBatch::verify(std::vector<BatchStat
             states.push_back(&row);
             values.insert(values.end(), verification[i].tokens.begin(), verification[i].tokens.end());
         }
-        const auto host = ops::reshape(ops::tensor(values, Device{kCPU}), {batch, width});
+        const auto host = ops::reshape(ops::tensor(values, tensor::Device{tensor::kCPU}), {batch, width});
         const RouteRows routes{offset, total};
         std::vector<std::int64_t> reserves(states.size(), config_.forward.kv_capacity);
         for (std::size_t i = 0; i < states.size(); ++i) {
@@ -1207,8 +1217,9 @@ StepSequence<std::vector<Decoded>> ContinuousBatch::verify(std::vector<BatchStat
                     values.push_back(state->cursor + t);
             for (const auto* state : states)
                 values.push_back(state->cursor + width);
-            const auto positions = ops::copy(ops::tensor(values, Device{kCPU}), model_.device);
-            auto embedded = ops::cast(model_.embedding(ops::copy(host, model_.device), model_.device.index), kFloat32);
+            const auto positions = ops::copy(ops::tensor(values, tensor::Device{tensor::kCPU}), model_.device);
+            auto embedded =
+                ops::cast(model_.embedding(ops::copy(host, model_.device), model_.device.index), tensor::kFloat32);
             auto eval = evaluate_target(model_, states, std::move(embedded), ops::slice(positions, 0, 0, (0) + (count)),
                                         ops::slice(positions, 0, count, (count) + (count)),
                                         ops::slice(positions, 0, 2 * count, (2 * count) + (batch)), reserves, true,
@@ -1286,19 +1297,20 @@ std::vector<Request*> ContinuousBatch::active(std::span<const BatchRow> rows) co
     return result;
 }
 
-Tensor ContinuousBatch::evaluate(Tensor ids, const Tensor& positions, const Tensor& lengths,
-                                 const std::vector<Request*>& states, std::span<const std::int64_t> reserves) const {
+tensor::Tensor ContinuousBatch::evaluate(tensor::Tensor ids, const tensor::Tensor& positions,
+                                         const tensor::Tensor& lengths, const std::vector<Request*>& states,
+                                         std::span<const std::int64_t> reserves) const {
     const auto count = std::int64_t(states.size());
     if (count <= 0 || ids.dim() != 2 || ids.size(0) != count || ids.size(1) != 1)
         throw std::invalid_argument("Inkling batch decode requires one token per active request");
-    auto embedded = ops::contiguous(ops::cast(model_.embedding(ids, config_.forward.primary), kFloat32));
+    auto embedded = ops::contiguous(ops::cast(model_.embedding(ids, config_.forward.primary), tensor::kFloat32));
     const auto hidden =
         forward_layers(model_, std::move(embedded), std::span<Request* const>{states.data(), states.size()}, positions,
                        ops::add(lengths, -1), lengths, reserves);
     return ops::reshape(model_.logits(model_.normalize(hidden, count, 1), true, LogitPrecision::model), {count, -1});
 }
 
-Tensor ContinuousBatch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor&) {
+tensor::Tensor ContinuousBatch::decode(std::span<const BatchRow> rows, tensor::Tensor ids, const tensor::Tensor&) {
     const auto states = active(rows);
     const auto count = std::int64_t(states.size());
     std::vector<std::int64_t> positions, lengths;
@@ -1309,7 +1321,7 @@ Tensor ContinuousBatch::decode(std::span<const BatchRow> rows, Tensor ids, const
         lengths.push_back(state->position() + 1);
     }
     positions.insert(positions.end(), lengths.begin(), lengths.end());
-    const auto offsets = ops::copy(ops::tensor(positions, Device{kCPU}), model_.device);
+    const auto offsets = ops::copy(ops::tensor(positions, tensor::Device{tensor::kCPU}), model_.device);
     const std::vector<std::int64_t> reserves(states.size(), config_.forward.kv_capacity);
     auto logits = evaluate(std::move(ids), ops::slice(offsets, 0, 0, (0) + (count)),
                            ops::slice(offsets, 0, count, (count) + (count)), states, reserves);
@@ -1353,8 +1365,8 @@ StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const
     result->greedy = greedy;
     result->rebuild = !reuse;
     if (!reuse) {
-        result->growth = gpu::batch_graph_fixed_growth(model_.device, gpu::options::layer_timings(),
-                                                       result->states.size(), experts, &result->pinned_growth);
+        result->growth =
+            gpu::batch_graph_fixed_growth(model_.device, false, result->states.size(), experts, &result->pinned_growth);
         result->routed_upload_bytes = experts.peak_images;
         for (std::size_t i = 0; i < result->states.size(); ++i) {
             const auto* state = result->states[i];
@@ -1368,8 +1380,8 @@ StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const
     co_yield std::unique_ptr<Plan>(std::move(result));
 }
 
-StepSequence<std::optional<Tensor>> ContinuousBatch::capture(std::span<const BatchRow> rows, const Tensor&, bool greedy,
-                                                             const Plan& candidate) {
+StepSequence<std::optional<tensor::Tensor>>
+ContinuousBatch::capture(std::span<const BatchRow> rows, const tensor::Tensor&, bool greedy, const Plan& candidate) {
     const auto& plan = static_cast<const GraphPlan&>(candidate);
     const auto states = active(rows);
     if (states != plan.states || greedy != plan.greedy)
@@ -1388,7 +1400,7 @@ StepSequence<std::optional<Tensor>> ContinuousBatch::capture(std::span<const Bat
                 ensure_cache(states[i]->layers[j], model_, block, 1,
                              capacity(model_, block, cursor, 1, plan.reserves[i]), cursor);
             }
-        graph_ = std::make_unique<gpu::DecodeWindow>(gpu::options::layer_timings(), true);
+        graph_ = std::make_unique<gpu::DecodeWindow>(false, true);
         graph_->set_profile_geometry("batch_decode", count);
         graph_->prepare_pool();
         inputs_.allocate(*graph_, model_.device, count);
@@ -1440,7 +1452,7 @@ StepSequence<std::optional<Tensor>> ContinuousBatch::capture(std::span<const Bat
         state->advance(1);
     ++replays_;
     scope.reset();
-    co_yield std::optional<Tensor>(output_);
+    co_yield std::optional<tensor::Tensor>(output_);
 }
 
 void ContinuousBatch::release(BatchState& state) {
@@ -1468,8 +1480,8 @@ void ContinuousBatch::clear() {
 
 #else
 StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const BatchRow>, bool) { co_return; }
-StepSequence<std::optional<Tensor>> ContinuousBatch::capture(std::span<const BatchRow>, const Tensor&, bool,
-                                                             const Plan&) {
+StepSequence<std::optional<tensor::Tensor>> ContinuousBatch::capture(std::span<const BatchRow>, const tensor::Tensor&,
+                                                                     bool, const Plan&) {
     co_return;
 }
 void ContinuousBatch::release(BatchState& state) { (void)request(&state); }
@@ -1525,7 +1537,8 @@ Block load_block(const Model& model, const weights::Loader& loader, int physical
     if (physical >= config.loop_start && physical < config.loop_end) {
         block.loop_query = ops::contiguous(loader.tensor(root + "loop_msg_query.weight"));
         if (model.device.is_cuda())
-            block.unit = ops::cast(ops::full(std::array{model.metadata().hidden_size}, 1, model.device), kFloat32);
+            block.unit =
+                ops::cast(ops::full(std::array{model.metadata().hidden_size}, 1, model.device), tensor::kFloat32);
         constexpr std::array names{"q", "k", "v", "ffn"};
         for (std::size_t i = 0; i < names.size(); ++i) {
             const auto control = root + "loop_" + names[i] + "_ctrl_";
@@ -1553,7 +1566,7 @@ Block load_block(const Model& model, const weights::Loader& loader, int physical
 } // namespace
 
 void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource> source, std::string_view definition,
-          const weights::Loader& loader, LayerPlacementConfig& placement, const LoadOptions& options) {
+          const weights::Loader& loader, weights::LayerPlacementConfig& placement, const LoadOptions& options) {
     validate_model_source(*source);
     auto model = std::make_unique<Model>();
     model->graph = graph(*source);
@@ -1562,14 +1575,14 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     auto& metadata = model->config.metadata;
 #if TYLOINFER_HAS_CUDA
     const auto memory = gpu::Executor::current().kv_memory();
-    const auto kv = memory ? memory->policy() : engine::KvOptions{};
-    model->kv_device = kv.placement == "ram" ? Device{kCPU} : model->device;
-    model->kv_dtype = kv.relative_kv_int8 ? kUInt8 : kFloat16;
+    const auto kv = memory ? memory->policy() : memory::KvOptions{};
+    model->kv_device = kv.placement == "ram" ? tensor::Device{tensor::kCPU} : model->device;
+    model->kv_dtype = kv.relative_kv_int8 ? tensor::kUInt8 : tensor::kFloat16;
     model->kv_width = gpu::attention::relative_kv_width(int(metadata.head_dim), model->kv_dtype);
 
 #else
     model->kv_device = model->device;
-    model->kv_dtype = kFloat16;
+    model->kv_dtype = tensor::kFloat16;
     model->kv_width = metadata.head_dim;
 
 #endif

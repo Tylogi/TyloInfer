@@ -13,6 +13,10 @@ namespace tyloi::models {
 
 std::string config_json(const ModelSource& source, const std::string& external_path = {});
 
+namespace lfm3::d1 {
+bool matches_model_config(std::string_view config);
+}
+
 struct ContextDefaults {
     bool sparse_attention = false;
     std::int64_t context_size = 32768;

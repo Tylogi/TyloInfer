@@ -19,15 +19,15 @@
 namespace tyloinfer::qsa {
 struct RamKvPrefixImages::Impl {
     struct File {
-        std::weak_ptr<const tyloi::FileRangeReader> reader;
-        std::map<std::uint64_t, std::weak_ptr<const RamKvImage>> images;
+        std::weak_ptr<const tyloi::io::FileRangeReader> reader;
+        std::map<std::uint64_t, std::weak_ptr<const tyloi::encoding::qsa::RamKvImage>> images;
     };
     mutable std::mutex mutex;
-    std::map<const tyloi::FileRangeReader*, File> files;
+    std::map<const tyloi::io::FileRangeReader*, File> files;
 };
 RamKvPrefixImages::RamKvPrefixImages() : impl_(std::make_unique<Impl>()) {}
 RamKvPrefixImages::~RamKvPrefixImages() = default;
-RamKvImagePtr RamKvPrefixImages::find(const RamKvSnapshotBlock& block) const {
+tyloi::encoding::qsa::RamKvImagePtr RamKvPrefixImages::find(const RamKvSnapshotBlock& block) const {
     const auto& backing = block.backing;
     if (!backing || !backing->source)
         return {};
@@ -46,7 +46,7 @@ RamKvImagePtr RamKvPrefixImages::find(const RamKvSnapshotBlock& block) const {
         image->key_bits != backing->key_bits || image->value_bits != backing->value_bits ||
         image->key_state_bits != backing->key_state_bits || image->value_state_bits != backing->value_state_bits)
         return {};
-    auto alias = std::make_shared<RamKvImage>(*image);
+    auto alias = std::make_shared<tyloi::encoding::qsa::RamKvImage>(*image);
     alias->shared_prefix_allocation = true;
     return alias;
 }
@@ -93,11 +93,11 @@ void RamKvPrefixImages::remember(const RamKvSnapshot& source, const RamKvSnapsho
 }
 namespace {
 struct SequentialFileSpan {
-    const tyloi::FileRangeReader* reader;
-    tyloi::ReadSpan span;
+    const tyloi::io::FileRangeReader* reader;
+    tyloi::encoding::ReadSpan span;
 };
 using SequentialFileGroup = std::pair<std::size_t, std::size_t>;
-constexpr std::size_t sequential_read_window = ScopedFileReadWindow::capacity;
+constexpr std::size_t sequential_read_window = tyloi::io::ScopedFileReadWindow::capacity;
 constexpr unsigned sequential_read_threads = 4;
 
 bool read_sequential_files(const std::vector<RamKvReadInto>& requests, std::uint64_t& completed, bool padded) {
@@ -197,7 +197,7 @@ bool read_sequential_files(const std::vector<RamKvReadInto>& requests, std::uint
         }
     };
     try {
-        static tyloi::HostParallelPool readers;
+        static tyloi::memory::HostParallelPool readers;
         readers.run(0, static_cast<std::int64_t>(groups.size()), 1, int(threads), read_group);
     } catch (...) {
         completed = done.load(std::memory_order_relaxed);
@@ -212,14 +212,6 @@ bool read_sequential_files(const std::vector<RamKvReadInto>& requests, std::uint
                 std::memmove(request.destination + extent, request.destination + backing.key_bytes,
                              backing.value_bytes);
         }
-    if (const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<bool> reported{false};
-        if (!reported.exchange(true))
-            std::fprintf(stderr,
-                         "native_qsa_sequential_files actual_match=1 requests=%zu groups=%zu threads=%u "
-                         "window_bytes=%zu max_read_amplification=2\n",
-                         requests.size(), groups.size(), threads, sequential_read_window);
-    }
     return true;
 }
 } // namespace
@@ -270,7 +262,7 @@ void RamKvReadSource::read_into(std::size_t offset, std::uint8_t* destination, s
             std::memcpy(destination, data.data(), count);
     }
 }
-void RamKvReadSource::read_into_batch(const std::vector<tyloi::ReadSpan>& spans) const {
+void RamKvReadSource::read_into_batch(const std::vector<tyloi::encoding::ReadSpan>& spans) const {
     for (const auto& span : spans) {
         if (span.offset > bytes)
             throw std::out_of_range("QSA byte source extent changed");
@@ -287,12 +279,12 @@ void RamKvReadSource::read_into_batch(const std::vector<tyloi::ReadSpan>& spans)
             read_into(span.offset, reinterpret_cast<std::uint8_t*>(span.destination), span.size);
 }
 namespace {
-void validate(const RamKvImagePtr& image) {
+void validate(const tyloi::encoding::qsa::RamKvImagePtr& image) {
     if (!image || !image->owner || !image->key || !image->value || !image->key_bytes || !image->value_bytes ||
         image->key_bytes > std::numeric_limits<std::size_t>::max() - image->value_bytes)
         throw std::invalid_argument("Invalid QSA RAM image");
 }
-bool same_encoding(const RamKvImage& image, const RamKvBacking& backing) {
+bool same_encoding(const tyloi::encoding::qsa::RamKvImage& image, const RamKvBacking& backing) {
     return image.key_bytes == backing.key_bytes && image.value_bytes == backing.value_bytes &&
            image.key_bits == backing.key_bits && image.value_bits == backing.value_bits &&
            image.key_state_bits == backing.key_state_bits && image.value_state_bits == backing.value_state_bits;
@@ -306,10 +298,10 @@ bool valid_backing(const RamKvBacking& backing) {
     return backing.source->valid() && backing.offset <= backing.source->bytes &&
            backing.key_bytes + backing.value_bytes <= backing.source->bytes - backing.offset;
 }
-RamKvImage backing_layout(const RamKvBacking& backing) {
+tyloi::encoding::qsa::RamKvImage backing_layout(const RamKvBacking& backing) {
     if (!valid_backing(backing))
         throw std::runtime_error("Invalid QSA SSD backing");
-    RamKvImage image;
+    tyloi::encoding::qsa::RamKvImage image;
     image.key_bytes = backing.key_bytes;
     image.value_bytes = backing.value_bytes;
     image.key_bits = backing.key_bits;
@@ -318,7 +310,7 @@ RamKvImage backing_layout(const RamKvBacking& backing) {
     image.value_state_bits = backing.value_state_bits;
     return image;
 }
-RamKvImage read_backing_view(const RamKvBacking& backing, std::size_t* retained_bytes = nullptr) {
+tyloi::encoding::qsa::RamKvImage read_backing_view(const RamKvBacking& backing, std::size_t* retained_bytes = nullptr) {
     auto image = backing_layout(backing);
     std::shared_ptr<const std::vector<std::uint8_t>> bytes;
     if (backing.source)
@@ -335,8 +327,8 @@ RamKvImage read_backing_view(const RamKvBacking& backing, std::size_t* retained_
         *retained_bytes = bytes->capacity();
     return image;
 }
-MicroblockImage copy_image(const RamKvImage& view) {
-    MicroblockImage image;
+tyloi::encoding::qsa::MicroblockImage copy_image(const tyloi::encoding::qsa::RamKvImage& view) {
+    tyloi::encoding::qsa::MicroblockImage image;
     image.key.assign(view.key, view.key + view.key_bytes);
     image.value.assign(view.value, view.value + view.value_bytes);
     image.key_bits = view.key_bits;
@@ -345,12 +337,14 @@ MicroblockImage copy_image(const RamKvImage& view) {
     image.value_state_bits = view.value_state_bits;
     return image;
 }
-MicroblockImage read_backing(const RamKvBacking& backing) { return copy_image(read_backing_view(backing)); }
+tyloi::encoding::qsa::MicroblockImage read_backing(const RamKvBacking& backing) {
+    return copy_image(read_backing_view(backing));
+}
 } // namespace
 struct RamKvStore::Impl {
     using Lru = std::set<std::pair<std::uint64_t, std::size_t>>;
     struct Entry {
-        RamKvImagePtr image;
+        tyloi::encoding::qsa::RamKvImagePtr image;
         std::shared_ptr<const RamKvBacking> backing;
         std::array<std::size_t, 3> bytes{};
         std::uint64_t generation = 0, access = 0;
@@ -417,7 +411,7 @@ struct RamKvStore::Impl {
     std::uint64_t serial = 0;
     RamKvStoreStats counters;
     std::array<long double, 3> precision_bytes{};
-    void account_shared_image(const RamKvImagePtr& image, int direction) {
+    void account_shared_image(const tyloi::encoding::qsa::RamKvImagePtr& image, int direction) {
         if (!image || !image->shared_prefix_allocation)
             return;
         if (direction > 0)
@@ -710,15 +704,17 @@ struct RamKvStore::Impl {
         result->tier = e.tier;
         return result;
     }
-    RamKvImagePtr load(const RamKvBacking& backing) {
+    tyloi::encoding::qsa::RamKvImagePtr load(const RamKvBacking& backing) {
         auto result = allocate(read_backing(backing));
         validate(result);
         return result;
     }
-    RamKvImagePtr admit_loaded(std::size_t id, const Entry& original, RamKvImagePtr image, std::size_t budget,
-                               const RamKvImage* pending = nullptr, bool evict_cold = true);
-    void admit_read(std::size_t id, std::uint64_t generation, const RamKvImage& view, RamKvImagePtr image,
-                    std::size_t budget, bool evict_cold = true);
+    tyloi::encoding::qsa::RamKvImagePtr admit_loaded(std::size_t id, const Entry& original,
+                                                     tyloi::encoding::qsa::RamKvImagePtr image, std::size_t budget,
+                                                     const tyloi::encoding::qsa::RamKvImage* pending = nullptr,
+                                                     bool evict_cold = true);
+    void admit_read(std::size_t id, std::uint64_t generation, const tyloi::encoding::qsa::RamKvImage& view,
+                    tyloi::encoding::qsa::RamKvImagePtr image, std::size_t budget, bool evict_cold = true);
 };
 RamKvStore::RamKvStore(RamKvStoreConfig c, Allocate a, Encode e, Publish p)
     : RamKvStore(std::move(c), std::move(a), std::move(e), std::move(p), {}) {}
@@ -726,12 +722,13 @@ RamKvStore::RamKvStore(RamKvStoreConfig c, Allocate a, Encode e, Publish p, Allo
     : impl_(std::make_shared<Impl>(std::move(c), std::move(a), std::move(e), std::move(p), std::move(v))) {}
 RamKvStore::~RamKvStore() = default;
 
-std::size_t RamKvStore::append(RamKvImagePtr image, std::array<std::size_t, 3> sizes, std::uint64_t epoch,
-                               std::shared_ptr<const RamKvBacking> prefix) {
+std::size_t RamKvStore::append(tyloi::encoding::qsa::RamKvImagePtr image, std::array<std::size_t, 3> sizes,
+                               std::uint64_t epoch, std::shared_ptr<const RamKvBacking> prefix) {
     return append_at_tier(std::move(image), sizes, impl_->config.pressure.canonical_tier, epoch, std::move(prefix));
 }
-std::size_t RamKvStore::append_at_tier(RamKvImagePtr image, std::array<std::size_t, 3> sizes, RamKvTier initial,
-                                       std::uint64_t epoch, std::shared_ptr<const RamKvBacking> prefix) {
+std::size_t RamKvStore::append_at_tier(tyloi::encoding::qsa::RamKvImagePtr image, std::array<std::size_t, 3> sizes,
+                                       RamKvTier initial, std::uint64_t epoch,
+                                       std::shared_ptr<const RamKvBacking> prefix) {
     validate(image);
     auto& s = *impl_;
     const auto tier = unsigned(initial);
@@ -790,7 +787,7 @@ std::size_t RamKvStore::relocate(const Relocate& relocate) {
     auto& s = *impl_;
     std::lock_guard<std::mutex> maintenance(s.maintenance);
     std::vector<std::size_t> ids;
-    std::vector<RamKvImagePtr> images;
+    std::vector<tyloi::encoding::qsa::RamKvImagePtr> images;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
         for (std::size_t id = 0; id < s.entries.size(); ++id)
@@ -872,14 +869,14 @@ RamPressurePlan RamKvStore::maintain(std::size_t budget, bool allow_ssd, Pressur
                     old.push_back(s.entries[id]);
                 }
             }
-            std::vector<RamKvImagePtr> encoded;
+            std::vector<tyloi::encoding::qsa::RamKvImagePtr> encoded;
             std::vector<std::shared_ptr<const RamKvBacking>> backings;
             if (action.to == RamKvTier::Ssd) {
                 backings.reserve(old.size());
                 for (const auto& e : old)
                     backings.push_back(s.spill(e, preserve_encoding));
             } else {
-                std::vector<RamKvImagePtr> input;
+                std::vector<tyloi::encoding::qsa::RamKvImagePtr> input;
                 input.reserve(old.size());
                 for (const auto& e : old)
                     input.push_back(e.image);
@@ -922,8 +919,8 @@ RamPressurePlan RamKvStore::maintain(std::size_t budget, bool allow_ssd, Pressur
                                    action.to == RamKvTier::Ssd && same_encoding(*old[i].image, *backings[i])
                                        ? old[i].generation
                                        : s.next(),
-                                   action.to == RamKvTier::Ssd ? RamKvImagePtr{} : encoded[i], old[i].image, action.to,
-                                   action.to == RamKvTier::Ssd ? backings[i] : nullptr});
+                                   action.to == RamKvTier::Ssd ? tyloi::encoding::qsa::RamKvImagePtr{} : encoded[i],
+                                   old[i].image, action.to, action.to == RamKvTier::Ssd ? backings[i] : nullptr});
             s.publish(changes);
             index.commit();
             for (std::size_t i = 0; i < old.size(); ++i) {
@@ -960,7 +957,7 @@ RamPressurePlan RamKvStore::maintain(std::size_t budget, bool allow_ssd, Pressur
             return s.observed(budget, false, allow_ssd, mode);
     }
 }
-RamKvImagePtr RamKvStore::read(std::size_t id, std::size_t budget, bool admit) {
+tyloi::encoding::qsa::RamKvImagePtr RamKvStore::read(std::size_t id, std::size_t budget, bool admit) {
     auto& s = *impl_;
     std::lock_guard<std::mutex> worker(s.maintenance);
     Impl::Entry original;
@@ -984,8 +981,9 @@ RamKvImagePtr RamKvStore::read(std::size_t id, std::size_t budget, bool admit) {
         return image;
     return s.admit_loaded(id, original, std::move(image), budget);
 }
-RamKvImagePtr RamKvStore::Impl::admit_loaded(std::size_t id, const Entry& original, RamKvImagePtr image,
-                                             std::size_t budget, const RamKvImage* pending, bool evict_cold) {
+tyloi::encoding::qsa::RamKvImagePtr
+RamKvStore::Impl::admit_loaded(std::size_t id, const Entry& original, tyloi::encoding::qsa::RamKvImagePtr image,
+                               std::size_t budget, const tyloi::encoding::qsa::RamKvImage* pending, bool evict_cold) {
     auto& s = *this;
     const auto bytes = image ? image->bytes() : pending->bytes();
     const auto tier = original.backing->tier;
@@ -1100,8 +1098,11 @@ RamKvSnapshotBlock RamKvStore::source(std::size_t id) const {
     const auto& e = s.entries.at(id);
     return {e.image, e.backing, e.bytes, e.generation, e.access, e.tier};
 }
-MicroblockImage RamKvStore::read_cpu(const RamKvSnapshotBlock& source) { return copy_image(read_cpu_view(source)); }
-RamKvImage RamKvStore::read_cpu_view(const RamKvSnapshotBlock& source, std::size_t* retained_bytes) {
+tyloi::encoding::qsa::MicroblockImage RamKvStore::read_cpu(const RamKvSnapshotBlock& source) {
+    return copy_image(read_cpu_view(source));
+}
+tyloi::encoding::qsa::RamKvImage RamKvStore::read_cpu_view(const RamKvSnapshotBlock& source,
+                                                           std::size_t* retained_bytes) {
     if (retained_bytes)
         *retained_bytes = 0;
     if (source.image) {
@@ -1154,9 +1155,9 @@ void RamKvStore::read_cpu_image(const RamKvSnapshotBlock& source, std::uint8_t* 
     std::lock_guard<std::mutex> lock(s.mutex);
     s.counters.ssd_read_bytes += kb + vb;
 }
-void RamKvStore::admit_read(std::size_t id, std::uint64_t generation, const MicroblockImage& image,
-                            std::size_t budget) {
-    RamKvImage view;
+void RamKvStore::admit_read(std::size_t id, std::uint64_t generation,
+                            const tyloi::encoding::qsa::MicroblockImage& image, std::size_t budget) {
+    tyloi::encoding::qsa::RamKvImage view;
     view.key = image.key.data();
     view.value = image.value.data();
     view.key_bytes = image.key.size();
@@ -1215,10 +1216,10 @@ void RamKvStore::read_cpu_batch(const std::vector<RamKvReadInto>& requests, bool
     }
     std::map<tyloi::cache::QsaKvStore*, std::vector<const RamKvReadInto*>> groups;
     std::map<const RamKvReadSource*, std::vector<const RamKvReadInto*>> sources;
-    std::vector<tyloi::FileReadRange> file_ranges;
+    std::vector<tyloi::io::FileReadRange> file_ranges;
     file_ranges.reserve(requests.size());
     std::uint64_t file_bytes = 0;
-    std::optional<tyloinfer::ScopedFileReadWindow> read_window;
+    std::optional<tyloi::io::ScopedFileReadWindow> read_window;
     if (sequential)
         read_window.emplace();
     for (const auto& r : requests) {
@@ -1245,7 +1246,7 @@ void RamKvStore::read_cpu_batch(const std::vector<RamKvReadInto>& requests, bool
     }
 
     for (const auto& [source, group] : sources) {
-        std::vector<tyloi::ReadSpan> spans;
+        std::vector<tyloi::encoding::ReadSpan> spans;
         spans.reserve(group.size());
         std::uint64_t bytes = 0;
         for (const auto* r : group) {
@@ -1274,7 +1275,7 @@ void RamKvStore::read_cpu_batch(const std::vector<RamKvReadInto>& requests, bool
         record_reads(bytes);
     }
     if (!file_ranges.empty()) {
-        tyloi::FileRangeReader::read_many(file_ranges);
+        tyloi::io::FileRangeReader::read_many(file_ranges);
         for (const auto& r : requests)
             if (!r.source->image && r.source->backing->source && r.source->backing->source->file_reader) {
                 const auto& b = *r.source->backing;
@@ -1303,17 +1304,18 @@ void RamKvStore::read_cpu_batch(const std::vector<RamKvReadInto>& requests, bool
         record_reads(bytes);
     }
 }
-void RamKvStore::admit_read(std::size_t id, std::uint64_t generation, const RamKvImage& image, std::size_t budget,
-                            bool evict_cold) {
+void RamKvStore::admit_read(std::size_t id, std::uint64_t generation, const tyloi::encoding::qsa::RamKvImage& image,
+                            std::size_t budget, bool evict_cold) {
     impl_->admit_read(id, generation, image, {}, budget, evict_cold);
 }
-void RamKvStore::admit_read(std::size_t id, std::uint64_t generation, RamKvImagePtr image, std::size_t budget,
-                            bool evict_cold) {
+void RamKvStore::admit_read(std::size_t id, std::uint64_t generation, tyloi::encoding::qsa::RamKvImagePtr image,
+                            std::size_t budget, bool evict_cold) {
     validate(image);
     impl_->admit_read(id, generation, *image, image, budget, evict_cold);
 }
-void RamKvStore::Impl::admit_read(std::size_t id, std::uint64_t generation, const RamKvImage& image,
-                                  RamKvImagePtr resident, std::size_t budget, bool evict_cold) {
+void RamKvStore::Impl::admit_read(std::size_t id, std::uint64_t generation,
+                                  const tyloi::encoding::qsa::RamKvImage& image,
+                                  tyloi::encoding::qsa::RamKvImagePtr resident, std::size_t budget, bool evict_cold) {
     auto& s = *this;
     std::unique_lock<std::mutex> worker(s.maintenance, std::defer_lock);
     if (evict_cold)
@@ -1341,7 +1343,7 @@ bool RamKvStore::graph_reads_supported() const {
     // while a captured graph waits for its CPU I/O task.
     return true;
 }
-RamKvImagePtr RamKvStore::resident(std::size_t id) const {
+tyloi::encoding::qsa::RamKvImagePtr RamKvStore::resident(std::size_t id) const {
     auto& s = *impl_;
     std::lock_guard<std::mutex> lock(s.mutex);
     return s.entries.at(id).image;
@@ -1405,7 +1407,7 @@ bool RamKvStore::has_spilled_blocks() const {
     return s.counters.tokens[static_cast<unsigned>(RamKvTier::Ssd)] != 0;
 }
 std::size_t RamKvStore::metadata_bytes_per_block() {
-    return sizeof(Impl::Entry) + sizeof(RamKvChange) + sizeof(RamKvImage) + sizeof(RamKvBacking) +
+    return sizeof(Impl::Entry) + sizeof(RamKvChange) + sizeof(tyloi::encoding::qsa::RamKvImage) + sizeof(RamKvBacking) +
            sizeof(Impl::Lru::value_type) + 8 * sizeof(void*);
 }
 RamKvStoreStats RamKvStore::stats() const {
@@ -1420,14 +1422,14 @@ RamKvStoreStats RamKvStore::stats() const {
                              s.config.pressure.quantize_tokens, s.config.pressure.adaptive_precision);
     return result;
 }
-MicroblockImage RamKvSnapshotBlock::read() const {
+tyloi::encoding::qsa::MicroblockImage RamKvSnapshotBlock::read() const {
     if (!image) {
         if (!backing)
             throw std::runtime_error("QSA snapshot has no retained image");
         return read_backing(*backing);
     }
     validate(image);
-    MicroblockImage result;
+    tyloi::encoding::qsa::MicroblockImage result;
     result.key.assign(image->key, image->key + image->key_bytes);
     result.value.assign(image->value, image->value + image->value_bytes);
     result.key_bits = image->key_bits;
@@ -1496,7 +1498,7 @@ void RamKvStore::restore_foreground(const RamKvSnapshot& state, std::size_t budg
                                     const std::function<void(std::size_t)>& block_read,
                                     const RestoreAllocate& allocate_batch, const Encode& encode_batch,
                                     std::size_t append_bytes, const RestoreReserve& reserve_batch,
-                                    const std::vector<RamKvImagePtr>* shared_images) {
+                                    const std::vector<tyloi::encoding::qsa::RamKvImagePtr>* shared_images) {
     if ((!allocate_batch && !reserve_batch) || !encode_batch)
         throw std::invalid_argument("Missing QSA foreground restore operations");
     restore_impl(state, budget, borrow_prefix, false, block_read, allocate_batch, reserve_batch, encode_batch,
@@ -1505,7 +1507,7 @@ void RamKvStore::restore_foreground(const RamKvSnapshot& state, std::size_t budg
 void RamKvStore::restore_reserved(const RamKvSnapshot& state, std::size_t budget, bool borrow_prefix,
                                   const std::function<void(std::size_t)>& block_read,
                                   const RestoreReserve& reserve_batch, std::size_t append_bytes,
-                                  const std::vector<RamKvImagePtr>* shared_images) {
+                                  const std::vector<tyloi::encoding::qsa::RamKvImagePtr>* shared_images) {
     if (!reserve_batch)
         throw std::invalid_argument("Missing QSA restore reservation operation");
     restore_impl(state, budget, borrow_prefix, false, block_read, {}, reserve_batch, {}, append_bytes, shared_images);
@@ -1513,7 +1515,7 @@ void RamKvStore::restore_reserved(const RamKvSnapshot& state, std::size_t budget
 void RamKvStore::restore_impl(const RamKvSnapshot& state, std::size_t budget, bool borrow_prefix, bool reuse_resident,
                               const std::function<void(std::size_t)>& block_read, const RestoreAllocate& allocate_batch,
                               const RestoreReserve& reserve_batch, const Encode& encode_batch, std::size_t append_bytes,
-                              const std::vector<RamKvImagePtr>* shared_images) {
+                              const std::vector<tyloi::encoding::qsa::RamKvImagePtr>* shared_images) {
     auto& s = *impl_;
     std::unique_lock worker(s.maintenance);
     if (shared_images && shared_images->size() != state.blocks.size())
@@ -1534,9 +1536,11 @@ void RamKvStore::restore_impl(const RamKvSnapshot& state, std::size_t budget, bo
             if (b.backing)
                 tier = b.backing->tier;
             else if (b.image)
-                tier = b.image->key_bits == 0 && b.image->value_bits == 0                       ? RamKvTier::Fp16
-                       : b.image->key_bits == affine8_tag && b.image->value_bits == affine8_tag ? RamKvTier::Affine8
-                                                                                                : RamKvTier::Tq4;
+                tier = b.image->key_bits == 0 && b.image->value_bits == 0 ? RamKvTier::Fp16
+                       : b.image->key_bits == tyloi::encoding::qsa::affine8_tag &&
+                               b.image->value_bits == tyloi::encoding::qsa::affine8_tag
+                           ? RamKvTier::Affine8
+                           : RamKvTier::Tq4;
             else
                 throw std::invalid_argument("QSA SSD prefix has no encoded source");
             // An explicitly selected lower canonical precision still applies
@@ -1596,12 +1600,13 @@ void RamKvStore::restore_impl(const RamKvSnapshot& state, std::size_t budget, bo
     const auto actual_tier = [](const RamKvSnapshotBlock& src) {
         if (!src.image && !src.backing)
             throw std::runtime_error("QSA prefix has no encoded source");
-        return src.image
-                   ? (src.tier != RamKvTier::Ssd                                                   ? src.tier
-                      : src.image->key_bits == 0 && src.image->value_bits == 0                     ? RamKvTier::Fp16
-                      : src.image->key_bits == affine8_tag && src.image->value_bits == affine8_tag ? RamKvTier::Affine8
-                                                                                                   : RamKvTier::Tq4)
-                   : src.backing->tier;
+        return src.image ? (src.tier != RamKvTier::Ssd                               ? src.tier
+                            : src.image->key_bits == 0 && src.image->value_bits == 0 ? RamKvTier::Fp16
+                            : src.image->key_bits == tyloi::encoding::qsa::affine8_tag &&
+                                    src.image->value_bits == tyloi::encoding::qsa::affine8_tag
+                                ? RamKvTier::Affine8
+                                : RamKvTier::Tq4)
+                         : src.backing->tier;
     };
     const auto encoding_tier = [&](std::size_t id) {
         const auto target = metadata[id].tier;
@@ -1612,9 +1617,9 @@ void RamKvStore::restore_impl(const RamKvSnapshot& state, std::size_t budget, bo
     std::size_t maximum_source = 0;
     for (std::size_t id = 0; id < metadata.size(); ++id)
         maximum_source = std::max({maximum_source, metadata[id].bytes[0], source_bytes(state.blocks[id])});
-    const std::size_t metadata_charge = sizeof(Impl::Entry) + sizeof(RamKvChange) + 2 * sizeof(RamKvImagePtr) +
-                                        sizeof(Impl::Lru::value_type) + 4 * sizeof(void*) +
-                                        (reserve_batch ? sizeof(RamKvReadInto) : 0);
+    const std::size_t metadata_charge =
+        sizeof(Impl::Entry) + sizeof(RamKvChange) + 2 * sizeof(tyloi::encoding::qsa::RamKvImagePtr) +
+        sizeof(Impl::Lru::value_type) + 4 * sizeof(void*) + (reserve_batch ? sizeof(RamKvReadInto) : 0);
     if (maximum_source > std::numeric_limits<std::size_t>::max() - metadata_charge ||
         batch > std::numeric_limits<std::size_t>::max() / (maximum_source + metadata_charge))
         throw std::overflow_error("QSA restore staging size overflow");
@@ -1644,7 +1649,7 @@ void RamKvStore::restore_impl(const RamKvSnapshot& state, std::size_t budget, bo
             ++end;
         }
         const auto count = end - begin;
-        std::vector<RamKvImagePtr> images(count);
+        std::vector<tyloi::encoding::qsa::RamKvImagePtr> images(count);
         std::vector<std::shared_ptr<const RamKvBacking>> backing(count);
         if (encode_batch)
             worker.unlock();
@@ -1714,7 +1719,7 @@ void RamKvStore::restore_impl(const RamKvSnapshot& state, std::size_t budget, bo
                     block_read(begin + j);
         }
         for (unsigned tier = 0; tier < 3; ++tier) {
-            std::vector<RamKvImagePtr> source;
+            std::vector<tyloi::encoding::qsa::RamKvImagePtr> source;
             std::vector<std::size_t> ids;
             for (std::size_t j = 0; j < count; ++j)
                 if (images[j]) {

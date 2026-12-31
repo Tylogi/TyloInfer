@@ -15,31 +15,31 @@ namespace tyloi::cuda {
 
 RouteStats::RouteStats(std::string path, bool energy) : path_(std::move(path)), energy_(energy) {}
 
-void RouteStats::record(int layer, const ::tyloi::DenseTensor& ids, const ::tyloi::DenseTensor& weights,
-                        const ::tyloi::DenseTensor& output, int n_experts) {
+void RouteStats::record(int layer, const tensor::DenseTensor& ids, const tensor::DenseTensor& weights,
+                        const tensor::DenseTensor& output, int n_experts) {
     if (layer < 0 || !enabled())
         return;
     auto found = layers_.find(layer);
     if (found == layers_.end()) {
-        const auto options = ::tyloi::TensorOptions().device(ids.device()).dtype(::tyloi::kFloat64);
+        const auto options = tensor::TensorOptions().device(ids.device()).dtype(tensor::kFloat64);
         Layer value{
             zeros({n_experts}, options), zeros({n_experts}, options), zeros({n_experts}, options),
             zeros({n_experts}, options), zeros({n_experts}, options),
         };
         found = layers_.emplace(layer, std::move(value)).first;
     }
-    auto flat_ids = ids.reshape({-1}).to(::tyloi::kInt64);
-    auto flat_weights = weights.reshape({-1}).to(::tyloi::kFloat64);
+    auto flat_ids = ids.reshape({-1}).to(tensor::kInt64);
+    auto flat_weights = weights.reshape({-1}).to(tensor::kFloat64);
     auto ones = ones_like(flat_weights);
     found->second.counts.scatter_add_(0, flat_ids, ones);
     found->second.weight_sum.scatter_add_(0, flat_ids, flat_weights);
     found->second.weight_sq_sum.scatter_add_(0, flat_ids, flat_weights.square());
     if (energy_) {
         auto energy = output.reshape({flat_ids.numel(), output.size(-1)})
-                          .to(::tyloi::kFloat32)
+                          .to(tensor::kFloat32)
                           .square()
                           .sum(1)
-                          .to(::tyloi::kFloat64);
+                          .to(tensor::kFloat64);
         found->second.output_energy.scatter_add_(0, flat_ids, energy);
         found->second.weighted_output_energy.scatter_add_(0, flat_ids, energy * flat_weights.square());
     }

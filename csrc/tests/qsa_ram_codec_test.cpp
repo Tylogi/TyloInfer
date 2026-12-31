@@ -5,14 +5,14 @@
 #include <cstdio>
 #include <stdexcept>
 #include <vector>
-using namespace tyloinfer::qsa;
+using namespace tyloi::encoding::qsa;
 void require(bool value, const char* message) {
     if (!value)
         throw std::runtime_error(message);
 }
 int main() try {
     constexpr std::size_t rows = 4, header = 12;
-    MicroblockImage source;
+    tyloi::encoding::qsa::MicroblockImage source;
     source.key_bits = source.value_bits = 0;
     std::vector<float> expected(rows * 256);
     for (auto* data : {&source.key, &source.value}) {
@@ -30,13 +30,17 @@ int main() try {
                 expected[r * 256 + d] = ggml_fp16_to_fp32(h);
             }
     }
-    CpuTqBlockFitter first(source, rows, 2, RowPrecisionAllocation::Uniform);
+    tyloi::encoding::qsa::CpuTqBlockFitter first(source, rows, 2,
+                                                 tyloi::encoding::qsa::RowPrecisionAllocation::Uniform);
     const auto before = first.bytes();
     const auto affine = first.image({8, 8});
     require(first.bytes() == before, "Affine8 encoding retained a trellis fit");
-    require(affine.key_bits == affine8_tag && affine.value_bits == affine8_tag, "FP16 was not demoted to Affine8");
-    require(encode_cpu_qsa_affine8(source.key.data(), source.key.size(), rows) == affine.key &&
-                encode_cpu_qsa_affine8(source.value.data(), source.value.size(), rows) == affine.value,
+    require(affine.key_bits == tyloi::encoding::qsa::affine8_tag &&
+                affine.value_bits == tyloi::encoding::qsa::affine8_tag,
+            "FP16 was not demoted to Affine8");
+    require(tyloi::encoding::qsa::encode_cpu_qsa_affine8(source.key.data(), source.key.size(), rows) == affine.key &&
+                tyloi::encoding::qsa::encode_cpu_qsa_affine8(source.value.data(), source.value.size(), rows) ==
+                    affine.value,
             "Direct FP16 conversion changed the Affine8 bytes");
     for (const auto* data : {&affine.key, &affine.value}) {
         require(data->size() == header + rows * 256, "Affine8 row storage differs");
@@ -57,7 +61,8 @@ int main() try {
         }
         require(error / energy < 1.e-4, "FP16 to Affine8 reconstruction loss is excessive");
     }
-    CpuTqBlockFitter second(affine, rows, 2, RowPrecisionAllocation::Uniform, 14);
+    tyloi::encoding::qsa::CpuTqBlockFitter second(affine, rows, 2,
+                                                  tyloi::encoding::qsa::RowPrecisionAllocation::Uniform, 14);
     const auto low = second.image({4, 4});
     require(low.key_bits == 4 && low.value_bits == 4 && low.key_state_bits == 14 && low.value_state_bits == 14,
             "TQ4 demotion changed its packed precision/profile");
@@ -65,13 +70,13 @@ int main() try {
         require(data->size() == header + rows * 128 && data->size() < affine.key.size(), "TQ4 did not reduce storage");
         double error = 0, energy = 0;
         for (std::size_t r = 0; r < rows; ++r) {
-            CpuTqRow row;
+            tyloi::encoding::qsa::CpuTqRow row;
             row.bits = 4;
             row.state_bits = 14;
             row.anchor = (*data)[2 * r] | std::uint16_t((*data)[2 * r + 1]) << 8;
             row.selector = ((*data)[2 * rows + r / 2] >> ((r & 1) * 4)) & 15;
             row.payload.assign(data->begin() + header + r * 128, data->begin() + header + (r + 1) * 128);
-            const auto decoded = decode_cpu_tq_row(row);
+            const auto decoded = tyloi::encoding::qsa::decode_cpu_tq_row(row);
             for (std::size_t d = 0; d < 256; ++d) {
                 const auto x = expected[r * 256 + d], y = decoded[d];
                 require(std::isfinite(y), "TQ4 reconstruction is non-finite");
@@ -86,14 +91,14 @@ int main() try {
     invalid.key[1] = 0x7e;
     bool rejected = false;
     try {
-        CpuTqBlockFitter bad(invalid, rows, 1);
+        tyloi::encoding::qsa::CpuTqBlockFitter bad(invalid, rows, 1);
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
     require(rejected, "A non-finite FP16 source was accepted");
     rejected = false;
     try {
-        (void)encode_cpu_qsa_affine8(invalid.key.data(), invalid.key.size(), rows);
+        (void)tyloi::encoding::qsa::encode_cpu_qsa_affine8(invalid.key.data(), invalid.key.size(), rows);
     } catch (const std::invalid_argument&) {
         rejected = true;
     }

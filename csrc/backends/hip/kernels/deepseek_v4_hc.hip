@@ -580,27 +580,14 @@ std::vector<mfq_tensor_backend::Tensor> deepseek_v41_hc_finalize_cuda(
     auto pre=tb::empty({residual.size(0),residual.size(1),4},previous.options()),post=tb::empty_like(pre);
     auto combination=tb::empty({residual.size(0),residual.size(1),4,4},previous.options());
     const size_t shared_bytes=parts<=320?size_t(parts)*26*sizeof(float):0;
-    static const bool fast_sinkhorn=[] {
-        const char* value=std::getenv("TYLOINFER_HIP_HC_FAST_SINKHORN");
-        return !value || std::atoi(value)!=0;
-    }();
-    static const bool overlap=[] {
-        const char* value=std::getenv("TYLOINFER_HIP_HC_OVERLAP");return !value || std::atoi(value)!=0;
-    }();
-    static const bool parallel_partials=[] {
-        const char* value=std::getenv("TYLOINFER_HIP_HC_PARTIALS_PARALLEL");return !value || std::atoi(value)!=0;
-    }();
-    if(overlap && parallel_partials && rows==1 && parts==320) {
+    constexpr bool fast_sinkhorn = true;
+    if(rows==1 && parts==320) {
     dsv4_hc_pre_finalize_kernel<true,true><<<int(rows),256,0,mfq_current_cuda_stream()>>>(
         reinterpret_cast<const half*>(residual.data_ptr<mfq_half>()),nullptr,scale.data_ptr<float>(),base.data_ptr<float>(),
         reinterpret_cast<half*>(branch.data_ptr<mfq_half>()),post.data_ptr<float>(),combination.data_ptr<float>(),
         pre.data_ptr<float>(),int(rows),int(hidden),int(iterations),float(hc_epsilon),partials.data_ptr<float>(),int(parts),
         previous.data_ptr<float>(),norm.data_ptr<float>(),float(rms_epsilon),fast_sinkhorn);
-        static const bool log=std::getenv("TYLOINFER_HIP_HC_PARTIALS_LOG")!=nullptr;
-        static std::atomic_flag logged=ATOMIC_FLAG_INIT;
-        if(log && !logged.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr,"native_hc_parallel_partials parts=320 groups=8 fp32=1\n");
-    } else if(overlap && rows==1) {
+    } else if(rows==1) {
     dsv4_hc_pre_finalize_kernel<true><<<int(rows),256,shared_bytes,mfq_current_cuda_stream()>>>(
         reinterpret_cast<const half*>(residual.data_ptr<mfq_half>()),nullptr,scale.data_ptr<float>(),base.data_ptr<float>(),
         reinterpret_cast<half*>(branch.data_ptr<mfq_half>()),post.data_ptr<float>(),combination.data_ptr<float>(),

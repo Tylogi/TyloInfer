@@ -7,7 +7,7 @@
 namespace tyloi::models::minicpmo45 {
 
 Config Config::from_json(std::string_view payload) {
-    const auto root = tyloi::Metadata::try_parse(payload);
+    const auto root = tyloi::weights::Metadata::try_parse(payload);
     if (!root.is_object()) {
         throw std::runtime_error("MiniCPM-o model config must be an object");
     }

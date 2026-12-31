@@ -47,7 +47,7 @@ it('uses the complete checkpoint title in the DSH list and dialog without changi
   await waitFor(() => {
     expect(load).toHaveBeenCalledWith(
       'checkpoint',
-      expect.objectContaining({ contextSize: 32768, kvQuantizationBits: 8 }),
+      expect.objectContaining({ automaticContext: true, kvQuantizationBits: 8 }),
     );
   });
 });

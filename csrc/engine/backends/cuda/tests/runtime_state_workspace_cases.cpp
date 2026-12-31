@@ -6,6 +6,7 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/state/kv/offload.h"
+#include "engine/residency.h"
 
 #include <algorithm>
 #include <cmath>
@@ -48,7 +49,7 @@ void check_workspace_loan() {
     using namespace tyloi;
     const auto context = tyloi::cuda::default_context();
     const auto stream = mfq_current_cuda_stream();
-    auto arena = full({4096}, 7, TensorOptions().device(kCUDA).dtype(kUInt8));
+    auto arena = full({4096}, 7, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8));
     const auto address = arena.data_ptr();
     context->begin_workspace_loan({{arena.data_ptr(), arena.nbytes()}}, stream);
     const auto charged = context->memory_stats().allocated;
@@ -87,19 +88,34 @@ void check_workspace_loan() {
           "restoring expert bytes changed its address or contents");
 }
 
+void check_residency_workspace_policy() {
+    Residency cache;
+    cache.begin_load();
+    weights::CachePolicy defaults;
+    cache.configure(0, defaults, false, {});
+    check(cache.storage_workspace_reserve() == memory::managed_kv_bytes,
+          "initial routed storage must leave the managed KV headroom");
+
+    weights::CachePolicy explicit_budget;
+    explicit_budget.workspace_bytes = std::size_t(3) << 30;
+    cache.configure(0, explicit_budget, false, {});
+    check(cache.storage_workspace_reserve() == *explicit_budget.workspace_bytes,
+          "explicit routed residency workspace was not retained");
+}
+
 void check_graph_workspace_reuse() {
     namespace tb = tyloi::cuda;
     auto context = default_context();
     const auto stream = mfq_current_cuda_stream();
     const auto before = context->memory_stats().allocated;
     auto pool = GraphPoolLease::acquire(context, stream);
-    DenseTensor retained;
+    tensor::DenseTensor retained;
     {
         GraphWarmupScope warmup(context, stream);
-        auto large = tb::empty({65536}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8));
+        auto large = tb::empty({65536}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8));
         const auto* address = large.data_ptr();
         large = {};
-        retained = tb::empty({49152}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8));
+        retained = tb::empty({49152}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8));
         check(retained.data_ptr() == address, "smaller graph shape did not reuse available scratch");
         retained.fill_(7);
     }
@@ -116,23 +132,23 @@ void check_gelu_approximations() {
     std::vector<float> values(289);
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = float(i - 144.0) / 32;
-    for (auto dtype : {tyloi::kFloat32, tyloi::kFloat16})
+    for (auto dtype : {tensor::kFloat32, tensor::kFloat16})
         for (bool strided : {false, true}) {
-            auto input = tb::tensor(values, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32))
+            auto input = tb::tensor(values, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32))
                              .reshape({17, 17})
-                             .to(tyloi::kCUDA)
+                             .to(tensor::kCUDA)
                              .to(dtype);
             if (strided)
                 input = input.transpose(0, 1);
-            auto source = input.contiguous().to(tyloi::kFloat32).to(tyloi::kCPU);
+            auto source = input.contiguous().to(tensor::kFloat32).to(tensor::kCPU);
             for (const std::string mode : {"none", "tanh"}) {
-                auto output = tb::gelu(input, mode).to(tyloi::kFloat32).to(tyloi::kCPU);
+                auto output = tb::gelu(input, mode).to(tensor::kFloat32).to(tensor::kCPU);
                 for (int i = 0; i < 289; ++i) {
                     const double x = source.data_ptr<float>()[i];
                     const auto reference = mode == "tanh"
                                                ? .5 * x * (1 + std::tanh(.7978845608028654 * (x + .044715 * x * x * x)))
                                                : .5 * x * (1 + std::erf(x / std::sqrt(2.0)));
-                    const auto tolerance = dtype == tyloi::kFloat32 ? 2e-6 : 5e-4;
+                    const auto tolerance = dtype == tensor::kFloat32 ? 2e-6 : 5e-4;
                     check(std::abs(output.data_ptr<float>()[i] - reference) <= tolerance * std::max(1.0, std::abs(x)),
                           "GELU approximation differs from its scalar reference");
                 }
@@ -145,9 +161,9 @@ void check_dma_copy_buckets() {
     using namespace tyloi;
     namespace tb = tyloi::cuda;
     constexpr int rows = 129, width = 32;
-    auto host =
-        tb::empty({rows, width}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kUInt8).pinned_memory(true));
-    auto device = tb::empty({rows, width}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8));
+    auto host = tb::empty({rows, width},
+                          tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true));
+    auto device = tb::empty({rows, width}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8));
     auto* source = host.data_ptr<uint8_t>();
     for (int i = 0; i < rows * width; ++i)
         source[i] = uint8_t(i % 251);
@@ -167,7 +183,7 @@ void check_dma_copy_buckets() {
 }
 
 void check_streamed_graph_segments() {
-    auto input = cuda::ones({16}, TensorOptions{}.device(kCUDA).dtype(kFloat32));
+    auto input = cuda::ones({16}, tensor::TensorOptions{}.device(tensor::kCUDA).dtype(tensor::kFloat32));
     auto first = cuda::empty_like(input), second = cuda::empty_like(input), output = cuda::empty_like(input);
     int calls = 0;
     bool fail = false;
@@ -212,9 +228,9 @@ void check_streamed_graph_segments() {
 void check_streamed_kv_gather(TestExecution& execution) {
     namespace tb = tyloi::cuda;
     using namespace tyloi::state;
-    for (const auto dtype : {tyloi::kFloat16, tyloi::kInt32})
+    for (const auto dtype : {tensor::kFloat16, tensor::kInt32})
         for (bool preallocate_ram : {false, true}) {
-            KvOffloadConfig config;
+            memory::KvOffloadConfig config;
             config.preallocate = true;
             config.ram_preallocated = preallocate_ram;
             config.buffer_bytes = 4096;
@@ -222,8 +238,11 @@ void check_streamed_kv_gather(TestExecution& execution) {
             config.ram_budget_bytes = 1024;
             config.directory = (std::filesystem::current_path() / "streamed-kv-test").string();
             auto store = std::make_shared<KvOffloadStore>(config, &execution.executor);
+            check(store->config().preallocate && store->config().ram_preallocated == preallocate_ram &&
+                      store->config().gpu_budget_bytes == 6144 && store->config().ram_budget_bytes == 1024,
+                  "KV preallocation did not keep RAM and VRAM policies independent");
             KvOffloadSequence sequence(store, 128, 2, dtype);
-            auto source = tb::arange(64 * 128, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kInt64))
+            auto source = tb::arange(64 * 128, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64))
                               .remainder(997)
                               .to(dtype)
                               .reshape({64, 128});
@@ -235,7 +254,7 @@ void check_streamed_kv_gather(TestExecution& execution) {
                     if (pass)
                         std::reverse(selected.begin(), selected.end());
                     sequence.gather_into(selected, *workspace);
-                    DenseTensor actual;
+                    tensor::DenseTensor actual;
                     if (planar) {
                         auto flat = workspace->rows.dense().reshape({-1});
                         auto keys =
@@ -245,7 +264,7 @@ void check_streamed_kv_gather(TestExecution& execution) {
                         actual = tb::cat({keys, values}, 1).narrow(0, 0, selected.size());
                     } else
                         actual = workspace->rows.dense().narrow(0, 0, selected.size());
-                    auto expected = source.index_select(0, tb::tensor(selected).to(tyloi::kCUDA)).cpu().contiguous();
+                    auto expected = source.index_select(0, tb::tensor(selected).to(tensor::kCUDA)).cpu().contiguous();
                     auto host = actual.cpu().contiguous();
                     check(host.nbytes() == expected.nbytes() &&
                               !std::memcmp(host.data_ptr(), expected.data_ptr(), host.nbytes()),

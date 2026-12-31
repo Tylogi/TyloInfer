@@ -1,15 +1,15 @@
-#include "engine/requests/capabilities.h"
+#include "engine/models/metadata.h"
 
 #include <stdexcept>
 
 int main() {
-    const auto check = [](MfqModelCapabilities loaded, bool backend, bool image, bool video, bool mixed) {
+    const auto check = [](tyloi::models::ModelCapabilities loaded, bool backend, bool image, bool video, bool mixed) {
         const auto result = tyloi::media::available_inputs(loaded, backend);
         if (result.image_input != image || result.video_input != video || result.interleaved_vision != mixed ||
             result.media_processor.empty() != !(image || video))
             throw std::runtime_error("incorrect loaded media capabilities");
     };
-    MfqModelCapabilities model{"unregistered", true, true, true};
+    tyloi::models::ModelCapabilities model{"unregistered", true, true, true};
     model.media_processor = "qwen_grid";
     model.interleaved_vision = true;
     check(model, true, true, true, true);

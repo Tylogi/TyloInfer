@@ -26,10 +26,10 @@ namespace {
 using B = __nv_bfloat16;
 using Clock = std::chrono::steady_clock;
 
-template <typename Value> tyloi::Metadata::Object metadata_object(const std::map<std::string, Value>& values) {
-    tyloi::Metadata::Object result;
+template <typename Value> tyloi::weights::Metadata::Object metadata_object(const std::map<std::string, Value>& values) {
+    tyloi::weights::Metadata::Object result;
     for (const auto& [key, value] : values)
-        result.emplace(key, tyloi::Metadata(value));
+        result.emplace(key, tyloi::weights::Metadata(value));
     return result;
 }
 
@@ -46,15 +46,16 @@ cudaStream_t stream() {
     check(cudaGetDevice(&device));
     return cuda::current_stream(device).stream();
 }
-DenseTensor allocate_bytes(std::size_t bytes) {
+tensor::DenseTensor allocate_bytes(std::size_t bytes) {
     int device = 0;
     check(cudaGetDevice(&device));
-    return cuda::empty({static_cast<std::int64_t>(bytes)}, TensorOptions{}.device(Device(kCUDA, device)).dtype(kUInt8));
+    return cuda::empty({static_cast<std::int64_t>(bytes)},
+                       tensor::TensorOptions{}.device(tensor::Device(tensor::kCUDA, device)).dtype(tensor::kUInt8));
 }
 struct Tensor {
     std::shared_ptr<void> owner;
-    ::tyloi::Tensor backing;
-    std::vector<DenseTensor> fragments;
+    tensor::Tensor backing;
+    std::vector<tensor::DenseTensor> fragments;
     B* data = nullptr;
     std::size_t count = 0, storage_bytes = 0;
     bool packed = false, host = false;
@@ -92,7 +93,7 @@ struct Tensor {
     }
 };
 struct Raw {
-    DenseTensor backing;
+    tensor::DenseTensor backing;
     void* p = nullptr;
     explicit Raw(std::size_t bytes) : backing(allocate_bytes(bytes)), p(backing.data_ptr()) {}
     Raw(const Raw&) = delete;
@@ -302,7 +303,7 @@ struct Engine::Impl {
     bool embedding_copy_pending = false;
     std::size_t host_bytes = 0, buffer_bytes = 0;
     std::size_t layer_h2d_bytes = 0, embedding_h2d_bytes = 0;
-    tyloi::Metadata tensor_manifest;
+    tyloi::weights::Metadata tensor_manifest;
     std::size_t ready_device_used = 0;
     Impl(Input& input, bool fuse, bool streamed)
         : c(input.config), fused(fuse), streaming(streamed), format(input.format) {
@@ -348,13 +349,14 @@ struct Engine::Impl {
                 }
             }
             if (tensor.host) {
-                auto storage = std::make_shared<TensorStorage>();
+                auto storage = std::make_shared<tensor::TensorStorage>();
                 storage->owner = tensor.owner;
                 storage->base = tensor.data;
                 storage->bytes = bytes;
-                storage->device = Device(kCPU);
+                storage->device = tensor::Device(tensor::kCPU);
                 const std::array dims{static_cast<std::int64_t>(bytes)};
-                tensor.fragments.emplace_back(storage, make_contiguous_view(tensor.data, dims, kUInt8, Device(kCPU)));
+                tensor.fragments.emplace_back(storage, tensor::make_contiguous_view(tensor.data, dims, tensor::kUInt8,
+                                                                                    tensor::Device(tensor::kCPU)));
             }
             tensor.label = key;
             if (shape.size() == 2) {
@@ -379,13 +381,13 @@ struct Engine::Impl {
             }
         }
         if (input.has_visual()) {
-            vision = std::make_unique<Vision>(input, Device(kCUDA, device_id));
+            vision = std::make_unique<Vision>(input, tensor::Device(tensor::kCUDA, device_id));
             resident_bf16_bytes += vision->bytes();
         }
         check(cudaStreamSynchronize(stream()));
         if (streaming)
             prepare_stream();
-        tensor_manifest = tyloi::Metadata::Array{};
+        tensor_manifest = tyloi::weights::Metadata::Array{};
         for (const auto& item : weights) {
             const auto& w = item.second;
             if (!w.host)
@@ -420,7 +422,8 @@ struct Engine::Impl {
         }
         int device = 0;
         check(cudaGetDevice(&device));
-        layer_stream = weights::LayerStream::prepare_payloads(Device(kCUDA, device), true, layers, files, true);
+        layer_stream =
+            weights::LayerStream::prepare_payloads(tensor::Device(tensor::kCUDA, device), true, layers, files, true);
         buffer_bytes = layer_stream->required_device_bytes();
         for (auto& [key, weight] : weights)
             if (key.rfind("layers.", 0) == 0) {
@@ -681,8 +684,9 @@ struct Engine::Impl {
         if (media) {
             models::Prepared prompt;
             prompt.token_ids.assign(host_ids.begin(), host_ids.end());
-            prompt.embeddings = ops::from_blob(x.data, {1, tokens, c.hidden},
-                                               TensorOptions{}.device(x.backing.device()).dtype(kBFloat16));
+            prompt.embeddings =
+                ops::from_blob(x.data, {1, tokens, c.hidden},
+                               tensor::TensorOptions{}.device(x.backing.device()).dtype(tensor::kBFloat16));
             models::vision::inject(prompt, media->features, media->indices);
         }
         auto hidden = models::lfm3::forward(c, *this, std::move(x));
@@ -715,8 +719,8 @@ std::size_t Engine::workspace_bytes(std::size_t tokens) const {
             decoded = std::max(decoded, weight.count * 2);
     return impl_->buffer_bytes + std::max(attention, ffn) + decoded + tokens * h * 4;
 }
-Metadata Engine::ready() const {
-    return tyloi::Metadata{
+weights::Metadata Engine::ready() const {
+    return tyloi::weights::Metadata{
         {"ready", true},
         {"backend", "native-cuda-cublas-lfm3"},
         {"native_runtime", true},
@@ -736,13 +740,13 @@ Metadata Engine::ready() const {
         {"vision_available", bool(impl_->vision)},
         {"tensors", impl_->tensor_manifest}};
 }
-VisualInput Engine::prepare_media(const MfqMultimodalInput& input, std::span<const int> prefix) const {
+VisualInput Engine::prepare_media(const engine::MultimodalInput& input, std::span<const int> prefix) const {
     if (!impl_->vision)
         throw std::invalid_argument("D1 visual input requires vision weights");
     return impl_->vision->prepare(input, prefix);
 }
 
-Metadata Engine::evaluate(const Request& input, const VisualInput* media) {
+weights::Metadata Engine::evaluate(const Request& input, const VisualInput* media) {
     auto& m = *impl_;
     blas(cublasSetStream(m.handle, stream()));
     input.validate(m.c);
@@ -805,10 +809,10 @@ Metadata Engine::evaluate(const Request& input, const VisualInput* media) {
     std::uint64_t packed_calls = 0;
     for (const auto& item : m.packed_dispatch)
         packed_calls += item.second;
-    Metadata::Array logits;
+    weights::Metadata::Array logits;
     logits.reserve(slots.size());
     for (std::size_t row = 0; row < slots.size(); ++row) {
-        Metadata::Array values;
+        weights::Metadata::Array values;
         values.reserve(candidates.size());
         for (std::size_t col = 0; col < candidates.size(); ++col) {
             const std::uint32_t bits = std::uint32_t(output[row * candidates.size() + col]) << 16;
@@ -822,7 +826,7 @@ Metadata Engine::evaluate(const Request& input, const VisualInput* media) {
     }
     auto sorted = milliseconds;
     std::sort(sorted.begin(), sorted.end());
-    return tyloi::Metadata{
+    return tyloi::weights::Metadata{
         {"backend", "native-cuda-cublas-lfm3"},
         {"native_runtime", true},
         {"logits", std::move(logits)},

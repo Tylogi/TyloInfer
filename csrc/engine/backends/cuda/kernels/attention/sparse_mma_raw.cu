@@ -1,6 +1,5 @@
 #include "sparse_mma_raw.h"
 #include "sparse_mma_f16.cuh"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 
 #include <algorithm>
 #include <climits>
@@ -152,18 +151,7 @@ void run(const Plan& p, const void* q, const void* k, const void* v, const int32
             out, static_cast<float2*>(workspace), scale, p.batch, p.tokens, p.heads, p.kv_heads, p.max_seq, p.selected,
             mfq_sparse_attn_mma::sparse_fastdiv_values(uint32_t(p.tokens)), input);
     check(cudaGetLastError(), "attention launch");
-    if ((p.native_selection || window.size) && tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(
-            stream, window.size ? "window_attention_mma" : "selected_attention_mma",
-            reinterpret_cast<const void*>(
-                mfq_sparse_attn_mma::sparse_attention_kernel<DKQ, DV, ncols1, ncols2, view, hot, resolved>),
-            "M=" + std::to_string(p.tokens) + " heads=" + std::to_string(p.heads) +
-                " kv_heads=" + std::to_string(p.kv_heads) + " width=" + std::to_string(DKQ) +
-                " query_heads_per_tile=" + std::to_string(ncols2) + " tile_keys=" + std::to_string(p.key_tile) +
-                " selected=" + std::to_string(p.selected) + " parts=" + std::to_string(p.parts) +
-                " blocks=" + std::to_string(p.blocks) + " shared_bytes=" + std::to_string(p.shared_bytes) +
-                " resolved_indices=" + std::to_string(resolved) + " direct_query=" +
-                std::to_string(input.direct_query) + " causal_live_tiles=" + std::to_string(positions != nullptr));
+
     if (!gated && p.parts > 1) {
         const auto fd0 =
             mfq_sparse_attn_mma::sparse_fastdiv_values(uint32_t(int64_t(p.iter_j) * p.iter_z_gqa * p.kv_heads));

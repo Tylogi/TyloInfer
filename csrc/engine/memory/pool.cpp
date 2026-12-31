@@ -5,7 +5,7 @@
 #include <limits>
 #include <utility>
 
-namespace tyloi {
+namespace tyloi::memory {
 namespace {
 std::thread start_worker(void (*entry)(void*), void* self) { return std::thread(entry, self); }
 } // namespace
@@ -319,4 +319,4 @@ void PageableReturnBatch::prepare() const noexcept {
         entry.pool->prepare_returns(entry.bytes);
 }
 
-} // namespace tyloi
+} // namespace tyloi::memory

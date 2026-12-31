@@ -2,7 +2,7 @@
 #include "engine/tensor/encoding/sq/mxfp4_blob.h"
 #include <cmath>
 
-namespace tyloi::sq {
+namespace tyloi::encoding::sq {
 // Frozen catalogs shared with the CUDA and Metal wire-format contract.
 inline constexpr std::uint8_t kSq1Palette[64] = {
     15, 6, 14, 7, 13, 7, 15, 5, 15, 7, 11, 6, 14, 3, 12, 6, 14, 6, 14, 4, 10, 6, 14, 2, 13, 6, 14, 5, 9,  6, 14, 1,
@@ -88,4 +88,4 @@ inline void decode_cpu_row(const std::uint8_t* blob, const Layout& layout, int b
         }
     }
 }
-} // namespace tyloi::sq
+} // namespace tyloi::encoding::sq

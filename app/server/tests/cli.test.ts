@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { isRecord } from '../../contracts/api/protocol.ts';
+import { isRecord } from '../../shared/contracts/api/protocol.ts';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -113,22 +113,9 @@ void test(
     const models = join(directory, 'models');
     await mkdir(models);
     await writeFile(join(models, 'fixture.tq'), 'weights');
-    const inspector = join(directory, 'inspect.mjs');
-    await writeFile(inspector, "setTimeout(() => console.log('{}'), 4000);");
     const child = spawn(
       process.execPath,
-      [
-        main,
-        '--data-dir',
-        directory,
-        '--port',
-        '0',
-        '--runtime',
-        process.execPath,
-        '--runtime-argument',
-        inspector,
-        '--exit-on-stdin-close',
-      ],
+      [main, '--data-dir', directory, '--port', '0', '--exit-on-stdin-close'],
       { stdio: 'pipe' },
     );
     const closed = whenClosed(child);

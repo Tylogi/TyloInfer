@@ -1320,11 +1320,7 @@ std::vector<mfq_tensor_backend::Tensor> moe_topk_cuda(
     auto ids = mfq_tensor_backend::empty({rows, top_k}, logits.options().dtype(mfq_tensor_backend::kInt32));
     auto weights = mfq_tensor_backend::empty({rows, top_k}, logits.options().dtype(mfq_tensor_backend::kFloat32));
     const hipStream_t stream = mfq_current_cuda_stream();
-    static const bool disable_topk_sort = [] {
-        const char * value = std::getenv("TYLOINFER_DISABLE_MOE_TOPK_SORT");
-        return value != nullptr && std::atoi(value) != 0;
-    }();
-    if (!disable_topk_sort && rows == 1 && experts == 128 && top_k == 8 &&
+    if (rows == 1 && experts == 128 && top_k == 8 &&
             logits.scalar_type() == mfq_tensor_backend::kFloat32 && bias_ptr == nullptr &&
             !use_sigmoid && !normalize && delayed_softmax && scale == 1.0) {
        hipLaunchKernelGGL(( moe_topk_1x128_8_kernel), dim3(1), dim3(32), 0, stream,
@@ -1332,7 +1328,7 @@ std::vector<mfq_tensor_backend::Tensor> moe_topk_cuda(
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
         return {ids, weights};
     }
-    if (!disable_topk_sort && rows == 1 && experts == 256 && top_k == 8 &&
+    if (rows == 1 && experts == 256 && top_k == 8 &&
             logits.scalar_type() == mfq_tensor_backend::kFloat32 && bias_ptr == nullptr &&
             !use_sigmoid && !use_sqrt_softplus && !normalize && delayed_softmax && scale == 1.0) {
        hipLaunchKernelGGL(( moe_topk_1x256_8_kernel), dim3(1), dim3(256), 0, stream,
@@ -1340,7 +1336,7 @@ std::vector<mfq_tensor_backend::Tensor> moe_topk_cuda(
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
         return {ids, weights};
     }
-    if (!disable_topk_sort && rows == 1 && experts == 256 && top_k == 6 &&
+    if (rows == 1 && experts == 256 && top_k == 6 &&
             logits.scalar_type() == mfq_tensor_backend::kFloat32 &&
             !use_sigmoid && use_sqrt_softplus && normalize && !delayed_softmax) {
        hipLaunchKernelGGL(( moe_topk_1x256_6_sqrtsoftplus_kernel), dim3(1), dim3(256), 0, stream,
@@ -1349,23 +1345,19 @@ std::vector<mfq_tensor_backend::Tensor> moe_topk_cuda(
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
         return {ids, weights};
     }
-    const char* topk512_flag = std::getenv("TYLOINFER_MOE_TOPK_512");
-    const auto* topk512_batch = std::getenv("TYLOINFER_MOE_TOPK_512_BATCH");
     // Four logical32-lane rows share two complete physical CDNA waves.
-    if (!disable_topk_sort && (rows==2048 || rows==4096) && experts==512 && top_k==10 &&
+    if ((rows==2048 || rows==4096) && experts==512 && top_k==10 &&
             logits.scalar_type()==mfq_tensor_backend::kFloat16 && bias_ptr==nullptr &&
             !use_sigmoid && !use_sqrt_softplus && normalize && !delayed_softmax &&
-            (topk512_flag==nullptr || std::atoi(topk512_flag)!=0) &&
             moe_topk512_pp_supported(logits.get_device())) {
         hipLaunchKernelGGL((topk512_specialized_kernel<mfq_half,true,false,4>),
             dim3(rows/4),dim3(32,4),0,stream,logits.data_ptr<mfq_half>(),ids.data_ptr<int32_t>(),
             weights.data_ptr<float>(),static_cast<float>(norm_floor),static_cast<float>(scale));
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return {ids,weights};
     }
-    if ((rows == 1 || (rows <= 6 && (!topk512_batch || topk512_batch[0] != '0'))) &&
+    if ((rows == 1 || rows <= 6) &&
             experts == 512 && top_k == 10 && bias_ptr == nullptr &&
-            !use_sigmoid && !use_sqrt_softplus && normalize && !delayed_softmax &&
-            (topk512_flag == nullptr || std::atoi(topk512_flag) != 0)) {
+            !use_sigmoid && !use_sqrt_softplus && normalize && !delayed_softmax) {
         if (logits.scalar_type() == mfq_tensor_backend::kFloat16) {
             hipLaunchKernelGGL((topk512_specialized_kernel<mfq_half, true>),
                 dim3(rows), dim3(32), 0, stream,
@@ -1380,20 +1372,13 @@ std::vector<mfq_tensor_backend::Tensor> moe_topk_cuda(
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
         return {ids, weights};
     }
-    static const int topk384_enabled=[] {
-        const char* value=std::getenv("TYLOINFER_HIP_MOE_TOPK384");
-        return value?std::atoi(value):3;
-    }();
+    constexpr int topk384_enabled = 3;
     if(topk384_enabled && rows<=6 && experts==384 && top_k==6 &&
        logits.scalar_type()==mfq_tensor_backend::kFloat32 &&
        !use_sigmoid && use_sqrt_softplus && normalize && !delayed_softmax) {
         if(topk384_enabled==3) {
             moe_topk_key_kernel<256><<<rows,256,0,stream>>>(logits.data_ptr<float>(),bias_ptr,
                 ids.data_ptr<int32_t>(),weights.data_ptr<float>(),bias_stride,float(norm_floor),float(scale));
-            static const bool log=std::getenv("TYLOINFER_HIP_MOE_TOPK384_LOG")!=nullptr;
-            static std::atomic_flag logged=ATOMIC_FLAG_INIT;
-            if(log && !logged.test_and_set(std::memory_order_relaxed))
-                std::fprintf(stderr,"native_moe_topk_key experts=384 top_k=6 threads=256\n");
         } else if(topk384_enabled==2)
         moe_topk384_6_parallel_kernel<<<rows,256,0,stream>>>(logits.data_ptr<float>(),bias_ptr,
             ids.data_ptr<int32_t>(),weights.data_ptr<float>(),bias_stride,float(norm_floor),float(scale));
@@ -1404,9 +1389,7 @@ std::vector<mfq_tensor_backend::Tensor> moe_topk_cuda(
     const dim3 block(32, 4);
     const int grid = (rows + 3) / 4;
     // Capacity is a register-cache bound; all routing parameters remain runtime values.
-    const char* cache_flag = std::getenv("TYLOINFER_MOE_TOPK_CACHE");
-    const bool use_cached = experts <= 16 * kWarpSize &&
-        (cache_flag == nullptr || std::atoi(cache_flag) != 0);
+    const bool use_cached = experts <= 16 * kWarpSize;
     if (use_cached) {
     if (logits.scalar_type() == mfq_tensor_backend::kFloat16) {
        hipLaunchKernelGGL(( moe_topk_cached_kernel<mfq_half>), dim3(grid), dim3(block), 0, stream,

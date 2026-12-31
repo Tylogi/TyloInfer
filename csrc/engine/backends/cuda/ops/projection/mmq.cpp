@@ -27,7 +27,7 @@ const char* kl_mmq_mode_name(KlMmqMode mode) {
     return "invalid";
 }
 
-::tyloi::DenseTensor KlMmqState::prepare_activation(::tyloi::DenseTensor input) {
+tyloi::tensor::DenseTensor KlMmqState::prepare_activation(tyloi::tensor::DenseTensor input) {
     if (mode != KlMmqMode::Nint8One)
         return input;
     throw std::runtime_error("NINT activation diagnostics require a compatibility build");

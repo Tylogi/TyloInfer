@@ -14,25 +14,25 @@ class Collectives;
 
 struct MoeRoutePlan;
 
-MoeRoutePlan build_moe_route_plan(::tyloi::DenseTensor ids, int n_experts, bool prefill = false);
+MoeRoutePlan build_moe_route_plan(tyloi::tensor::DenseTensor ids, int n_experts, bool prefill = false);
 
 const MoeRoutePlan& moe_route_to_device(tyloi::cuda::Collectives& collectives, const MoeRoutePlan& route, int device);
 int select_nint_prefill_route_tile(const MoeRoutePlan& route, int tokens, int routes, int experts);
-const ::tyloi::DenseTensor& nint_route_tile_bounds(const MoeRoutePlan& route, int tile_m);
-const ::tyloi::DenseTensor& nint_route_tile_experts(const MoeRoutePlan& route, int tile_m);
+const tyloi::tensor::DenseTensor& nint_route_tile_bounds(const MoeRoutePlan& route, int tile_m);
+const tyloi::tensor::DenseTensor& nint_route_tile_experts(const MoeRoutePlan& route, int tile_m);
 
 struct MoeRoutePlan {
-    ::tyloi::DenseTensor ids;
-    ::tyloi::DenseTensor ids_dst;
-    ::tyloi::DenseTensor expert_bounds;
-    ::tyloi::DenseTensor tile_bounds;
-    ::tyloi::DenseTensor tile_experts;
-    ::tyloi::DenseTensor mma_tile_bounds;
-    ::tyloi::DenseTensor mma_tile_experts;
-    ::tyloi::DenseTensor wide_tile_bounds;
-    ::tyloi::DenseTensor wide_tile_experts;
-    ::tyloi::DenseTensor counts;
-    ::tyloi::DenseTensor cursors;
+    tyloi::tensor::DenseTensor ids;
+    tyloi::tensor::DenseTensor ids_dst;
+    tyloi::tensor::DenseTensor expert_bounds;
+    tyloi::tensor::DenseTensor tile_bounds;
+    tyloi::tensor::DenseTensor tile_experts;
+    tyloi::tensor::DenseTensor mma_tile_bounds;
+    tyloi::tensor::DenseTensor mma_tile_experts;
+    tyloi::tensor::DenseTensor wide_tile_bounds;
+    tyloi::tensor::DenseTensor wide_tile_experts;
+    tyloi::tensor::DenseTensor counts;
+    tyloi::tensor::DenseTensor cursors;
     int n_experts = 0;
     // Packed-window coordinates for route publication.  The tensors remain
     // local to this route; these fields identify their rows in the window.

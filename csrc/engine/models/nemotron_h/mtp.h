@@ -2,7 +2,6 @@
 
 #include "engine/weights/loader.h"
 #include "engine/models/session/snapshot.h"
-#include "engine/backends/cuda/executor/options.h"
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
@@ -43,22 +42,22 @@ struct PredictorState final : tyloi::models::MtpState {
 // reuses this module's final_layernorm output. The final norm stays RMSNorm as
 // in vLLM/SGLang (llama.cpp uses LayerNorm; the real model will A/B the two).
 struct Mtp final : tyloi::models::Mtp {
-    using DenseTensor = ::tyloi::DenseTensor;
+    using DenseTensor = tensor::DenseTensor;
 
     tyloi::cuda::nemotron_h::Config config;
-    ::tyloi::Tensor embedding;
+    tensor::Tensor embedding;
     int primary = 0;
-    ::tyloi::Tensor fusion;
-    ::tyloi::Tensor embedding_norm, hidden_norm, output_norm;
+    bool preallocate_kv = false;
+    tensor::Tensor fusion;
+    tensor::Tensor embedding_norm, hidden_norm, output_norm;
     std::vector<Layer> layers;
 
     // The predictor history shares the backbone context limit, which the
     // loader may have overridden with --ctx-size.
     int64_t predictor_capacity() const noexcept { return config.max_position_embeddings; }
 
-    static std::optional<Mtp> load_if_present(const ::tyloi::weights::Loader& weights,
-                                              const tyloi::models::nemotron_h::Config& main,
-                                              ::tyloi::Tensor embedding) {
+    static std::optional<Mtp> load_if_present(const ::tyloi::weights::Loader& weights, const Model& model) {
+        const auto& main = model.config;
         const bool fusion_present = weights.has("predictor.fusion.weight");
         if (!fusion_present) {
             if (!(!weights.has_prefix("predictor.")))
@@ -69,7 +68,8 @@ struct Mtp final : tyloi::models::Mtp {
             throw std::runtime_error("Nemotron-H MTP requires one declared predictor stage");
         Mtp result;
         result.config = main;
-        result.embedding = std::move(embedding);
+        result.embedding = model.embed;
+        result.preallocate_kv = model.preallocate_kv;
         result.primary = weights.placement.target.index;
         result.embedding_norm = weights.tensor("predictor.embedding_norm.weight");
         result.hidden_norm = weights.tensor("predictor.hidden_norm.weight");
@@ -82,7 +82,8 @@ struct Mtp final : tyloi::models::Mtp {
         for (std::size_t index = 0; index < main.mtp_mixers.size(); ++index) {
             const auto type = std::string(tyloi::models::nemotron_h::Config::mixer_name(main.mtp_mixers[index]));
             result.layers.push_back(load_layer(weights, main, static_cast<int>(index), type,
-                                               tyloi::models::DenseFfnRole::predictor, "predictor"));
+                                               tyloi::models::DenseFfnRole::predictor, model.kv_quantization,
+                                               "predictor"));
         }
         return result;
     }
@@ -94,12 +95,12 @@ struct Mtp final : tyloi::models::Mtp {
             const auto& layer = layers[index];
             if (const auto* full = std::get_if<::tyloi::models::FullAttention>(&layer.weights)) {
                 auto& cache = result->states[index].emplace<tyloi::state::KvView>();
-                if (::tyloi::cuda::options::kv_vram_preallocated()) {
+                if (preallocate_kv) {
                     MfqCudaGuard guard(layer.device);
                     cache = tyloi::state::allocate_kv(
                         1, full->kv_heads, full->sliding ? full->attention_window : full->max_position_embeddings,
-                        full->attention_head_dim, full->sliding, ::tyloi::Device(::tyloi::kCUDA, layer.device),
-                        full->official_bf16 ? ::tyloi::kBFloat16 : ::tyloi::kFloat16, full->kv_quantization);
+                        full->attention_head_dim, full->sliding, tensor::Device(tensor::kCUDA, layer.device),
+                        full->official_bf16 ? tensor::kBFloat16 : tensor::kFloat16, full->kv_quantization);
                 }
             }
         }
@@ -119,59 +120,60 @@ struct Mtp final : tyloi::models::Mtp {
         state.batch = next_batch;
     }
 
-    std::pair<DenseTensor, DenseTensor> evaluate(tyloi::models::MtpState& value, const DenseTensor& hidden,
-                                                 const DenseTensor& ids, int64_t depth = 0,
-                                                 const DenseTensor& supplied_positions = {}) const {
+    std::pair<tensor::DenseTensor, tensor::DenseTensor>
+    evaluate(tyloi::models::MtpState& value, const tensor::DenseTensor& hidden, const tensor::DenseTensor& ids,
+             int64_t depth = 0, const tensor::DenseTensor& supplied_positions = {}) const {
         auto& state = this->state<PredictorState>(value);
         struct Ops {
-            using DenseTensor = ::tyloi::DenseTensor;
+            using DenseTensor = tensor::DenseTensor;
             const Mtp& model;
             PredictorState& state;
             tyloi::models::ForwardOptions mode;
-            static int rank(const DenseTensor& x) { return x.dim(); }
-            static int64_t size(const DenseTensor& x, int axis) { return x.size(axis); }
-            static int64_t elements(const DenseTensor& x) { return x.numel(); }
-            static bool defined(const DenseTensor& x) { return x.defined(); }
-            DenseTensor embed(DenseTensor ids, const DenseTensor& like) {
-                auto embedded = tyloi::ops::embedding(::tyloi::Tensor(std::move(ids)), model.embedding);
+            static int rank(const tensor::DenseTensor& x) { return x.dim(); }
+            static int64_t size(const tensor::DenseTensor& x, int axis) { return x.size(axis); }
+            static int64_t elements(const tensor::DenseTensor& x) { return x.numel(); }
+            static bool defined(const tensor::DenseTensor& x) { return x.defined(); }
+            tensor::DenseTensor embed(tensor::DenseTensor ids, const tensor::DenseTensor& like) {
+                auto embedded = tyloi::ops::embedding(tensor::Tensor(std::move(ids)), model.embedding);
                 return tyloi::ops::contiguous(tyloi::ops::cast(embedded, like.scalar_type())).dense();
             }
-            DenseTensor normalize(const DenseTensor& x, tyloi::models::nemotron_h::PredictorNorm role) {
+            tensor::DenseTensor normalize(const tensor::DenseTensor& x, tyloi::models::nemotron_h::PredictorNorm role) {
                 using Norm = tyloi::models::nemotron_h::PredictorNorm;
                 const auto& weight = role == Norm::embedding ? model.embedding_norm
                                      : role == Norm::hidden  ? model.hidden_norm
                                                              : model.output_norm;
-                auto normalized = tyloi::ops::rms_norm(::tyloi::Tensor(x.reshape({-1, model.config.hidden_size})),
+                auto normalized = tyloi::ops::rms_norm(tensor::Tensor(x.reshape({-1, model.config.hidden_size})),
                                                        weight, model.config.rms_norm_eps, 0.0);
                 return tyloi::ops::reshape(normalized, x.sizes()).dense();
             }
-            DenseTensor positions(DenseTensor explicit_positions, int64_t start, int64_t tokens) {
+            tensor::DenseTensor positions(tensor::DenseTensor explicit_positions, int64_t start, int64_t tokens) {
                 if (explicit_positions.defined())
-                    return tyloi::ops::contiguous(tyloi::ops::cast(::tyloi::Tensor(std::move(explicit_positions)),
-                                                                   tyloi::ScalarType::int64))
+                    return tyloi::ops::contiguous(tyloi::ops::cast(tensor::Tensor(std::move(explicit_positions)),
+                                                                   tensor::ScalarType::int64))
                         .dense();
                 // NoPE: positions only address the predictor's KV history.
-                return tyloi::ops::arange(start, start + tokens, tyloi::Device{tyloi::DeviceType::cuda, model.primary})
+                return tyloi::ops::arange(start, start + tokens,
+                                          tensor::Device{tensor::DeviceType::cuda, model.primary})
                     .dense();
             }
-            DenseTensor fuse(DenseTensor e, DenseTensor h) {
+            tensor::DenseTensor fuse(tensor::DenseTensor e, tensor::DenseTensor h) {
                 auto joined = tyloi::ops::cat(
-                    std::array<::tyloi::Tensor, 2>{::tyloi::Tensor(std::move(e)), ::tyloi::Tensor(std::move(h))}, -1);
+                    std::array<tensor::Tensor, 2>{tensor::Tensor(std::move(e)), tensor::Tensor(std::move(h))}, -1);
                 return tyloi::ops::project(joined, model.fusion).dense();
             }
-            static DenseTensor lengths(int64_t batch, int64_t end, const DenseTensor& positions) {
+            static tensor::DenseTensor lengths(int64_t batch, int64_t end, const tensor::DenseTensor& positions) {
                 const std::array<int64_t, 1> shape{batch};
                 return tyloi::ops::full(shape, end, positions.device()).dense();
             }
             // One predictor stage: every declared sub-block adds its own
             // pre-normed mixer branch to the same residual stream.
-            DenseTensor mixer_blocks(DenseTensor x, int64_t stage, const DenseTensor& pos) {
+            tensor::DenseTensor mixer_blocks(tensor::DenseTensor x, int64_t stage, const tensor::DenseTensor& pos) {
                 const int64_t tokens = x.size(1);
-                std::optional<DenseTensor> sequence_lengths;
+                std::optional<tensor::DenseTensor> sequence_lengths;
                 if (tokens == 1 && state.lengths[stage] > 0)
                     sequence_lengths = lengths(x.size(0), state.lengths[stage] + 1, pos);
                 ::tyloi::models::AttentionStep step{
-                    pos, sequence_lengths.value_or(::tyloi::DenseTensor()), ::tyloi::Tensor{}, state.lengths[stage], 0,
+                    pos, sequence_lengths.value_or(tensor::DenseTensor()), tensor::Tensor{}, state.lengths[stage], 0,
                     0};
 
                 for (std::size_t index = 0; index < model.layers.size(); ++index)
@@ -186,12 +188,12 @@ struct Mtp final : tyloi::models::Mtp {
     // step's hidden state (llama.cpp/vLLM/SGLang), so the chain value is the
     // same normalized tensor the lm_head consumes. The backbone's output_norm
     // is not applied again.
-    tyloi::models::MtpStep step(tyloi::models::MtpState& value, const ::tyloi::Tensor& hidden,
-                                const ::tyloi::Tensor& ids, const ::tyloi::Tensor& positions = {},
+    tyloi::models::MtpStep step(tyloi::models::MtpState& value, const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                                const tensor::Tensor& positions = {},
                                 const tyloi::models::ForwardOptions& = {}) const override {
-        auto result =
-            evaluate(value, hidden.dense(), ids.dense(), 0, positions.defined() ? positions.dense() : DenseTensor{});
-        auto output = std::make_shared<DenseTensor>(std::move(result.first));
+        auto result = evaluate(value, hidden.dense(), ids.dense(), 0,
+                               positions.defined() ? positions.dense() : tensor::DenseTensor{});
+        auto output = std::make_shared<tensor::DenseTensor>(std::move(result.first));
         return {output, output};
     }
 
@@ -213,7 +215,7 @@ struct Mtp final : tyloi::models::Mtp {
     bool supports_session_state(const tyloi::models::MtpState&) const noexcept override { return true; }
 
     MtpSessionState capture_session_state(const tyloi::models::MtpState& value, int64_t target_cache_position,
-                                          const ::tyloi::Tensor& last_target) const override {
+                                          const tensor::Tensor& last_target) const override {
         const auto& state = this->state<PredictorState>(value);
         const auto& last_target_hidden = last_target.dense();
         const int64_t predictor_position = target_cache_position - 1;
@@ -234,7 +236,7 @@ struct Mtp final : tyloi::models::Mtp {
         }
         auto hidden = last_target_hidden.clone();
         result.bytes += session_tensor_bytes(hidden);
-        result.last_target_hidden = std::make_shared<::tyloi::DenseTensor>(std::move(hidden));
+        result.last_target_hidden = std::make_shared<tensor::DenseTensor>(std::move(hidden));
         return result;
     }
 
@@ -260,23 +262,23 @@ struct Mtp final : tyloi::models::Mtp {
                 const auto* blocks = std::get_if<std::vector<KvSnapshot>>(&saved.payload);
                 const auto& hidden = saved.last_target_hidden;
                 if (saved.cache_pos <= 0 || saved.cache_pos > model.predictor_capacity() || !blocks ||
-                    blocks->size() != indices.size() || !hidden.defined() || !hidden.representation<DenseTensor>() ||
-                    hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) != 1 ||
-                    hidden.size(2) != model.config.hidden_size ||
-                    hidden.device() != tyloi::Device(tyloi::kCUDA, model.primary) ||
-                    (hidden.scalar_type() != tyloi::kFloat16 && hidden.scalar_type() != tyloi::kBFloat16 &&
-                     hidden.scalar_type() != tyloi::kFloat32))
+                    blocks->size() != indices.size() || !hidden.defined() ||
+                    !hidden.representation<tensor::DenseTensor>() || hidden.dim() != 3 || hidden.size(0) != 1 ||
+                    hidden.size(1) != 1 || hidden.size(2) != model.config.hidden_size ||
+                    hidden.device() != tensor::Device(tensor::kCUDA, model.primary) ||
+                    (hidden.scalar_type() != tensor::kFloat16 && hidden.scalar_type() != tensor::kBFloat16 &&
+                     hidden.scalar_type() != tensor::kFloat32))
                     throw CudaSessionStateError("Nemotron-H predictor session is incompatible");
                 for (std::size_t i = 0; i < indices.size(); ++i) {
                     const auto& layer = model.layers[indices[i]];
                     const auto& attention = std::get<::tyloi::models::FullAttention>(layer.weights);
                     const auto& kv = (*blocks)[i];
                     validate_kv(kv);
-                    const auto dtype = attention.official_bf16 ? tyloi::kBFloat16 : tyloi::kFloat16;
+                    const auto dtype = attention.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16;
                     const auto layout =
                         tyloi::state::kv_layout(1, attention.kv_heads, kv.capacity, attention.attention_head_dim,
                                                 attention.sliding, dtype, attention.kv_quantization);
-                    if (kv.target_device() != tyloi::Device(tyloi::kCUDA, layer.device) ||
+                    if (kv.target_device() != tensor::Device(tensor::kCUDA, layer.device) ||
                         kv.ring != attention.sliding || kv.k.size(0) != 1 || kv.k.size(1) != attention.kv_heads ||
                         kv.k.scalar_type() != layout.storage_dtype || kv.k.size(3) != layout.key_width ||
                         kv.v.size(3) != layout.value_width ||
@@ -286,8 +288,8 @@ struct Mtp final : tyloi::models::Mtp {
                         throw CudaSessionStateError("Nemotron-H predictor KV geometry changed");
                 }
             }
-            std::vector<std::pair<tyloi::Device, std::size_t>> growth() const override {
-                std::vector<std::pair<tyloi::Device, std::size_t>> result;
+            std::vector<std::pair<tensor::Device, std::size_t>> growth() const override {
+                std::vector<std::pair<tensor::Device, std::size_t>> result;
                 for (const auto& block : std::get<std::vector<KvSnapshot>>(saved.payload))
                     add_kv_restore_growth(result, block);
                 return result;
@@ -299,12 +301,12 @@ struct Mtp final : tyloi::models::Mtp {
                     const auto& attention = std::get<::tyloi::models::FullAttention>(layer.weights);
                     MfqCudaGuard guard(layer.device);
                     stage_kv(std::get<tyloi::state::KvView>(states[indices[i]]), blocks[i],
-                             attention.attention_head_dim, attention.official_bf16 ? tyloi::kBFloat16 : tyloi::kFloat16,
-                             attention.kv_quantization);
+                             attention.attention_head_dim,
+                             attention.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16, attention.kv_quantization);
                 }
             }
-            std::vector<tyloi::Tensor> storage() const override {
-                std::vector<tyloi::Tensor> result;
+            std::vector<tensor::Tensor> storage() const override {
+                std::vector<tensor::Tensor> result;
                 if (saved.last_target_hidden)
                     result.push_back(saved.last_target_hidden);
                 for (const auto index : indices) {
@@ -316,7 +318,7 @@ struct Mtp final : tyloi::models::Mtp {
                 }
                 return result;
             }
-            tyloi::Tensor target_hidden() const override { return saved.last_target_hidden; }
+            tensor::Tensor target_hidden() const override { return saved.last_target_hidden; }
             void publish() noexcept override {
                 state.states.swap(states);
                 state.lengths.swap(lengths);
@@ -333,7 +335,7 @@ struct Mtp final : tyloi::models::Mtp {
             if (std::holds_alternative<::tyloi::models::FullAttention>(layers[index].weights))
                 saved.push_back(index);
         const auto* blocks = std::get_if<std::vector<KvSnapshot>>(&snapshot.payload);
-        const auto* hidden = snapshot.last_target_hidden.representation<::tyloi::DenseTensor>();
+        const auto* hidden = snapshot.last_target_hidden.representation<tensor::DenseTensor>();
         if (snapshot.cache_pos <= 0 || blocks == nullptr || blocks->size() != saved.size() || !hidden ||
             !hidden->defined() || hidden->dim() != 3 || hidden->size(0) != 1 || hidden->size(1) != 1 ||
             hidden->size(2) != config.hidden_size) {
@@ -344,7 +346,7 @@ struct Mtp final : tyloi::models::Mtp {
             MfqCudaGuard guard(layers[layer_index].device);
             const auto& attention = std::get<::tyloi::models::FullAttention>(layers[layer_index].weights);
             restore_kv(std::get<tyloi::state::KvView>(state.states[layer_index]), (*blocks)[index],
-                       attention.attention_head_dim, attention.official_bf16 ? ::tyloi::kBFloat16 : ::tyloi::kFloat16,
+                       attention.attention_head_dim, attention.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16,
                        attention.kv_quantization);
         }
         state.lengths.front() = snapshot.cache_pos;

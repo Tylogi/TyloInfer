@@ -25,13 +25,13 @@ class Residency;
 class Executor {
   public:
     struct Memory {
-        Device device;
+        tensor::Device device;
         // Allocator accounting, followed by device physical free and total bytes.
         std::size_t allocated, reserved, available, total;
         // Process limit (0 means unlimited), charged residency, allocatable bytes and reusable workspace.
         std::size_t limit = 0, resident = 0, allocatable = 0, workspace = 0;
         // Shared CPU/accelerator RAM reports the same canonical device for both views.
-        std::optional<Device> pool = {};
+        std::optional<tensor::Device> pool = {};
         std::size_t wired = 0;
         // Optional ownership accounting for independent executors on one device.
         std::optional<std::size_t> owner_resident;
@@ -64,7 +64,7 @@ class Executor {
         virtual ~Timer() = default;
         virtual void stop() = 0;
         // Lazy backends evaluate these results at the timing boundary.
-        virtual void stop(std::initializer_list<Tensor>) { stop(); }
+        virtual void stop(std::initializer_list<tensor::Tensor>) { stop(); }
         virtual double elapsed_ms() const = 0;
     };
 
@@ -73,7 +73,7 @@ class Executor {
       public:
         virtual ~Profile() = default;
         virtual void finish() = 0;
-        virtual void finish(std::initializer_list<Tensor>) { finish(); }
+        virtual void finish(std::initializer_list<tensor::Tensor>) { finish(); }
     };
 
     // The parent Executor outlives Graph; do not keep its Scope across suspension.
@@ -85,11 +85,11 @@ class Executor {
       public:
         virtual ~Graph() = default;
         virtual std::unique_ptr<Scope> enter() = 0;
-        virtual bool matches(std::span<const Tensor> owners) const = 0;
-        virtual void prepare(std::span<Tensor* const> recurrent) = 0;
+        virtual bool matches(std::span<const tensor::Tensor> owners) const = 0;
+        virtual void prepare(std::span<tensor::Tensor* const> recurrent) = 0;
         virtual void restore() = 0;
         virtual void begin() = 0;
-        virtual void end(std::span<const Tensor> owners) = 0;
+        virtual void end(std::span<const tensor::Tensor> owners) = 0;
         virtual void replay() = 0;
         virtual void wait() = 0;
         virtual void invalidate() = 0;
@@ -103,17 +103,19 @@ class Executor {
     virtual std::unique_ptr<Timer> timer() = 0;
     virtual std::unique_ptr<Profile> profile(const char* name) = 0;
     virtual std::unique_ptr<Graph> graph() = 0;
-    virtual bool prepare_routed_graph(Device) { return false; }
+    virtual bool prepare_routed_graph(tensor::Device) { return false; }
     virtual bool requires_state_on_submit() const noexcept { return true; }
     // Call within this executor's scope. Submit without waiting; results remain alive until completion.
-    virtual void submit(std::span<const Tensor> outputs);
+    virtual void submit(std::span<const tensor::Tensor> outputs);
     // Query within this executor's scope; one snapshot per requested device, in the same order.
-    virtual std::vector<Memory> memory(std::span<const Device> devices) const = 0;
+    virtual std::vector<Memory> memory(std::span<const tensor::Device> devices) const = 0;
     // Detailed ownership is for reporting, not allocation admission on the execution path.
-    virtual std::vector<Memory> resource_memory(std::span<const Device> devices) const { return memory(devices); }
+    virtual std::vector<Memory> resource_memory(std::span<const tensor::Device> devices) const {
+        return memory(devices);
+    }
     // Call within this executor's scope; stop submissions before changing a limit.
-    virtual void reclaim(Device device) = 0;
-    virtual void set_memory_limit(Device device, std::size_t bytes) = 0;
+    virtual void reclaim(tensor::Device device) = 0;
+    virtual void set_memory_limit(tensor::Device device, std::size_t bytes) = 0;
     // Budget is borrowed; unbind before destroying it.
     virtual void bind_budget(engine::Budget*) {}
     virtual engine::Metrics metrics() const { return {}; }
@@ -129,9 +131,7 @@ class Executor {
     // Drain and release request state before returning this storage to its lender.
     virtual void release_transient_storage() {}
     // The lender stays quiescent and alive until finish returns its storage.
-    virtual std::unique_ptr<MemoryLoan> lend(Device, std::size_t, std::size_t = 0) {
-        return {};
-    }
+    virtual std::unique_ptr<MemoryLoan> lend(tensor::Device, std::size_t, std::size_t = 0) { return {}; }
 };
 
 } // namespace tyloi

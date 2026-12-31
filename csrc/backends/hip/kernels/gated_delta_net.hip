@@ -277,12 +277,6 @@ __global__ void gdn_warp_column_kernel(
             qd, kd, vd, gd, bd, sd, od, sod, H, T, kda);                            \
     } while (0)
 
-#define LAUNCH_GDN_COL(DVAL)                                                        \
-    do {                                                                            \
-       hipLaunchKernelGGL(( gdn_column_kernel<DVAL, 128>), dim3(B * H * DVAL), dim3(128), 0, stream,               \
-            qd, kd, vd, gd, bd, sd, od, sod, H, T, kda);                            \
-    } while (0)
-
 #define LAUNCH_GDN_WARP(DVAL, KDA_VAL, TRANSPOSED_VAL, TILED_VAL)                     \
     do {                                                                              \
         constexpr int WARPS = 4;                                                      \
@@ -388,9 +382,7 @@ static std::vector<mfq_tensor_backend::Tensor> gdn_cuda_impl(
     hipStream_t stream = mfq_current_cuda_stream();
     int shmem = D * D * (int)sizeof(float);
 
-    const char* col_env = std::getenv("TYLOINFER_GDN_COLUMN");
-    const char* warp_env = std::getenv("TYLOINFER_GDN_WARP");
-    bool use_warp = transposed_state || !(warp_env && warp_env[0] == '0');
+    const bool use_warp = true;
     if (use_warp && D==128 && !kda) {
         int device=0,sms=0;
         TYLOINFER_RUNTIME_CHECK(hipGetDevice(&device)==hipSuccess &&
@@ -426,12 +418,6 @@ static std::vector<mfq_tensor_backend::Tensor> gdn_cuda_impl(
     } else if (use_warp) {
         if (tiled_heads) { DISPATCH_GDN_WARP(true); }
         else { DISPATCH_GDN_WARP(false); }
-    } else if (T <= 4 && col_env && col_env[0] == '1') {
-        TYLOINFER_RUNTIME_CHECK(Hq == Hv, "GDN CUDA column path requires repeated q/k heads");
-        if (D == 32) { LAUNCH_GDN_COL(32); }
-        else if (D == 64) { LAUNCH_GDN_COL(64); }
-        else if (D == 128) { LAUNCH_GDN_COL(128); }
-        else TYLOINFER_RUNTIME_CHECK(false, "GDN CUDA: D must be in {32,64,128}, got ", D);
     } else {
         TYLOINFER_RUNTIME_CHECK(Hq == Hv, "GDN CUDA shared-memory path requires repeated q/k heads");
         if (D == 32) { LAUNCH_GDN(32); }

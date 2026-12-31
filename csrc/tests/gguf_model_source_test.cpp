@@ -30,10 +30,14 @@ std::vector<std::byte> read_tensor(const tyloi::ModelSource& source, std::string
 }
 } // namespace
 
+namespace tyloi::test {
 void require(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);
 }
+} // namespace tyloi::test
+using tyloi::test::qwen35_nextn_companion_source;
+using tyloi::test::require;
 void batched_tensor_reads(const tyloi::ModelSource& source) {
     for (const auto& tensor : source.tensors()) {
         const auto read = source.tensor_batch_reader(tensor.name);
@@ -54,7 +58,8 @@ void batched_tensor_reads(const tyloi::ModelSource& source) {
         }
         if (!tensor.nbytes)
             continue;
-        for (const auto bad : {tyloi::ReadSpan{tensor.nbytes, actual.data(), 1}, tyloi::ReadSpan{0, nullptr, 1}}) {
+        for (const auto bad :
+             {tyloi::encoding::ReadSpan{tensor.nbytes, actual.data(), 1}, tyloi::encoding::ReadSpan{0, nullptr, 1}}) {
             std::byte unchanged{0x5a};
             bool rejected = false;
             try {
@@ -74,29 +79,6 @@ void batched_tensor_reads(const tyloi::ModelSource& source) {
     }
     require(missing, "batch reader accepted a missing GGUF tensor");
 }
-
-struct MirrorSetting {
-    std::string previous;
-    bool present = false;
-    explicit MirrorSetting(const std::filesystem::path& directory) {
-        if (const auto* value = std::getenv("TYLOINFER_MODEL_MIRROR_DIRS")) {
-            present = true;
-            previous = value;
-        }
-        set(directory.string().c_str());
-    }
-    static void set(const char* value) {
-#if defined(_WIN32)
-        _putenv_s("TYLOINFER_MODEL_MIRROR_DIRS", value ? value : "");
-#else
-        if (value)
-            setenv("TYLOINFER_MODEL_MIRROR_DIRS", value, 1);
-        else
-            unsetenv("TYLOINFER_MODEL_MIRROR_DIRS");
-#endif
-    }
-    ~MirrorSetting() { set(present ? previous.c_str() : nullptr); }
-};
 
 void raw_part_source(const std::filesystem::path& path, const std::vector<std::filesystem::path>& companions = {},
                      std::size_t first_cut = 37, int count = 4, int width = 2) {
@@ -119,10 +101,10 @@ void raw_part_source(const std::filesystem::path& path, const std::vector<std::f
         std::ofstream output(parts.back(), std::ios::binary);
         output.write(bytes.data() + cuts[i - 1], cuts[i] - cuts[i - 1]);
     }
-    require(!tyloi::is_gguf_file(path.parent_path() / "bad.gguf.part-00-of-04"),
+    require(!tyloi::weights::is_gguf_file(path.parent_path() / "bad.gguf.part-00-of-04"),
             "invalid raw part number was recognized");
     for (const auto& selected : {parts.front(), parts.back()}) {
-        require(tyloi::is_gguf_file(selected), "noninitial raw GGUF part not recognized");
+        require(tyloi::weights::is_gguf_file(selected), "noninitial raw GGUF part not recognized");
         const std::shared_ptr<const tyloi::ModelSource> source =
             companions.empty() ? tyloi::open_model_source(selected)
                                : std::make_shared<tyloi::models::GgufSource>(selected, companions);
@@ -1317,7 +1299,7 @@ int main(int argc, char** argv) {
     try {
         if (companion_only) {
             qwen35_nextn_companion_source(directory);
-            std::filesystem::remove_all(tyloi::native_path(directory));
+            std::filesystem::remove_all(tyloi::io::native_path(directory));
             return 0;
         }
         auto* tensors = ggml_init({1 << 20, nullptr, false});
@@ -1374,11 +1356,11 @@ int main(int argc, char** argv) {
                 "GGUF shard discovery failed");
         {
             const auto folder = directory / std::string(92, 'a') / std::string(92, 'b') / std::string(76, 'c');
-            std::filesystem::create_directories(tyloi::native_path(folder));
+            std::filesystem::create_directories(tyloi::io::native_path(folder));
             const auto first = folder / u8"\u03b4-\U0001F9F0-00001-of-00002.gguf";
             const auto last = folder / u8"\u03b4-\U0001F9F0-00002-of-00002.gguf";
-            std::filesystem::copy_file(split_path, tyloi::native_path(first));
-            std::filesystem::copy_file(second_path, tyloi::native_path(last));
+            std::filesystem::copy_file(split_path, tyloi::io::native_path(first));
+            std::filesystem::copy_file(second_path, tyloi::io::native_path(last));
             const auto model = tyloi::open_model_source(last);
             require(model->source_paths().size() == 2 && model->tensors().size() == 3 &&
                         model->find_tensor("model.block.0.attention.norm.weight"),
@@ -1409,19 +1391,14 @@ int main(int argc, char** argv) {
         const auto data = read_tensor(*source, table->name);
         require(data.size() == 3 * 144 && data.front() == std::byte{17}, "packed GGUF data changed");
         {
-            const auto mirror = directory / "mirror";
-            std::filesystem::create_directory(mirror);
-            std::filesystem::copy_file(path, mirror / path.filename());
-            MirrorSetting setting(mirror);
-            tyloi::models::GgufSource mirrored(path);
-            const auto read = mirrored.tensor_reader(table->name);
-            const auto batch = mirrored.tensor_batch_reader(table->name);
+            const auto read = source->tensor_reader(table->name);
+            const auto batch = source->tensor_batch_reader(table->name);
             std::array<std::byte, 19> first{}, last{};
             read(0, first.data(), first.size());
             batch({{13, last.data(), last.size()}});
             require(std::equal(first.begin(), first.end(), data.begin()) &&
                         std::equal(last.begin(), last.end(), data.begin() + 13),
-                    "GGUF mirror integration changed original quantized bytes");
+                    "GGUF partial and batch reads changed original quantized bytes");
         }
         const auto dense = source->read("model.output_norm.weight");
         require(dense.size() == 12 + 256 * 4 && dense[0] == std::byte{1}, "dense prefix missing");
@@ -1430,7 +1407,7 @@ int main(int argc, char** argv) {
         require(end == 255, "dense GGUF data changed");
         const auto config = nlohmann::json::parse(tyloi::models::config_json(*source));
         require(config["vocab_size"] == 3 && config["tie_word_embeddings"] == true, "GGUF config translation wrong");
-        auto tokenizer = source->read_asset(tyloi::kTokenizerGgufAsset);
+        auto tokenizer = source->read_asset(tyloi::weights::kTokenizerGgufAsset);
         auto* tok = gguf_init_from_buffer(tokenizer.data(), tokenizer.size(), {true, nullptr});
         require(tok && gguf_get_n_tensors(tok) == 0 && gguf_find_key(tok, "tokenizer.ggml.tokens") >= 0,
                 "GGUF tokenizer extraction wrong");
@@ -1469,10 +1446,10 @@ int main(int argc, char** argv) {
         deepseek_source(directory);
         d1_source(directory);
         hy4_engram_source(directory);
-        std::filesystem::remove_all(tyloi::native_path(directory));
+        std::filesystem::remove_all(tyloi::io::native_path(directory));
         return 0;
     } catch (const std::exception& error) {
-        std::filesystem::remove_all(tyloi::native_path(directory));
+        std::filesystem::remove_all(tyloi::io::native_path(directory));
         std::cerr << error.what() << '\n';
         return 1;
     }

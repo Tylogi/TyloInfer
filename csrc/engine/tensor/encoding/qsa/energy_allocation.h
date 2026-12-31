@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace tyloinfer::qsa {
+namespace tyloi::encoding::qsa {
 
 // Equal-length rows: predicted distortion is E * 4^-b. The marginal gain
 // falls by four after each added bit, so greedy allocation is optimal for
@@ -40,4 +40,4 @@ inline std::vector<std::uint8_t> allocate_energy_bits(const std::vector<double>&
     }
     return bits;
 }
-} // namespace tyloinfer::qsa
+} // namespace tyloi::encoding::qsa

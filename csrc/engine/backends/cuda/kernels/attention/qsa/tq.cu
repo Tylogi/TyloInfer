@@ -922,14 +922,7 @@ static int launch_affine_scores_pairs(const float* query, const int16_t* keys, c
             query, keys, scales, zero, positions, output, queries, heads, width, blocks, pool);
     const auto status = cudaGetLastError();
     if (status == cudaSuccess)
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<bool> reported{false};
-            if (!reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr,
-                             "native_indexer_affine16_pairs actual_match=1 queries=%d blocks=%d heads=%d width=%d "
-                             "records=%d vector_coordinates=2 fp32=1\n",
-                             queries, blocks, heads, width, int(Records));
-        }
+
     return int(status);
 }
 
@@ -1850,19 +1843,6 @@ int launch_attention(const void* query, const float* ks, const float* vs, const 
     if (!query_pre_rotated)
         rotate_query<W><<<queries * heads, W, 0, stream>>>(query, ks, rotated, heads, width, token_stride, head_stride,
                                                            query_half);
-    static thread_local unsigned reported = 0;
-    const unsigned category = queries == 1 ? 1 : queries <= 8 ? 2 : 4;
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ");
-        trace && trace[0] == '1' && !(reported & category)) {
-        reported |= category;
-        std::fprintf(stderr,
-                     "native_qsa_tq_attention actual_match=1 tensor_core=%d query_fp16=%d queries=%d heads=%d "
-                     "kv_heads=%d padded=%d parts=%d\n",
-                     (use_narrow_mma ? 8 * head_tiles
-                      : use_mma      ? 16
-                                     : 0),
-                     int(query_half), queries, heads, kv_heads, W, parts);
-    }
 #define NARROW_ATTEND(TILES, STAGED)                                                                                   \
     sparse_attention_mma8<W, Snapshots, STAGED, TILES>                                                                 \
         <<<dim3(parts, kv_heads*((heads / kv_heads + 8 * TILES - 1) / (8 * TILES)), queries), 256,                     \
@@ -1871,8 +1851,7 @@ int launch_attention(const void* query, const float* ks, const float* vs, const 
                                                   count, parts, reinterpret_cast<const half*>(staged_keys),            \
                                                   reinterpret_cast<const half*>(staged_values))
     const bool predecode = use_narrow_mma && W == 256 && queries == 1 && heads / kv_heads == 8 && head_tiles == 1 &&
-                           count >= 256 && std::int64_t(parts) * 8 >= count && !(staged_keys && staged_values) &&
-                           tyloi::cuda::env_flag("TYLOINFER_QSA_PREDECODE", true);
+                           count >= 256 && std::int64_t(parts) * 8 >= count && !(staged_keys && staged_values);
     if (predecode) {
         // Extra decoding warps help only when partitions contain a second
         // four-block tile. Keep the original launch for single-tile work.

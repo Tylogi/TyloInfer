@@ -35,8 +35,8 @@ struct Geometry {
 };
 
 Geometry geometry(const GgufSource& source, const Config& target, std::int64_t head_rows) {
-    const auto metadata = tyloi::Metadata::parse(source.metadata().at("gguf_metadata"));
-    const auto read = [&](const char* name) -> const tyloi::Metadata& {
+    const auto metadata = tyloi::weights::Metadata::parse(source.metadata().at("gguf_metadata"));
+    const auto read = [&](const char* name) -> const tyloi::weights::Metadata& {
         return metadata.at(std::string("dflash.") + name);
     };
     const auto& model = target.metadata;
@@ -57,12 +57,13 @@ Geometry geometry(const GgufSource& source, const Config& target, std::int64_t h
         g.heads > 256 || g.kv_heads < 1 || g.heads % g.kv_heads || g.width <= 0 || g.width > 512 || g.width % 2 ||
         read("attention.value_length").get<int>() != g.width || read("rope.dimension_count").get<int>() != g.width ||
         !std::isfinite(g.epsilon) || g.epsilon <= 0 || !std::isfinite(g.theta) || g.theta <= 0 || g.block < 2 ||
-        g.block > 1 + engine::mtp::kMaximumBlockwiseDraftDepth || g.window < 1 ||
+        g.block > 1 + memory::kMaximumBlockwiseDraftDepth || g.window < 1 ||
         g.window >= std::numeric_limits<int>::max() || g.maximum < 2 ||
         g.maximum > std::numeric_limits<int>::max() - 1024 || g.rank < 1 || g.rank > g.hidden ||
-        read("vocab_size").get<std::int64_t>() != head_rows || read("vocab_size_unpadded").get<std::int64_t>() != model.vocab_size ||
-        read("final_logit_softcapping").get<double>() != model.final_logit_softcapping || g.taps.empty() || g.taps.front() < 1 ||
-        g.taps.back() > model.num_hidden_layers || !std::ranges::is_sorted(g.taps) ||
+        read("vocab_size").get<std::int64_t>() != head_rows ||
+        read("vocab_size_unpadded").get<std::int64_t>() != model.vocab_size ||
+        read("final_logit_softcapping").get<double>() != model.final_logit_softcapping || g.taps.empty() ||
+        g.taps.front() < 1 || g.taps.back() > model.num_hidden_layers || !std::ranges::is_sorted(g.taps) ||
         std::ranges::adjacent_find(g.taps) != g.taps.end() || layers < 1 || std::size_t(layers) != g.sliding.size() ||
         read("has_confidence_head").get<bool>() != false || read("sample_from_anchor").get<bool>() != false)
         throw std::invalid_argument("Inkling DSpark checkpoint geometry differs from the target");
@@ -70,23 +71,23 @@ Geometry geometry(const GgufSource& source, const Config& target, std::int64_t h
 }
 
 struct DraftLayer {
-    DenseTensor context_mix, context_norm, query_norm, key_norm, context_key_norm, attention_norm, ffn_norm;
-    std::vector<Tensor> qkv, context_kv, gate_up;
-    Tensor output, down;
+    tensor::DenseTensor context_mix, context_norm, query_norm, key_norm, context_key_norm, attention_norm, ffn_norm;
+    std::vector<tensor::Tensor> qkv, context_kv, gate_up;
+    tensor::Tensor output, down;
 };
 
 struct DraftGraph {
     gpu::DecodeWindow window{false};
-    DenseTensor anchor, positions;
-    Tensor result;
+    tensor::DenseTensor anchor, positions;
+    tensor::Tensor result;
 };
 
 struct DraftState final : MtpState {
     DraftState(const Mtp& owner, std::size_t layers) : MtpState(owner), kv(layers) {}
     std::int64_t position() const noexcept override { return cursor; }
     void release_graphs() noexcept override { graphs.clear(); }
-    std::vector<Tensor> storage() const override {
-        std::vector<Tensor> roots{features, markov};
+    std::vector<tensor::Tensor> storage() const override {
+        std::vector<tensor::Tensor> roots{features, markov};
         for (const auto& [key, value] : kv) {
             roots.push_back(key);
             roots.push_back(value);
@@ -95,14 +96,14 @@ struct DraftState final : MtpState {
         return roots;
     }
     std::int64_t cursor = 0;
-    std::vector<std::pair<DenseTensor, DenseTensor>> kv;
-    DenseTensor features, markov;
+    std::vector<std::pair<tensor::DenseTensor, tensor::DenseTensor>> kv;
+    tensor::DenseTensor features, markov;
     gpu::DecodeStream stream;
     std::map<int, std::unique_ptr<DraftGraph>> graphs;
 };
 
 struct Draft final : Mtp {
-    Draft(const CausalModel& target, Geometry g, Device device, std::string cache_key)
+    Draft(const CausalModel& target, Geometry g, tensor::Device device, std::string cache_key)
         : target(target), g(std::move(g)), device(device), cache_key(std::move(cache_key)),
           layers(this->g.sliding.size()) {}
 
@@ -112,7 +113,8 @@ struct Draft final : Mtp {
             throw std::invalid_argument("Inkling DSpark requires one sequence per state");
         state<DraftState>(value).cursor = 0;
     }
-    MtpStep step(MtpState&, const Tensor&, const Tensor&, const Tensor&, const ForwardOptions&) const override {
+    MtpStep step(MtpState&, const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                 const ForwardOptions&) const override {
         throw std::logic_error("Inkling DSpark drafts in blocks");
     }
     void trim_cache_to(MtpState& value, std::int64_t position) const override {
@@ -131,12 +133,12 @@ struct Draft final : Mtp {
     bool supports_session_state(const MtpState& value) const noexcept override { return value.belongs_to(*this); }
     std::string_view session_cache_key() const noexcept override { return cache_key; }
     MtpSessionState capture_session_state(const MtpState& value, std::int64_t position,
-                                          const Tensor& hidden) const override {
+                                          const tensor::Tensor& hidden) const override {
         return capture_snapshot(value, position, hidden, device);
     }
     std::optional<MtpSessionState> capture_host_session_state(const MtpState& value, std::int64_t position,
-                                                              const Tensor& hidden) const override {
-        return capture_snapshot(value, position, hidden, Device{kCPU});
+                                                              const tensor::Tensor& hidden) const override {
+        return capture_snapshot(value, position, hidden, tensor::Device{tensor::kCPU});
     }
     std::unique_ptr<Restore> prepare_restore(MtpState&, const MtpSessionState&) const override;
 
@@ -146,8 +148,8 @@ struct Draft final : Mtp {
         constexpr std::int64_t step = 1024;
         return std::min(g.maximum, ((end + step - 1) / step) * step);
     }
-    std::vector<std::pair<Device, std::size_t>> target_context_growth(const MtpState& value, std::int64_t start,
-                                                                      std::int64_t rows) const override {
+    std::vector<std::pair<tensor::Device, std::size_t>> target_context_growth(const MtpState& value, std::int64_t start,
+                                                                              std::int64_t rows) const override {
         const auto& s = state<DraftState>(value);
         std::size_t bytes = 0;
         for (std::size_t i = 0; i < layers.size(); ++i) {
@@ -159,22 +161,23 @@ struct Draft final : Mtp {
             bytes += std::size_t(g.hidden) * sizeof(float);
         return {{device, bytes}};
     }
-    DenseTensor mix(const DenseTensor& input, const DenseTensor& weights, const DenseTensor& norm) const {
+    tensor::DenseTensor mix(const tensor::DenseTensor& input, const tensor::DenseTensor& weights,
+                            const tensor::DenseTensor& norm) const {
         const auto rows = input.reshape({1, input.size(1), std::int64_t(g.taps.size()), g.hidden});
         return rms_norm_cuda(gpu::sum(rows * weights, 2, false).contiguous(), norm, g.epsilon);
     }
-    DenseTensor rotary(const DenseTensor& positions) const {
-        auto table = gpu::empty({positions.numel(), g.width}, positions.options().dtype(kFloat32));
+    tensor::DenseTensor rotary(const tensor::DenseTensor& positions) const {
+        auto table = gpu::empty({positions.numel(), g.width}, positions.options().dtype(tensor::kFloat32));
         raw::rotary_table(positions.data_ptr<std::int64_t>(), table.data_ptr<float>(), int(positions.numel()), g.width,
                           g.theta, gpu::current_stream(device.index).stream());
         return table;
     }
-    void append_target_context(MtpState& value, const Tensor& hidden, std::int64_t start) const override {
+    void append_target_context(MtpState& value, const tensor::Tensor& hidden, std::int64_t start) const override {
         auto& s = state<DraftState>(value);
         if (start != s.cursor || !hidden.defined() || hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) <= 0 ||
             hidden.size(1) > g.maximum - start || hidden.size(2) != std::int64_t(g.taps.size()) * g.hidden)
             throw std::invalid_argument("Inkling DSpark target context is discontinuous");
-        const auto features = hidden.dense().to(device, kFloat32);
+        const auto features = hidden.dense().to(device, tensor::kFloat32);
         const auto count = features.size(1), end = start + count;
         const auto stream = gpu::current_stream(device.index).stream();
         for (std::size_t i = 0; i < layers.size(); ++i) {
@@ -184,7 +187,7 @@ struct Draft final : Mtp {
             if (!key.defined() || key.size(0) < wanted) {
                 s.release_graphs();
                 const gpu::ResidentAllocationScope resident;
-                auto next_key = gpu::empty({wanted, g.kv_heads, g.width}, features.options().dtype(kBFloat16));
+                auto next_key = gpu::empty({wanted, g.kv_heads, g.width}, features.options().dtype(tensor::kBFloat16));
                 auto next_val = gpu::empty_like(next_key);
                 if (key.defined() && start) {
                     next_key.narrow(0, 0, start).copy_(key.narrow(0, 0, start));
@@ -196,9 +199,9 @@ struct Draft final : Mtp {
             const auto rows = std::min(count, key.size(0));
             const auto input = mix(features.narrow(1, count - rows, rows), layer.context_mix, layer.context_norm);
             const auto projected = gpu::ops::project_group(input, layer.context_kv);
-            const auto k = projected[0].to(kFloat32).contiguous();
-            const auto v = projected[1].to(kFloat32).contiguous();
-            const auto positions = gpu::arange(end - rows, end, features.options().dtype(kInt64));
+            const auto k = projected[0].to(tensor::kFloat32).contiguous();
+            const auto v = projected[1].to(tensor::kFloat32).contiguous();
+            const auto positions = gpu::arange(end - rows, end, features.options().dtype(tensor::kInt64));
             const auto table = rotary(positions);
             raw::store_context(k.data_ptr<float>(), v.data_ptr<float>(), layer.context_key_norm.data_ptr<float>(),
                                table.data_ptr<float>(), positions.data_ptr<std::int64_t>(), key.data_ptr(),
@@ -208,7 +211,8 @@ struct Draft final : Mtp {
         s.features = mix(features.narrow(1, count - 1, 1), tail_mix, tail_norm);
         s.cursor = end;
     }
-    Tensor block(const DraftState& s, const DenseTensor& anchor, const DenseTensor& positions) const {
+    tensor::Tensor block(const DraftState& s, const tensor::DenseTensor& anchor,
+                         const tensor::DenseTensor& positions) const {
         const auto rows = int(positions.numel());
         auto hidden = gpu::cat({anchor, mask.reshape({1, 1, g.hidden}).expand({1, rows - 1, g.hidden})}, 1);
         const auto table = rotary(positions);
@@ -217,8 +221,8 @@ struct Draft final : Mtp {
             const auto& layer = layers[i];
             const auto& [key, val] = s.kv[i];
             const auto qkv = gpu::ops::project_group(rms_norm_cuda(hidden, layer.attention_norm, g.epsilon), layer.qkv);
-            const auto normalized = [&](DenseTensor value, const DenseTensor& norm, int heads) {
-                value = value.to(kFloat32).contiguous();
+            const auto normalized = [&](tensor::DenseTensor value, const tensor::DenseTensor& norm, int heads) {
+                value = value.to(tensor::kFloat32).contiguous();
                 auto result = gpu::empty_like(value);
                 raw::norm_rope_tabled(value.data_ptr<float>(), norm.data_ptr<float>(), table.data_ptr<float>(),
                                       result.data_ptr<float>(), rows, heads, g.width, g.epsilon, stream);
@@ -226,7 +230,7 @@ struct Draft final : Mtp {
             };
             const auto q = normalized(qkv[0], layer.query_norm, g.heads);
             const auto k = normalized(qkv[1], layer.key_norm, g.kv_heads);
-            const auto v = qkv[2].to(kFloat32).contiguous();
+            const auto v = qkv[2].to(tensor::kFloat32).contiguous();
             const auto window = int(key.size(0));
             const auto parts = (std::int64_t(window) - 1 + rows + 127) / 128;
             auto partial = gpu::empty({parts * rows * g.heads * (g.width + 2)}, hidden.options());
@@ -241,16 +245,16 @@ struct Draft final : Mtp {
         }
         return rms_norm_cuda(hidden.narrow(1, 1, rows - 1).contiguous(), final_norm, g.epsilon);
     }
-    StepSequence<Tensor> draft_block(MtpState& value, const Tensor& anchor, int depth, bool graph,
-                                     const Tensor& features) const override {
+    StepSequence<tensor::Tensor> draft_block(MtpState& value, const tensor::Tensor& anchor, int depth, bool graph,
+                                             const tensor::Tensor& features) const override {
         auto& s = state<DraftState>(value);
         if (features.defined())
             append_target_context(value, features, s.cursor);
         if (depth < 1 || depth > maximum_draft_depth() || s.cursor <= 0 || depth >= g.maximum - s.cursor ||
             anchor.numel() != 1)
             throw std::invalid_argument("invalid Inkling DSpark draft boundary");
-        const auto embedded = target.embedding(ops::reshape(anchor, {1, 1}), device.index).dense().to(kFloat32);
-        const auto positions = gpu::arange(s.cursor, s.cursor + depth + 1, embedded.options().dtype(kInt64));
+        const auto embedded = target.embedding(ops::reshape(anchor, {1, 1}), device.index).dense().to(tensor::kFloat32);
+        const auto positions = gpu::arange(s.cursor, s.cursor + depth + 1, embedded.options().dtype(tensor::kInt64));
         s.markov = gpu::zeros({1, 1, g.rank}, embedded.options());
         if (!graph || !gpu::default_context(device.index)->supports_async_allocations()) {
             co_yield block(s, embedded, positions);
@@ -289,10 +293,11 @@ struct Draft final : Mtp {
         scope.reset();
         co_yield cell->result;
     }
-    Tensor draft_next(MtpState& value, const Tensor& hidden, const Tensor& previous) const override {
+    tensor::Tensor draft_next(MtpState& value, const tensor::Tensor& hidden,
+                              const tensor::Tensor& previous) const override {
         auto& s = state<DraftState>(value);
         const auto dense = hidden.dense();
-        const auto token = ops::embedding(previous, markov).dense().reshape({1, 1, g.rank}).to(kFloat32);
+        const auto token = ops::embedding(previous, markov).dense().reshape({1, 1, g.rank}).to(tensor::kFloat32);
         const auto gates = gpu::ops::project(gpu::cat({s.markov, token, dense, s.features}, -1), joint) + joint_bias;
         const auto candidate = gpu::tanh(gates.narrow(-1, g.rank, g.rank));
         s.markov = candidate + gpu::sigmoid(gates.narrow(-1, 0, g.rank)) * (s.markov - candidate);
@@ -302,24 +307,25 @@ struct Draft final : Mtp {
 
     const CausalModel& target;
     const Geometry g;
-    Device device;
+    tensor::Device device;
     const std::string cache_key;
     std::vector<DraftLayer> layers;
-    DenseTensor mask, final_norm, tail_mix, tail_norm, joint_bias, correction_bias;
-    Tensor markov, joint, correction;
+    tensor::DenseTensor mask, final_norm, tail_mix, tail_norm, joint_bias, correction_bias;
+    tensor::Tensor markov, joint, correction;
 
   private:
-    MtpSessionState capture_snapshot(const MtpState&, std::int64_t, const Tensor&, Device) const;
+    MtpSessionState capture_snapshot(const MtpState&, std::int64_t, const tensor::Tensor&, tensor::Device) const;
 };
 
-bool compatible_hidden(const Draft& model, const Tensor& hidden) {
-    return hidden && hidden.representation<DenseTensor>() && !hidden.is_encoded() && hidden.dim() == 3 &&
+bool compatible_hidden(const Draft& model, const tensor::Tensor& hidden) {
+    return hidden && hidden.representation<tensor::DenseTensor>() && !hidden.is_encoded() && hidden.dim() == 3 &&
            hidden.size(0) == 1 && hidden.size(1) == 1 &&
-           hidden.size(2) == std::int64_t(model.g.taps.size()) * model.g.hidden && hidden.scalar_type() == kFloat32;
+           hidden.size(2) == std::int64_t(model.g.taps.size()) * model.g.hidden &&
+           hidden.scalar_type() == tensor::kFloat32;
 }
 
-MtpSessionState Draft::capture_snapshot(const MtpState& value, std::int64_t position, const Tensor& hidden,
-                                        Device placement) const {
+MtpSessionState Draft::capture_snapshot(const MtpState& value, std::int64_t position, const tensor::Tensor& hidden,
+                                        tensor::Device placement) const {
     const auto& current = state<DraftState>(value);
     if (!session_boundary(position, current.cursor) || position > g.maximum || !compatible_hidden(*this, hidden) ||
         hidden.device() != device)
@@ -361,7 +367,7 @@ class DraftRestore final : public Restore {
             if (block.target_device() != model.device || block.capacity != cap ||
                 block.ring != (model.g.sliding[i] && saved_.cache_pos >= cap) || block.k.size(1) != model.g.kv_heads ||
                 block.k.size(2) != std::min(cap, saved_.cache_pos) || block.k.size(3) != model.g.width ||
-                block.k.scalar_type() != kBFloat16 || !block.k.is_contiguous() || !block.v.is_contiguous())
+                block.k.scalar_type() != tensor::kBFloat16 || !block.k.is_contiguous() || !block.v.is_contiguous())
                 throw CudaSessionStateError("Inkling DSpark session KV is incompatible");
             add_kv_restore_growth(growth_, block);
             if (block.k.device().is_cpu())
@@ -382,14 +388,14 @@ class DraftRestore final : public Restore {
         const auto& layers = std::get<std::vector<KvSnapshot>>(saved_.payload);
         for (std::size_t i = 0; i < layers.size(); ++i) {
             const auto& block = layers[i];
-            next_[i].first = stage_token_major_kv(block.k, block.capacity, model_.device, kBFloat16, staging_);
-            next_[i].second = stage_token_major_kv(block.v, block.capacity, model_.device, kBFloat16, staging_);
+            next_[i].first = stage_token_major_kv(block.k, block.capacity, model_.device, tensor::kBFloat16, staging_);
+            next_[i].second = stage_token_major_kv(block.v, block.capacity, model_.device, tensor::kBFloat16, staging_);
         }
         hidden_ = ops::copy(saved_.last_target_hidden, model_.device);
         features_ = model_.mix(hidden_.dense(), model_.tail_mix, model_.tail_norm);
     }
-    std::vector<Tensor> storage() const override {
-        std::vector<Tensor> roots{hidden_, features_};
+    std::vector<tensor::Tensor> storage() const override {
+        std::vector<tensor::Tensor> roots{hidden_, features_};
         for (const auto& [key, value] : next_) {
             roots.emplace_back(key);
             roots.emplace_back(value);
@@ -397,7 +403,7 @@ class DraftRestore final : public Restore {
         roots.insert(roots.end(), staging_.begin(), staging_.end());
         return roots;
     }
-    Tensor target_hidden() const override { return hidden_; }
+    tensor::Tensor target_hidden() const override { return hidden_; }
     void publish() noexcept override {
         state_.release_graphs();
         state_.kv.swap(next_);
@@ -410,12 +416,12 @@ class DraftRestore final : public Restore {
     const Draft& model_;
     DraftState& state_;
     const MtpSessionState saved_;
-    std::vector<std::pair<DenseTensor, DenseTensor>> next_;
-    DenseTensor features_;
+    std::vector<std::pair<tensor::DenseTensor, tensor::DenseTensor>> next_;
+    tensor::DenseTensor features_;
     BatchGrowth growth_;
     std::size_t transfer_bytes_ = 0;
-    std::vector<Tensor> staging_;
-    Tensor hidden_;
+    std::vector<tensor::Tensor> staging_;
+    tensor::Tensor hidden_;
 };
 
 std::unique_ptr<Restore> Draft::prepare_restore(MtpState& value, const MtpSessionState& saved) const {
@@ -437,7 +443,7 @@ std::unique_ptr<Mtp> load_dspark(const CausalModel& target, const Config& config
         auto tensor = loader.tensor(canonical(name)).dense();
         if (tensor.numel() != size)
             throw std::invalid_argument("invalid Inkling DSpark norm shape: " + name);
-        return tensor.to(kFloat32).reshape({size}).contiguous();
+        return tensor.to(tensor::kFloat32).reshape({size}).contiguous();
     };
     const auto check_matrix = [&](const std::string& name, std::int64_t rows, std::int64_t columns) {
         const auto* tensor = source.find_tensor(canonical(name));

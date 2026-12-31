@@ -19,21 +19,21 @@ DecodeGraphBranchScope::~DecodeGraphBranchScope() { setting = previous; }
 
 namespace {
 
-const ::tyloi::DenseTensor& dense(const ::tyloi::Tensor& tensor) {
-    const auto* result = tensor.representation<::tyloi::DenseTensor>();
+const tyloi::tensor::DenseTensor& dense(const tyloi::tensor::Tensor& tensor) {
+    const auto* result = tensor.representation<tyloi::tensor::DenseTensor>();
     if (!result)
         throw std::runtime_error("decode graph requires a dense tensor");
     return *result;
 }
 
-::tyloi::DenseTensor& dense(::tyloi::Tensor& tensor) {
-    auto* result = tensor.representation<::tyloi::DenseTensor>();
+tyloi::tensor::DenseTensor& dense(tyloi::tensor::Tensor& tensor) {
+    auto* result = tensor.representation<tyloi::tensor::DenseTensor>();
     if (!result)
         throw std::runtime_error("decode graph requires a dense tensor");
     return *result;
 }
 
-bool same_tensor_layout(const ::tyloi::DenseTensor& expected, const ::tyloi::DenseTensor& candidate) {
+bool same_tensor_layout(const tyloi::tensor::DenseTensor& expected, const tyloi::tensor::DenseTensor& candidate) {
     if (expected.defined() != candidate.defined())
         return false;
     if (!expected.defined())
@@ -63,7 +63,7 @@ template <class Tensor> bool same_logical_layout(const decode_graph_detail::Layo
 
 } // namespace
 
-decode_graph_detail::Layout decode_graph_detail::snapshot_layout(const ::tyloi::Tensor& tensor) {
+decode_graph_detail::Layout decode_graph_detail::snapshot_layout(const tyloi::tensor::Tensor& tensor) {
     Layout result;
     result.defined = tensor.defined();
     if (!result.defined)
@@ -81,7 +81,7 @@ decode_graph_detail::Layout decode_graph_detail::snapshot_layout(const ::tyloi::
     return result;
 }
 
-bool decode_graph_detail::same_layout(const Layout& expected, const ::tyloi::DenseTensor& candidate) {
+bool decode_graph_detail::same_layout(const Layout& expected, const tyloi::tensor::DenseTensor& candidate) {
     if (expected.defined != candidate.defined())
         return false;
     if (!expected.defined)
@@ -109,8 +109,8 @@ bool decode_graph_detail::same_layout(const Layout& expected, const ::tyloi::Den
     return true;
 }
 
-bool decode_graph_detail::same_layout(const Layout& expected, const ::tyloi::Tensor& candidate) {
-    if (const auto* buffer = candidate.representation<::tyloi::DenseTensor>())
+bool decode_graph_detail::same_layout(const Layout& expected, const tyloi::tensor::Tensor& candidate) {
+    if (const auto* buffer = candidate.representation<tyloi::tensor::DenseTensor>())
         return same_layout(expected, *buffer);
     if (expected.defined != candidate.defined())
         return false;
@@ -133,7 +133,7 @@ bool decode_graph_detail::same_layout(const Layout& expected, const ::tyloi::Ten
 
 namespace {
 bool same_storage(const std::vector<std::optional<decode_graph_detail::Layout>>& expected,
-                  const std::vector<::tyloi::Tensor>& candidate) {
+                  const std::vector<tyloi::tensor::Tensor>& candidate) {
     if (expected.size() != candidate.size())
         return false;
     for (std::size_t index = 0; index < expected.size(); ++index) {
@@ -208,8 +208,8 @@ class ExecutionGraph final : public tyloi::Executor::Graph {
         }
     };
     struct Saved {
-        tyloi::Tensor* target;
-        ::tyloi::Tensor value;
+        tyloi::tensor::Tensor* target;
+        tyloi::tensor::Tensor value;
         decode_graph_detail::Layout layout;
     };
 
@@ -233,13 +233,13 @@ class ExecutionGraph final : public tyloi::Executor::Graph {
         dirty_ = true;
         return std::make_unique<Scope>(owner_, compute_, primary_);
     }
-    bool matches(std::span<const ::tyloi::Tensor> owners) const override {
-        std::vector<::tyloi::Tensor> all(owners.begin(), owners.end());
+    bool matches(std::span<const tyloi::tensor::Tensor> owners) const override {
+        std::vector<tyloi::tensor::Tensor> all(owners.begin(), owners.end());
         auto scratch = owner_.storage();
         all.insert(all.end(), scratch.begin(), scratch.end());
         return graph_.valid() && same_storage(layout_, all);
     }
-    void prepare(std::span<tyloi::Tensor* const> recurrent) override {
+    void prepare(std::span<tyloi::tensor::Tensor* const> recurrent) override {
         dirty_ = true;
         saved_.reserve(recurrent.size());
         for (auto* state : recurrent)
@@ -262,7 +262,7 @@ class ExecutionGraph final : public tyloi::Executor::Graph {
         saved_.clear();
         graph_.capture_begin();
     }
-    void end(std::span<const ::tyloi::Tensor> owners) override {
+    void end(std::span<const tyloi::tensor::Tensor> owners) override {
         dirty_ = true;
         graph_.capture_end();
         owners_.assign(owners.begin(), owners.end());
@@ -313,7 +313,7 @@ class ExecutionGraph final : public tyloi::Executor::Graph {
     std::vector<MfqCudaStream> compute_, participants_;
     MfqCudaGraph graph_;
     std::vector<Saved> saved_;
-    std::vector<::tyloi::Tensor> owners_;
+    std::vector<tyloi::tensor::Tensor> owners_;
     std::vector<std::optional<decode_graph_detail::Layout>> layout_;
     bool dirty_ = false;
 };
@@ -340,8 +340,9 @@ DecodeGraphCache::graph_participant_streams(const tyloi::cuda::Collectives& coll
     return cuda_graph_participant_streams(compute_streams, collectives);
 }
 
-bool DecodeGraphCache::matches(int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy,
-                               const std::vector<::tyloi::Tensor>& candidate_storage) const {
+bool DecodeGraphCache::matches(int64_t candidate_len, const tyloi::engine::SamplingParams& sampling,
+                               bool candidate_greedy,
+                               const std::vector<tyloi::tensor::Tensor>& candidate_storage) const {
     return valid && planned_len == candidate_len && greedy == candidate_greedy &&
            same_storage(storage_layout, candidate_storage) &&
            (candidate_greedy ||
@@ -351,27 +352,27 @@ bool DecodeGraphCache::matches(int64_t candidate_len, const MfqSamplingParams& s
 }
 
 void DecodeGraphCache::ensure_storage(int64_t vocab_size) {
-    auto i64 = ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA);
+    auto i64 = tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCUDA);
     if (!static_input || !static_input.defined())
-        static_input = std::make_shared<::tyloi::DenseTensor>(::tyloi::cuda::empty({1, 1}, i64));
+        static_input = std::make_shared<tyloi::tensor::DenseTensor>(::tyloi::cuda::empty({1, 1}, i64));
     if (!static_pos || !static_pos.defined())
-        static_pos = std::make_shared<::tyloi::DenseTensor>(::tyloi::cuda::empty({1}, i64));
+        static_pos = std::make_shared<tyloi::tensor::DenseTensor>(::tyloi::cuda::empty({1}, i64));
     if (!static_len || !static_len.defined())
-        static_len = std::make_shared<::tyloi::DenseTensor>(::tyloi::cuda::empty({1}, i64));
+        static_len = std::make_shared<tyloi::tensor::DenseTensor>(::tyloi::cuda::empty({1}, i64));
     if (!static_step || !static_step.defined())
-        static_step = std::make_shared<::tyloi::DenseTensor>(::tyloi::cuda::empty({1}, i64));
+        static_step = std::make_shared<tyloi::tensor::DenseTensor>(::tyloi::cuda::empty({1}, i64));
     if (!generated || !generated.defined())
-        generated = std::make_shared<::tyloi::DenseTensor>(::tyloi::cuda::empty({generated_capacity}, i64));
+        generated = std::make_shared<tyloi::tensor::DenseTensor>(::tyloi::cuda::empty({generated_capacity}, i64));
     if (!random || !random.defined())
-        random = std::make_shared<::tyloi::DenseTensor>(
-            ::tyloi::cuda::empty({1}, ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCUDA)));
+        random = std::make_shared<tyloi::tensor::DenseTensor>(::tyloi::cuda::empty(
+            {1}, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCUDA)));
     if (!counts || !counts.defined())
-        counts = std::make_shared<::tyloi::DenseTensor>(
-            ::tyloi::cuda::empty({vocab_size}, ::tyloi::TensorOptions().dtype(::tyloi::kInt32).device(::tyloi::kCUDA)));
+        counts = std::make_shared<tyloi::tensor::DenseTensor>(::tyloi::cuda::empty(
+            {vocab_size}, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt32).device(tyloi::tensor::kCUDA)));
 }
 
-void DecodeGraphCache::initialize_inputs(const ::tyloi::Tensor& pending, int64_t position,
-                                         ::tyloi::Tensor& random_host) {
+void DecodeGraphCache::initialize_inputs(const tyloi::tensor::Tensor& pending, int64_t position,
+                                         tyloi::tensor::Tensor& random_host) {
     cudaStream_t graph_stream = stream.stream();
     std::int64_t length = position + 1;
     std::int64_t step = 1;
@@ -390,12 +391,12 @@ void DecodeGraphCache::initialize_inputs(const ::tyloi::Tensor& pending, int64_t
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(graph_stream));
 }
 
-void DecodeGraphCache::upload_random(const ::tyloi::Tensor& random_host) {
+void DecodeGraphCache::upload_random(const tyloi::tensor::Tensor& random_host) {
     TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(dense(random).data_ptr<float>(), dense(random_host).data_ptr<float>(),
                                          sizeof(float), cudaMemcpyHostToDevice, stream.stream()));
 }
 
-void DecodeGraphCache::capture_next(::tyloi::Tensor next) {
+void DecodeGraphCache::capture_next(tyloi::tensor::Tensor next) {
     static_next = std::move(next);
     decode_graph_commit_cuda(dense(static_next), dense(generated), dense(static_step), dense(static_input),
                              dense(static_pos), dense(static_len));
@@ -411,8 +412,8 @@ void DecodeGraphCache::invalidate() {
     valid = false;
 }
 
-void DecodeGraphCache::set_key(int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy,
-                               const std::vector<::tyloi::Tensor>& candidate_storage) {
+void DecodeGraphCache::set_key(int64_t candidate_len, const tyloi::engine::SamplingParams& sampling,
+                               bool candidate_greedy, const std::vector<tyloi::tensor::Tensor>& candidate_storage) {
     planned_len = candidate_len;
     greedy = candidate_greedy;
     temperature = sampling.temperature;

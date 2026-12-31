@@ -4,8 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm, symlink, readFile, utimes } from 'node:f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { ModelCache } from '../../inference/models/cache.ts';
-import { LoadPlanner } from '../../inference/models/load-plan.ts';
+import { ModelCache } from '../../shared/inference/models/cache.ts';
 
 const namespace = 'a'.repeat(64),
   first = 'b'.repeat(64),
@@ -71,7 +70,6 @@ void test('model disk cache validates identity, follows prefix chains and decode
     await rm(directory, { recursive: true, force: true });
   }
 });
-
 void test('partial reclamation removes oldest leaves without orphaning newer branches', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-cache-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -152,51 +150,4 @@ void test('model disk cache rejects missing ancestors and ignores linked namespa
     await rm(directory, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
   }
-});
-
-void test('load plan calculates packed KV and does not charge offloaded experts as GPU resident weights', () => {
-  const inspection = {
-    config: { max_position_embeddings: 1024 },
-    tensors: { dense: { nbytes: 100 }, 'layers.0.experts.weight': { nbytes: 900 } },
-  };
-  const profile = {
-    max_context: 1024,
-    fixed_bytes: 0,
-    fixed_components: [],
-    components: [
-      {
-        group: 'GQA',
-        name: 'raw_kv',
-        layers: 2,
-        bytes_per_row: 1024,
-        tokens_per_row: 1,
-        allocation: 'exact' as const,
-        minimum_rows: 0,
-        row_rounding: 'ceil' as const,
-        active_after: 0,
-        head_dimension: 64,
-        kv_heads: 2,
-      },
-    ],
-  };
-  const hardware = {
-    cpuName: null,
-    cpuCores: 1,
-    memoryArchitecture: 'discrete' as const,
-    host: { totalBytes: 8e9, availableBytes: 4e9 },
-    devices: [{ id: '0', name: 'fixture', totalBytes: 2e9, availableBytes: 2e9, unified: false }],
-  };
-  const plan = new LoadPlanner(inspection, profile, hardware, false).plan({
-    contextSize: 10,
-    kvQuantizationBits: 4,
-    reservePercent: 0,
-  });
-  assert.equal(plan.weightsBytes, 1000);
-  assert.equal(plan.kvBytes, 2880);
-  assert.equal(plan.residentBytes, 2980);
-  assert.equal(plan.usable, true);
-  assert.equal(
-    new LoadPlanner(inspection, null, hardware, false).plan({}).reason,
-    'metadata_unavailable',
-  );
 });

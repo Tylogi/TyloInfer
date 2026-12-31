@@ -2,7 +2,6 @@
 
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/state/kv/offload.h"
 #include "engine/backends/cuda/native/stream.h"
@@ -12,7 +11,6 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
-#include <cstdio>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -46,8 +44,8 @@ std::size_t add(std::size_t a, std::size_t b) {
     return a + b;
 }
 
-const DenseTensor& dense(const Tensor& value) {
-    const auto* tensor = value.representation<DenseTensor>();
+const tensor::DenseTensor& dense(const tensor::Tensor& value) {
+    const auto* tensor = value.representation<tensor::DenseTensor>();
     if (!tensor || !value.defined() || value.is_encoded() || !value.is_contiguous())
         throw std::invalid_argument("CUDA KV gather requires contiguous dense tensors");
     return *tensor;
@@ -70,9 +68,9 @@ std::size_t gather_kv(std::span<const tyloi::ops::KvGatherRow> selected, const t
         upload.scalar_type() != output.scalar_type() || !host.is_cpu() || host.device().index != 0 ||
         !host.is_pinned() || host.dim() != 2 || host.sizes() != output.sizes() ||
         host.scalar_type() != output.scalar_type() || !descriptors.is_cpu() || descriptors.device().index != 0 ||
-        !descriptors.is_pinned() || descriptors.dim() != 1 || descriptors.scalar_type() != kInt64 ||
+        !descriptors.is_pinned() || descriptors.dim() != 1 || descriptors.scalar_type() != tensor::kInt64 ||
         device_descriptors.device() != output.device() || device_descriptors.dim() != 1 ||
-        device_descriptors.scalar_type() != kInt64 || work.heads <= 0 || work.key_width < 0 ||
+        device_descriptors.scalar_type() != tensor::kInt64 || work.heads <= 0 || work.key_width < 0 ||
         output.size(1) % work.heads != 0 || (work.key_width && work.key_width >= output.size(1) / work.heads))
         throw std::invalid_argument("invalid fixed CUDA KV gather workspace");
 
@@ -191,35 +189,37 @@ std::size_t gather_kv(std::span<const tyloi::ops::KvGatherRow> selected, const t
     return cold_bytes;
 }
 
-SelectedKvRows stage_selected_kv(state::KvOffloadSequence& sequence, const DenseTensor& encoded,
-                                 const DenseTensor& selection, std::int64_t capacity, std::int64_t heads,
-                                 std::int64_t key_width, const DenseTensor& positions) {
+SelectedKvRows stage_selected_kv(state::KvOffloadSequence& sequence, const tensor::DenseTensor& encoded,
+                                 const tensor::DenseTensor& selection, std::int64_t capacity, std::int64_t heads,
+                                 std::int64_t key_width, const tensor::DenseTensor& positions) {
     auto* lane = &sequence;
     auto batch = stage_selected_kv({&lane, 1}, encoded.unsqueeze(0), selection, capacity, heads, key_width,
-                                   positions.defined() ? positions.unsqueeze(0) : DenseTensor{});
+                                   positions.defined() ? positions.unsqueeze(0) : tensor::DenseTensor{});
     return {batch.rows.select(0, 0), std::move(batch.indices), std::move(batch.lengths)};
 }
 
-SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequences, const DenseTensor& encoded,
-                                 const DenseTensor& selection, std::int64_t capacity, std::int64_t heads,
-                                 std::int64_t key_width, const DenseTensor& positions) {
+SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequences,
+                                 const tensor::DenseTensor& encoded, const tensor::DenseTensor& selection,
+                                 std::int64_t capacity, std::int64_t heads, std::int64_t key_width,
+                                 const tensor::DenseTensor& positions) {
     if (sequences.empty() || std::ranges::any_of(sequences, [](auto* sequence) { return !sequence; }) ||
         !encoded.is_cuda() || encoded.dim() != 3 || encoded.size(0) != std::ssize(sequences) || encoded.size(1) <= 0 ||
         (encoded.size(0) > 1 && key_width) || selection.dim() != 3 || selection.size(2) <= 0 ||
         selection.size(0) != encoded.size(0) || selection.size(1) != encoded.size(1) ||
-        selection.scalar_type() != kInt32 || selection.device() != encoded.device() || !selection.is_contiguous() ||
-        capacity <= 0 || selection.numel() > std::numeric_limits<std::int64_t>::max() - encoded.size(0) - 1 ||
+        selection.scalar_type() != tensor::kInt32 || selection.device() != encoded.device() ||
+        !selection.is_contiguous() || capacity <= 0 ||
+        selection.numel() > std::numeric_limits<std::int64_t>::max() - encoded.size(0) - 1 ||
         capacity > std::numeric_limits<std::int32_t>::max() ||
         capacity > std::numeric_limits<std::int64_t>::max() / encoded.size(0) ||
-        (positions.defined() &&
-         (positions.dim() != 2 || positions.size(0) != encoded.size(0) || positions.size(1) != encoded.size(1) ||
-          positions.scalar_type() != kInt64 || positions.device() != encoded.device() || !positions.is_contiguous())))
+        (positions.defined() && (positions.dim() != 2 || positions.size(0) != encoded.size(0) ||
+                                 positions.size(1) != encoded.size(1) || positions.scalar_type() != tensor::kInt64 ||
+                                 positions.device() != encoded.device() || !positions.is_contiguous())))
         throw std::invalid_argument("invalid staged KV selection");
     struct Stage {
         struct Selection {
             std::int32_t token = -1, slot = 0;
         };
-        DenseTensor raw, host_raw, host_metadata, metadata, ids, lengths, host_positions;
+        tensor::DenseTensor raw, host_raw, host_metadata, metadata, ids, lengths, host_positions;
         std::shared_ptr<tyloi::ops::KvGatherWorkspace> gather;
         std::vector<state::KvOffloadSequence*> sequences;
         std::vector<std::vector<std::int64_t>> selected;
@@ -237,21 +237,21 @@ SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequ
     auto* window = DecodeWindow::recording();
     const auto allocate = [&] {
         auto result = std::make_shared<Stage>();
-        const auto host = TensorOptions{}.device(kCPU).pinned_memory(true);
+        const auto host = tensor::TensorOptions{}.device(tensor::kCPU).pinned_memory(true);
         result->raw = cuda::empty(encoded.sizes(), encoded.options());
         if (stage_on_host)
             result->host_raw = cuda::empty(encoded.sizes(), host.dtype(encoded.scalar_type()));
         const auto entries = selection.numel() + batch;
         const auto metadata_words = entries + entries % 2;
-        result->host_metadata = cuda::zeros({metadata_words}, host.dtype(kInt32));
+        result->host_metadata = cuda::zeros({metadata_words}, host.dtype(tensor::kInt32));
         result->metadata = cuda::full({metadata_words}, -1, selection.options());
         result->ids = result->metadata.narrow(0, 0, selection.numel()).reshape(selection.sizes());
         result->lengths = result->metadata.narrow(0, selection.numel(), batch);
         if (positions.defined())
-            result->host_positions = cuda::empty(positions.sizes(), host.dtype(kInt64));
+            result->host_positions = cuda::empty(positions.sizes(), host.dtype(tensor::kInt64));
         result->gather = sequences.front()->gather_workspace(batch * capacity, heads, key_width);
         if (window && stage_on_host && MappedHostExchange::supported(encoded.get_device())) {
-            const auto mapped = [](const DenseTensor& tensor) -> const void* {
+            const auto mapped = [](const tensor::DenseTensor& tensor) -> const void* {
                 void* pointer = nullptr;
                 const auto status = cudaHostGetDevicePointer(&pointer, tensor.data_ptr(), 0);
                 if (status == cudaErrorInvalidValue || status == cudaErrorNotSupported ||
@@ -396,10 +396,6 @@ SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequ
         cudaStreamCaptureStatus capture;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
         if (capture == cudaStreamCaptureStatusActive) {
-            if (env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                std::fprintf(stderr, "native_mapped_kv_gather actual_match=1 rows=%lld tokens=%lld\n",
-                             static_cast<long long>(batch), static_cast<long long>(tokens));
-            }
             copy_to_host();
             exchange.request(stream);
             // The next layer cannot publish its request until this consumer

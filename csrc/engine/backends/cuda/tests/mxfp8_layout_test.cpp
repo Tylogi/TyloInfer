@@ -23,8 +23,8 @@ float decode(uint8_t raw) {
         exponent ? std::ldexp(1 + float(mantissa) / 8, exponent - 7) : std::ldexp(float(mantissa), -9);
     return raw & 128 ? -magnitude : magnitude;
 }
-void verify(const tyloi::DenseTensor& value, const std::vector<float>& expected) {
-    const auto actual = value.to(tyloi::kCPU).to(tyloi::kFloat32).contiguous();
+void verify(const tyloi::tensor::DenseTensor& value, const std::vector<float>& expected) {
+    const auto actual = value.to(tyloi::tensor::kCPU).to(tyloi::tensor::kFloat32).contiguous();
     require(actual.numel() == expected.size(), "MXFP8 output shape differs");
     for (std::size_t i = 0; i < expected.size(); ++i)
         if (!std::isfinite(actual.data_ptr<float>()[i]) ||
@@ -34,7 +34,8 @@ void verify(const tyloi::DenseTensor& value, const std::vector<float>& expected)
                                      " expected=" + std::to_string(expected[i]));
 }
 template <typename Project>
-void verify_token_rows(const tyloi::DenseTensor& value, const tyloi::DenseTensor& input, Project project) {
+void verify_token_rows(const tyloi::tensor::DenseTensor& value, const tyloi::tensor::DenseTensor& input,
+                       Project project) {
     const auto actual = value.cpu().contiguous();
     const auto row_bytes = std::size_t(actual.size(1)) * actual.element_size();
     for (int64_t row = 0; row < input.size(0); ++row) {
@@ -61,7 +62,7 @@ void check(int block_rows, int block_columns, int outputs, int width, int groups
     }
     for (int i = 0; i < scale_rows * scale_columns; ++i)
         blob.push_back(uint8_t(119 + (i * 7) % 5));
-    auto cpu = tyloi::mxfp8::unpack(blob);
+    auto cpu = tyloi::encoding::mxfp8::unpack(blob);
     require(cpu.block_rows == block_rows && cpu.block_columns == block_columns, "MXFP8 scale block was discarded");
     auto weight = to_device_mxfp8(cpu, true);
     if (shifted) {
@@ -92,7 +93,7 @@ void check(int block_rows, int block_columns, int outputs, int width, int groups
                            dense[std::size_t(n) * width + k];
                 expected[std::size_t(row) * outputs + n] = float(sum);
             }
-        auto x = tb::tensor(input).reshape({m, groups, width}).to(tyloi::kFloat16).to(tyloi::kCUDA);
+        auto x = tb::tensor(input).reshape({m, groups, width}).to(tyloi::tensor::kFloat16).to(tyloi::tensor::kCUDA);
         if (shifted_input) {
             auto backing = tb::empty({x.numel() + 1}, x.options());
             auto shifted_x = backing.narrow(0, 1, x.numel()).reshape(x.sizes().vec());
@@ -106,7 +107,7 @@ void check(int block_rows, int block_columns, int outputs, int width, int groups
             verify(precise, expected);
             if (m <= 8)
                 verify_token_rows(precise, x, [&](const auto& row) { return mxfp8_matmul_f32(profiler, weight, row); });
-            verify(mxfp8_matmul(profiler, to_device_mxfp8(cpu, false), x.to(tyloi::kCPU)), expected);
+            verify(mxfp8_matmul(profiler, to_device_mxfp8(cpu, false), x.to(tyloi::tensor::kCPU)), expected);
         } else {
             verify(mxfp8_groupwise_matmul(profiler, weight, x, groups), expected);
             const auto precise = mxfp8_groupwise_matmul_f32(profiler, weight, x, groups);
@@ -116,16 +117,16 @@ void check(int block_rows, int block_columns, int outputs, int width, int groups
                     return mxfp8_groupwise_matmul_f32(profiler, weight, row, groups);
                 });
             if (m > 8)
-                verify(mxfp8_groupwise_matmul(profiler, to_device_mxfp8(cpu, false), x.to(tyloi::kCPU), groups),
+                verify(mxfp8_groupwise_matmul(profiler, to_device_mxfp8(cpu, false), x.to(tyloi::tensor::kCPU), groups),
                        expected);
         }
     }
-    auto input_slice = slice_mxfp8_cpu(cpu, TensorParallelAxis::Input, block_columns, width);
+    auto input_slice = slice_mxfp8_cpu(cpu, tyloi::weights::TensorParallelAxis::Input, block_columns, width);
     require(input_slice.block_columns == block_columns && input_slice.block_rows == block_rows &&
                 input_slice.scales.size() == std::size_t(scale_rows) * (scale_columns - 1),
             "MXFP8 input slice scale geometry changed");
     const int first = block_rows == 1 ? 3 : block_rows;
-    auto output_slice = slice_mxfp8_cpu(cpu, TensorParallelAxis::Output, first, outputs);
+    auto output_slice = slice_mxfp8_cpu(cpu, tyloi::weights::TensorParallelAxis::Output, first, outputs);
     require(output_slice.scales.size() == std::size_t((outputs - first + block_rows - 1) / block_rows) * scale_columns,
             "MXFP8 output slice scale geometry changed");
     std::cout << "MXFP8 " << block_rows << 'x' << block_columns << " outputs=" << outputs << " width=" << width
@@ -173,18 +174,19 @@ void check_mxfp4_routes(int tokens, int outputs, int width, bool routed) {
                 }
                 expected[std::size_t(pair) * outputs + n] = float(sum);
             }
-    const auto u8 = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8);
-    auto packed = tb::tensor(values).reshape({pool * outputs, width / 2}).to(tyloi::kCUDA);
-    auto scale = tb::tensor(scales).reshape({pool * outputs, width / 32}).to(tyloi::kCUDA);
-    auto x = tb::tensor(input).to(tyloi::kFloat16).to(tyloi::kCUDA);
+    const auto u8 = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kUInt8);
+    auto packed = tb::tensor(values).reshape({pool * outputs, width / 2}).to(tyloi::tensor::kCUDA);
+    auto scale = tb::tensor(scales).reshape({pool * outputs, width / 32}).to(tyloi::tensor::kCUDA);
+    auto x = tb::tensor(input).to(tyloi::tensor::kFloat16).to(tyloi::tensor::kCUDA);
     x = routed ? x.reshape({tokens, routes, width}) : x.reshape({tokens, width});
-    auto route_ids = tb::tensor(ids).reshape({tokens, routes}).to(tyloi::kCUDA);
-    auto locals = tb::tensor(local).to(tyloi::kCUDA);
-    auto positions = tb::tensor(compact).to(tyloi::kCUDA), starts = tb::tensor(bounds).to(tyloi::kCUDA);
-    auto tiles = tb::tensor(tile_bounds).to(tyloi::kCUDA), owners = tb::tensor(tile_experts).to(tyloi::kCUDA);
-    auto empty = tb::empty({0}, u8.dtype(tyloi::kInt32));
+    auto route_ids = tb::tensor(ids).reshape({tokens, routes}).to(tyloi::tensor::kCUDA);
+    auto locals = tb::tensor(local).to(tyloi::tensor::kCUDA);
+    auto positions = tb::tensor(compact).to(tyloi::tensor::kCUDA), starts = tb::tensor(bounds).to(tyloi::tensor::kCUDA);
+    auto tiles = tb::tensor(tile_bounds).to(tyloi::tensor::kCUDA),
+         owners = tb::tensor(tile_experts).to(tyloi::tensor::kCUDA);
+    auto empty = tb::empty({0}, u8.dtype(tyloi::tensor::kInt32));
     for (bool grouped : {false, true}) {
-        auto output = tb::full({tokens, routes, outputs}, -7, u8.dtype(tyloi::kFloat16));
+        auto output = tb::full({tokens, routes, outputs}, -7, u8.dtype(tyloi::tensor::kFloat16));
         auto result =
             mxfp4_moe_grouped_matmul_pool_f16_cuda(packed, scale, x, route_ids, locals, experts, pool, outputs, width,
                                                    output, grouped ? positions : empty, starts, tiles, owners);

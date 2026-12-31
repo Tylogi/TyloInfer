@@ -5,7 +5,6 @@
 #include "engine/ops/ple.h"
 #include "engine/ops/tree.h"
 #include "engine/weights/tables/rows.h"
-
 #include <stdexcept>
 #include <algorithm>
 #include <array>
@@ -17,7 +16,6 @@
 #include <vector>
 
 namespace tyloi::models::common {
-
 // Hashing is the upstream CPU uint64 algorithm, including EOS boundaries.
 class NgramEmbedding {
   public:
@@ -35,9 +33,8 @@ class NgramEmbedding {
         std::array<int64_t, 8> cached_ids{};
         NgramHashes cached_hashes;
     };
-
-    NgramEmbedding(std::vector<Tensor> shards, int64_t rows, int64_t dimension, int64_t ngram, int64_t heads_per_ngram,
-                   int64_t eos, std::vector<int64_t> multipliers, std::vector<int64_t> offsets,
+    NgramEmbedding(std::vector<tensor::Tensor> shards, int64_t rows, int64_t dimension, int64_t ngram,
+                   int64_t heads_per_ngram, int64_t eos, std::vector<int64_t> multipliers, std::vector<int64_t> offsets,
                    std::vector<int64_t> vocab)
         : shards_(std::move(shards)), rows_(rows), dimension_(dimension), ngram_(ngram), heads_(heads_per_ngram),
           eos_(eos), multipliers_(std::move(multipliers)), offsets_(std::move(offsets)), vocab_(std::move(vocab)),
@@ -60,8 +57,8 @@ class NgramEmbedding {
             throw std::runtime_error("invalid ngram growth geometry");
         const std::array<int64_t, 2> next{batch, ngram_ - 1};
         const std::array<int64_t, 2> history{batch, ngram_ - 1 + tokens};
-        const auto retained = make_contiguous_view(nullptr, next, kInt64, {}).nbytes();
-        auto temporary = make_contiguous_view(nullptr, history, kInt64, {}).nbytes();
+        const auto retained = tensor::make_contiguous_view(nullptr, next, tensor::kInt64, {}).nbytes();
+        auto temporary = tensor::make_contiguous_view(nullptr, history, tensor::kInt64, {}).nbytes();
         if (state.context.tokens.size() > (std::numeric_limits<std::size_t>::max() - temporary) / sizeof(int64_t))
             throw std::overflow_error("ngram context growth overflow");
         temporary += state.context.tokens.size() * sizeof(int64_t);
@@ -72,7 +69,7 @@ class NgramEmbedding {
         state.context = std::move(context);
         state.hash_ready = false;
     }
-    Context prefix_context(const State& state, const Tensor& host_ids, int64_t count) const {
+    Context prefix_context(const State& state, const tensor::Tensor& host_ids, int64_t count) const {
         if (!(host_ids.is_cpu() && host_ids.dim() == 2 && count > 0 && count <= host_ids.size(1)))
             throw std::runtime_error("PLE prefix requires host token IDs");
         const auto host = ops::read_integers(ops::contiguous(ops::slice(host_ids, 1, 0, count)));
@@ -80,7 +77,7 @@ class NgramEmbedding {
                             state.context, true)
             .next;
     }
-    void prefetch(State& state, const Tensor& host_ids, bool early_prefix = false,
+    void prefetch(State& state, const tensor::Tensor& host_ids, bool early_prefix = false,
                   weights::RowPrefetchGroup* group = nullptr) const {
         if (!source_)
             return;
@@ -99,20 +96,21 @@ class NgramEmbedding {
             state.reader->prefetch(hashes.ids, {b, t, (ngram_ - 1) * heads_}, early_prefix, group);
         }
     }
-    std::shared_ptr<RowStage> graph_stage(State& state, int64_t b, int64_t t, const Device& device) const {
+    std::shared_ptr<weights::RowStage> graph_stage(State& state, int64_t b, int64_t t,
+                                                   const tensor::Device& device) const {
         if (!bool(source_))
             throw std::runtime_error("PLE graph requires prepared range rows");
         if (!state.reader)
             state.reader = std::make_shared<weights::RowReader>(source_);
         return state.reader->stage({b, t, (ngram_ - 1) * heads_}, device);
     }
-    std::vector<std::pair<Device, std::size_t>> graph_stage_growth(int64_t b, int64_t t, const Device& device,
-                                                                   std::size_t* pinned_bytes = nullptr) const {
+    std::vector<std::pair<tensor::Device, std::size_t>>
+    graph_stage_growth(int64_t b, int64_t t, const tensor::Device& device, std::size_t* pinned_bytes = nullptr) const {
         if (!bool(source_))
             throw std::runtime_error("PLE graph requires prepared range rows");
         return weights::RowReader::stage_growth(source_, {b, t, (ngram_ - 1) * heads_}, device, pinned_bytes);
     }
-    Context stage_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
+    Context stage_graph(State& state, const tensor::Tensor& host_ids, weights::RowStage& stage) const {
         if (!(graph_supported() && host_ids.is_cpu() && host_ids.dim() == 2))
             throw std::runtime_error("PLE graph requires host token IDs");
         const auto host = ops::read_integers(host_ids);
@@ -128,11 +126,11 @@ class NgramEmbedding {
         stage.upload_graph(hashes.ids, {b, t, (ngram_ - 1) * heads_});
         return std::move(hashes.next);
     }
-    void upload_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
+    void upload_graph(State& state, const tensor::Tensor& host_ids, weights::RowStage& stage) const {
         restore(state, stage_graph(state, host_ids, stage));
     }
-    Tensor forward(State& state, const Tensor& ids, bool cache, Tensor* hashed_ids = nullptr,
-                   const Tensor& host_ids = {}) const {
+    tensor::Tensor forward(State& state, const tensor::Tensor& ids, bool cache, tensor::Tensor* hashed_ids = nullptr,
+                           const tensor::Tensor& host_ids = {}) const {
         if (!(ids.dim() == 2 && ids.size(0) > 0 && ids.size(1) > 0))
             throw std::runtime_error("Qwen4 ngram IDs must be [B,T]");
         const auto b = ids.size(0), t = ids.size(1), nh = (ngram_ - 1) * heads_;
@@ -175,7 +173,7 @@ class NgramEmbedding {
             state.reader = std::make_shared<weights::RowReader>(source_);
         state.reader->prefetch(lookup.hashes, {1, int64_t(lookup.context.size()), (ngram_ - 1) * heads_}, false, group);
     }
-    Tensor collect_tree(State& state, const TreeLookup& lookup, const Device& device) const {
+    tensor::Tensor collect_tree(State& state, const TreeLookup& lookup, const tensor::Device& device) const {
         return collect(state, lookup.hashes, 1, int64_t(lookup.context.size()), device);
     }
     void prefetch_rows(State& state, const std::vector<int64_t>& hashes, int64_t tokens,
@@ -186,14 +184,16 @@ class NgramEmbedding {
             state.reader = std::make_shared<weights::RowReader>(source_);
         state.reader->prefetch(hashes, {1, tokens, (ngram_ - 1) * heads_}, false, group);
     }
-    Tensor collect_rows(State& state, const std::vector<int64_t>& hashes, int64_t tokens, const Device& device) const {
+    tensor::Tensor collect_rows(State& state, const std::vector<int64_t>& hashes, int64_t tokens,
+                                const tensor::Device& device) const {
         return collect(state, hashes, 1, tokens, device);
     }
 
   private:
-    Tensor collect(State& state, const std::vector<int64_t>& global, int64_t b, int64_t t, const Device& device) const {
+    tensor::Tensor collect(State& state, const std::vector<int64_t>& global, int64_t b, int64_t t,
+                           const tensor::Device& device) const {
         const auto nh = (ngram_ - 1) * heads_;
-        Tensor result;
+        tensor::Tensor result;
         if (source_) {
             if (!state.reader)
                 state.reader = std::make_shared<weights::RowReader>(source_);
@@ -223,7 +223,7 @@ class NgramEmbedding {
         }
         return ops::reshape(result, {b, t, nh * dimension_});
     }
-    std::vector<Tensor> shards_;
+    std::vector<tensor::Tensor> shards_;
     int64_t rows_, dimension_, ngram_, heads_, eos_;
     std::vector<int64_t> multipliers_, offsets_, vocab_;
     std::shared_ptr<const weights::RowReader::Source> source_;
@@ -241,15 +241,14 @@ class NgramEmbedding {
         return state.cached_hashes;
     }
 };
-
 using PleWeights = ops::PleWeights;
 class Ple {
   public:
     struct State {
         NgramEmbedding::State embedding;
-        Tensor conv, saved_conv;
+        tensor::Tensor conv, saved_conv;
         NgramEmbedding::Context saved_context;
-        std::vector<Tensor> saved_prefix_conv;
+        std::vector<tensor::Tensor> saved_prefix_conv;
         std::vector<NgramEmbedding::Context> saved_prefix_context;
         int64_t saved_prefix_position = -1;
         bool saved = false;
@@ -257,7 +256,7 @@ class Ple {
             std::vector<int64_t> tokens;
             std::vector<int> parents;
             NgramEmbedding::TreeLookup lookup;
-            Tensor normalized;
+            tensor::Tensor normalized;
         };
         std::optional<Tree> tree;
     };
@@ -300,9 +299,9 @@ class Ple {
         embedding_.restore(state.embedding, state.saved_context);
         commit(state);
     }
-    const Tensor& conv_state(const State& state) const { return state.conv; }
-    std::vector<Tensor*> graph_state(State& state) const { return {&state.conv}; }
-    std::array<Tensor*, 1> graph_state_view(State& state) const { return {&state.conv}; }
+    const tensor::Tensor& conv_state(const State& state) const { return state.conv; }
+    std::vector<tensor::Tensor*> graph_state(State& state) const { return {&state.conv}; }
+    std::array<tensor::Tensor*, 1> graph_state_view(State& state) const { return {&state.conv}; }
     std::pair<std::size_t, std::size_t> ordinary_growth_bytes(const State& state, int64_t batch, int64_t tokens) const {
         if (state.conv && !(state.conv.size(0) == batch))
             throw std::runtime_error("PLE batch changed");
@@ -315,8 +314,8 @@ class Ple {
             throw std::runtime_error("PLE growth overflow");
         const std::array<int64_t, 4> joined{batch, history + tokens, streams_, hidden_};
         const std::array<int64_t, 4> conv{batch, history, streams_, hidden_};
-        const auto a = make_contiguous_view(nullptr, joined, kFloat32, w_.conv.device()).nbytes();
-        const auto b = make_contiguous_view(nullptr, conv, kFloat32, w_.conv.device()).nbytes();
+        const auto a = tensor::make_contiguous_view(nullptr, joined, tensor::kFloat32, w_.conv.device()).nbytes();
+        const auto b = tensor::make_contiguous_view(nullptr, conv, tensor::kFloat32, w_.conv.device()).nbytes();
         if (batch > 1 && a > std::numeric_limits<std::size_t>::max() - b)
             throw std::overflow_error("PLE growth overflow");
         if (state.conv)
@@ -331,7 +330,7 @@ class Ple {
             throw std::runtime_error("invalid PLE checkpoint geometry");
         const auto count = tokens <= 8 ? tokens - confirmed : 1;
         const std::array<int64_t, 4> shape{batch, (kernel - 1) * dilation_, streams_, hidden_};
-        const auto bytes = make_contiguous_view(nullptr, shape, kFloat32, w_.conv.device()).nbytes();
+        const auto bytes = tensor::make_contiguous_view(nullptr, shape, tensor::kFloat32, w_.conv.device()).nbytes();
         if (bytes && std::size_t(count) > std::numeric_limits<std::size_t>::max() / bytes)
             throw std::overflow_error("PLE checkpoint growth overflow");
         return bytes * std::size_t(count);
@@ -346,7 +345,7 @@ class Ple {
     void restore_graph_context(State& state, NgramEmbedding::Context context) const {
         embedding_.restore(state.embedding, std::move(context));
     }
-    void restore_session(State& state, const Tensor& convolution, NgramEmbedding::Context context,
+    void restore_session(State& state, const tensor::Tensor& convolution, NgramEmbedding::Context context,
                          bool retain_storage = false) const {
         if (!bool(convolution))
             throw std::runtime_error("missing Qwen4 PLE session state");
@@ -366,23 +365,24 @@ class Ple {
         }
         embedding_.restore(state.embedding, std::move(context));
     }
-    std::shared_ptr<RowStage> graph_stage(State& state, int64_t tokens, const Device& device) const {
+    std::shared_ptr<weights::RowStage> graph_stage(State& state, int64_t tokens, const tensor::Device& device) const {
         return embedding_.graph_stage(state.embedding, 1, tokens, device);
     }
-    std::vector<std::pair<Device, std::size_t>> graph_stage_growth(int64_t tokens, const Device& device,
-                                                                   std::size_t* pinned_bytes = nullptr) const {
+    std::vector<std::pair<tensor::Device, std::size_t>> graph_stage_growth(int64_t tokens, const tensor::Device& device,
+                                                                           std::size_t* pinned_bytes = nullptr) const {
         return embedding_.graph_stage_growth(1, tokens, device, pinned_bytes);
     }
-    NgramEmbedding::Context stage_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
+    NgramEmbedding::Context stage_graph(State& state, const tensor::Tensor& host_ids, weights::RowStage& stage) const {
         return embedding_.stage_graph(state.embedding, host_ids, stage);
     }
-    void upload_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
+    void upload_graph(State& state, const tensor::Tensor& host_ids, weights::RowStage& stage) const {
         embedding_.upload_graph(state.embedding, host_ids, stage);
     }
-    NgramEmbedding::Context graph_prefix_context(const State& state, const Tensor& host_ids, int64_t count) const {
+    NgramEmbedding::Context graph_prefix_context(const State& state, const tensor::Tensor& host_ids,
+                                                 int64_t count) const {
         return embedding_.prefix_context(state.embedding, host_ids, count);
     }
-    void bind_graph_checkpoint(State& state, const std::vector<Tensor>& conv,
+    void bind_graph_checkpoint(State& state, const std::vector<tensor::Tensor>& conv,
                                std::vector<NgramEmbedding::Context> context, int64_t position) const {
         if (state.saved)
             throw std::runtime_error("resolve previous PLE checkpoint");
@@ -395,8 +395,9 @@ class Ple {
         state.saved_prefix_context = std::move(context);
         state.saved_prefix_position = position;
     }
-    Tensor forward_graph(State& state, const Tensor& x, const Tensor& ids, const Tensor& rows, int64_t confirmed,
-                         std::vector<Tensor>& checkpoint_conv) const {
+    tensor::Tensor forward_graph(State& state, const tensor::Tensor& x, const tensor::Tensor& ids,
+                                 const tensor::Tensor& rows, int64_t confirmed,
+                                 std::vector<tensor::Tensor>& checkpoint_conv) const {
         if (!confirmed)
             return forward_chunk(state, x, ids, true, {}, rows);
         auto prefix = forward_chunk(state, ops::slice(x, 1, 0, confirmed), ops::slice(ids, 1, 0, confirmed), true, {},
@@ -405,23 +406,23 @@ class Ple {
         auto suffix =
             forward_chunk(state, ops::slice(x, 1, confirmed, x.size(1)), ops::slice(ids, 1, confirmed, ids.size(1)),
                           true, {}, ops::slice(rows, 1, confirmed, rows.size(1)), &checkpoint_conv, 1);
-        const std::array<Tensor, 2> parts{prefix, suffix};
+        const std::array<tensor::Tensor, 2> parts{prefix, suffix};
         return ops::cat(parts, 1);
     }
     struct GraphRow {
         State* state;
-        Tensor input, ids, embeddings;
+        tensor::Tensor input, ids, embeddings;
         int64_t confirmed;
-        std::vector<Tensor>* checkpoints;
+        std::vector<tensor::Tensor>* checkpoints;
     };
-    Tensor forward_graph_rows(const Tensor& input, std::span<const GraphRow> rows, int64_t axis) const {
+    tensor::Tensor forward_graph_rows(const tensor::Tensor& input, std::span<const GraphRow> rows, int64_t axis) const {
         if (rows.empty())
             throw std::invalid_argument("empty PLE graph batch");
         // The existing batched projection and gate share the weights across
         // lanes. Keep independent convolution buffers at their captured addresses.
         if (axis == 0 && rows.size() > 1 && input.size(0) == int64_t(rows.size()) &&
             std::ranges::all_of(rows, [](const auto& r) { return !r.confirmed && r.state->conv; })) {
-            std::vector<Tensor> embeddings, histories;
+            std::vector<tensor::Tensor> embeddings, histories;
             for (const auto& row : rows) {
                 embeddings.push_back(row.embeddings);
                 histories.push_back(row.state->conv);
@@ -433,7 +434,7 @@ class Ple {
                 ops::copy_into(histories[i], ops::slice(history, 0, i, i + 1));
             return result;
         }
-        std::vector<Tensor> output;
+        std::vector<tensor::Tensor> output;
         for (const auto& row : rows) {
             if (row.confirmed && !row.checkpoints)
                 throw std::invalid_argument("missing PLE verification checkpoints");
@@ -443,7 +444,7 @@ class Ple {
         }
         return output.size() == 1 ? output.front() : ops::cat(output, axis);
     }
-    void prefetch_tokens(State& state, const Tensor& ids, bool early_prefix = false,
+    void prefetch_tokens(State& state, const tensor::Tensor& ids, bool early_prefix = false,
                          weights::RowPrefetchGroup* group = nullptr) const {
         embedding_.prefetch(state.embedding, ids, early_prefix, group);
     }
@@ -452,25 +453,9 @@ class Ple {
         prepare_tree(state, tokens, parents);
         embedding_.prefetch_tree(state.embedding, state.tree->lookup, group);
     }
-
-  private:
-    void prepare_tree(State& state, std::span<const int64_t> tokens, std::span<const int> parents) const {
-        if (state.saved || (state.tree && state.tree->normalized))
-            throw std::logic_error("resolve the PLE checkpoint before tree prefetch");
-        if (state.tree && std::ranges::equal(state.tree->tokens, tokens) &&
-            std::ranges::equal(state.tree->parents, parents))
-            return;
-        typename State::Tree tree{{tokens.begin(), tokens.end()},
-                                  {parents.begin(), parents.end()},
-                                  embedding_.tree_lookup(state.embedding, tokens, parents),
-                                  {}};
-        state.tree = std::move(tree);
-    }
-
-  public:
     struct TreeRow {
         State* state;
-        Tensor input;
+        tensor::Tensor input;
         std::span<const int64_t> tokens;
         std::span<const int> parents;
     };
@@ -496,8 +481,10 @@ class Ple {
             embedding_.prefetch_rows(batch.embedding, batch.hashes, batch.tokens, group);
         return batch;
     }
-    std::vector<Tensor> forward_tree_batch(std::span<const TreeRow> rows, const Tensor& packed_input = {},
-                                           Tensor* packed_output = nullptr, TreeBatch* prefetched = nullptr) const {
+    std::vector<tensor::Tensor> forward_tree_batch(std::span<const TreeRow> rows,
+                                                   const tensor::Tensor& packed_input = {},
+                                                   tensor::Tensor* packed_output = nullptr,
+                                                   TreeBatch* prefetched = nullptr) const {
         if (rows.empty())
             return {};
         std::set<State*> unique;
@@ -544,7 +531,7 @@ class Ple {
         }
         auto values = ops::ple_tree_batch(prepared, w_, hidden_, streams_, dilation_, eps_, packed_input, packed_output,
                                           embeddings);
-        std::vector<Tensor> result;
+        std::vector<tensor::Tensor> result;
         for (std::size_t lane = 0; lane < rows.size(); ++lane) {
             rows[lane].state->tree->normalized = std::move(values[lane].normalized);
             result.push_back(std::move(values[lane].output));
@@ -563,7 +550,7 @@ class Ple {
                 throw std::logic_error("PLE tree has not been evaluated");
             const auto history = state.conv.size(1);
             const auto count = std::min<int64_t>(history, path.size());
-            std::vector<Tensor> parts;
+            std::vector<tensor::Tensor> parts;
             if (count < history)
                 parts.push_back(ops::slice(state.conv, 1, count, history));
             for (auto i = path.size() - count; i < path.size(); ++i)
@@ -578,10 +565,10 @@ class Ple {
     }
     struct BatchRow {
         State* state;
-        Tensor input, ids, host_ids;
+        tensor::Tensor input, ids, host_ids;
         int64_t confirmed, position;
     };
-    std::vector<Tensor> forward_batch(std::span<const BatchRow> rows) const {
+    std::vector<tensor::Tensor> forward_batch(std::span<const BatchRow> rows) const {
         if (rows.empty())
             return {};
         if (std::ranges::any_of(rows, [](const auto& row) { return !row.state; }))
@@ -590,7 +577,7 @@ class Ple {
                 return row.confirmed > 0 && row.confirmed < row.input.size(1) &&
                        (row.input.size(1) > 8 || row.position < 0);
             })) {
-            std::vector<Tensor> result;
+            std::vector<tensor::Tensor> result;
             for (const auto& row : rows)
                 result.push_back(
                     forward(*row.state, row.input, row.ids, true, row.confirmed, row.host_ids, row.position));
@@ -606,8 +593,8 @@ class Ple {
                 throw std::invalid_argument("invalid independent PLE row");
         }
         std::vector<NgramEmbedding::Context> previous;
-        std::vector<Tensor> convolution;
-        std::vector<std::vector<Tensor>> checkpoints(rows.size());
+        std::vector<tensor::Tensor> convolution;
+        std::vector<std::vector<tensor::Tensor>> checkpoints(rows.size());
         std::vector<std::vector<NgramEmbedding::Context>> contexts(rows.size());
         for (const auto& row : rows) {
             previous.push_back(embedding_.context(row.state->embedding));
@@ -618,7 +605,8 @@ class Ple {
             for (std::size_t i = 0; i < rows.size(); ++i) {
                 const auto& row = rows[i];
                 const bool retain = row.confirmed > 0 && row.confirmed < row.input.size(1);
-                auto host = row.host_ids ? row.host_ids : ops::cast(row.ids, kInt64, Device(kCPU));
+                auto host =
+                    row.host_ids ? row.host_ids : ops::cast(row.ids, tensor::kInt64, tensor::Device(tensor::kCPU));
                 if (retain) {
                     std::vector<int64_t> shape;
                     for (int64_t d = 0; d < row.state->conv.dim(); ++d)
@@ -650,8 +638,9 @@ class Ple {
             throw;
         }
     }
-    Tensor forward(State& state, const Tensor& x, const Tensor& ids, bool cache, int64_t confirmed = 0,
-                   const Tensor& host_ids = {}, int64_t cache_position = -1) const {
+    tensor::Tensor forward(State& state, const tensor::Tensor& x, const tensor::Tensor& ids, bool cache,
+                           int64_t confirmed = 0, const tensor::Tensor& host_ids = {},
+                           int64_t cache_position = -1) const {
         if (state.tree)
             throw std::logic_error("resolve the PLE tree before forwarding");
         if (!(x.dim() == 3 && ids.dim() == 2 && x.size(0) == ids.size(0) && x.size(1) == ids.size(1) &&
@@ -660,8 +649,8 @@ class Ple {
         if (cache && cache_position >= 0 && confirmed > 0 && confirmed < x.size(1) && x.size(1) <= 8) {
             if (!(!state.saved && state.conv))
                 throw std::runtime_error("PLE verification requires committed convolution state");
-            auto host = host_ids ? host_ids : ops::cast(ids, kInt64, Device(kCPU));
-            std::vector<Tensor> conv;
+            auto host = host_ids ? host_ids : ops::cast(ids, tensor::kInt64, tensor::Device(tensor::kCPU));
+            std::vector<tensor::Tensor> conv;
             std::vector<NgramEmbedding::Context> context;
             for (int64_t i = confirmed; i < x.size(1); ++i) {
                 std::vector<int64_t> shape;
@@ -679,29 +668,29 @@ class Ple {
             throw std::runtime_error("invalid recurrent verification window");
         if (confirmed == 0 || confirmed == x.size(1))
             return forward_chunk(state, ops::slice(x, 1, 0, x.size(1)), ops::slice(ids, 1, 0, ids.size(1)), cache,
-                                 host_ids ? ops::slice(host_ids, 1, 0, x.size(1)) : Tensor{});
-
+                                 host_ids ? ops::slice(host_ids, 1, 0, x.size(1)) : tensor::Tensor{});
         if (state.saved)
             throw std::runtime_error("resolve previous recurrent checkpoint");
         auto prefix = forward_chunk(state, ops::slice(x, 1, 0, confirmed), ops::slice(ids, 1, 0, confirmed), cache,
-                                    host_ids ? ops::slice(host_ids, 1, 0, confirmed) : Tensor{});
+                                    host_ids ? ops::slice(host_ids, 1, 0, confirmed) : tensor::Tensor{});
         state.saved = true;
         state.saved_conv = ops::clone(state.conv);
         state.saved_context = embedding_.context(state.embedding);
         try {
             auto suffix =
                 forward_chunk(state, ops::slice(x, 1, confirmed, x.size(1)), ops::slice(ids, 1, confirmed, ids.size(1)),
-                              cache, host_ids ? ops::slice(host_ids, 1, confirmed, x.size(1)) : Tensor{});
-            const std::array<Tensor, 2> parts{prefix, suffix};
+                              cache, host_ids ? ops::slice(host_ids, 1, confirmed, x.size(1)) : tensor::Tensor{});
+            const std::array<tensor::Tensor, 2> parts{prefix, suffix};
             return ops::cat(parts, 1);
         } catch (...) {
             rollback(state);
             throw;
         }
     }
-    Tensor forward_chunk(State& state, const Tensor& x, const Tensor& ids, bool cache, const Tensor& host_ids = {},
-                         const Tensor& graph_embeddings = {}, std::vector<Tensor>* checkpoints = nullptr,
-                         std::size_t checkpoint_offset = 0) const {
+    tensor::Tensor forward_chunk(State& state, const tensor::Tensor& x, const tensor::Tensor& ids, bool cache,
+                                 const tensor::Tensor& host_ids = {}, const tensor::Tensor& graph_embeddings = {},
+                                 std::vector<tensor::Tensor>* checkpoints = nullptr,
+                                 std::size_t checkpoint_offset = 0) const {
         auto context = embedding_.context(state.embedding);
         try {
             auto rows = graph_embeddings ? graph_embeddings
@@ -715,10 +704,21 @@ class Ple {
     }
 
   private:
+    void prepare_tree(State& state, std::span<const int64_t> tokens, std::span<const int> parents) const {
+        if (state.saved || (state.tree && state.tree->normalized))
+            throw std::logic_error("resolve the PLE checkpoint before tree prefetch");
+        if (state.tree && std::ranges::equal(state.tree->tokens, tokens) &&
+            std::ranges::equal(state.tree->parents, parents))
+            return;
+        typename State::Tree tree{{tokens.begin(), tokens.end()},
+                                  {parents.begin(), parents.end()},
+                                  embedding_.tree_lookup(state.embedding, tokens, parents),
+                                  {}};
+        state.tree = std::move(tree);
+    }
     NgramEmbedding embedding_;
     PleWeights w_;
     int64_t hidden_, streams_, dilation_;
     double eps_;
 };
-
 } // namespace tyloi::models::common

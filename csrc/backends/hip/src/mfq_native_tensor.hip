@@ -279,10 +279,7 @@ void launch_convert(
     if constexpr (
             std::is_same_v<Destination, __half> &&
             std::is_same_v<Source, __hip_bfloat16>) {
-        const char* disabled =
-            std::getenv("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_BF16_TO_F16");
-        if (source.is_contiguous() && destination.is_contiguous() &&
-                (disabled == nullptr || disabled[0] != '1')) {
+        if (source.is_contiguous() && destination.is_contiguous()) {
             convert_contiguous_bf16_to_f16_kernel<<<
                 blocks, threads, 0, stream>>>(
                 reinterpret_cast<const __hip_bfloat16*>(source.data_ptr()),

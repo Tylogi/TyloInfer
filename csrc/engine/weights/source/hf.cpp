@@ -16,7 +16,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tyloi::hf {
+namespace tyloi::weights::hf {
 
 namespace {
 
@@ -175,14 +175,16 @@ std::optional<TensorFileRange> Record::file_range(const Safetensors& files, std:
         }
         const auto& location = found->second.location;
         return TensorFileRange{files.paths().at(location.shard),
-                               location.offset + segment.source_offset + offset - segment.offset, size, {}};
+                               location.offset + segment.source_offset + offset - segment.offset,
+                               size,
+                               {}};
     }
     return std::nullopt;
 }
 
-} // namespace tyloi::hf
+} // namespace tyloi::weights::hf
 
-namespace tyloi::hf {
+namespace tyloi::weights::hf {
 namespace {
 
 std::uint64_t checked_add(std::uint64_t left, std::uint64_t right, std::string_view what) {
@@ -418,25 +420,25 @@ std::optional<Record> make_channel_fp8(const Safetensors& files, const TensorMet
         (*scale->shape != std::vector<std::int64_t>{rows} && *scale->shape != std::vector<std::int64_t>{rows, 1})) {
         throw std::invalid_argument("channel FP8 scale shape must match output channels");
     }
-    const auto kind = scale->dtype == "BF16"  ? channel_fp8::ScaleKind::Bf16
-                      : scale->dtype == "F16" ? channel_fp8::ScaleKind::F16
-                      : scale->dtype == "F32" ? channel_fp8::ScaleKind::F32
+    const auto kind = scale->dtype == "BF16"  ? encoding::fp8::ScaleKind::Bf16
+                      : scale->dtype == "F16" ? encoding::fp8::ScaleKind::F16
+                      : scale->dtype == "F32" ? encoding::fp8::ScaleKind::F32
                                               : throw std::invalid_argument("unsupported channel FP8 scale dtype");
-    const auto image = channel_fp8::layout(rows, width, kind, dynamic);
+    const auto image = encoding::fp8::layout(rows, width, kind, dynamic);
     if (values.nbytes != static_cast<std::uint64_t>(rows) * static_cast<std::uint64_t>(width) ||
-        scale->nbytes != static_cast<std::uint64_t>(rows) * channel_fp8::scale_bytes(kind)) {
+        scale->nbytes != static_cast<std::uint64_t>(rows) * encoding::fp8::scale_bytes(kind)) {
         throw std::invalid_argument("channel FP8 source size mismatch");
     }
 
     Record record;
     record.metadata.name = std::move(name);
-    record.metadata.dtype = std::string(channel_fp8::dtype);
+    record.metadata.dtype = std::string(encoding::fp8::dtype);
     record.metadata.stored_dtype = values.dtype;
     record.metadata.shape = values.shape;
     record.metadata.nbytes = image.bytes;
-    record.segments.push_back({0, channel_fp8::prefix(image), {}, 0, 0});
+    record.segments.push_back({0, encoding::fp8::prefix(image), {}, 0, 0});
     record.segments.push_back(
-        {channel_fp8::header_bytes, {}, values.name, 0, image.scales - channel_fp8::header_bytes});
+        {encoding::fp8::header_bytes, {}, values.name, 0, image.scales - encoding::fp8::header_bytes});
     record.segments.push_back({image.scales, {}, scale_name, 0, image.bytes - image.scales});
     return record;
 }
@@ -462,7 +464,7 @@ Record prepare(const Safetensors& files, const TensorMetadata& values, std::stri
     record.metadata.shape = values.shape;
     const auto item_size = dense_item_size(values.dtype);
     if (values.dtype == "U32") {
-        const auto binding = tyloi::mlx_affine_binding(files, quantization, values);
+        const auto binding = mlx_affine_binding(files, quantization, values);
         const auto& layout = binding.layout;
         record.metadata.dtype = "MLX-AFFINE";
         record.metadata.shape = layout.shape;
@@ -477,7 +479,7 @@ Record prepare(const Safetensors& files, const TensorMetadata& values, std::stri
         }
         record.metadata.dtype = values.dtype;
         record.metadata.shape = dense_shape;
-        auto prefix = dense::prefix(*record.metadata.shape);
+        auto prefix = encoding::dense::prefix(*record.metadata.shape);
         record.segments.push_back({0, std::move(prefix), {}, 0, 0});
         const auto values_offset = record.segments.front().inline_bytes.size();
         record.segments.push_back({values_offset, {}, values.name, 0, values.nbytes});
@@ -520,10 +522,10 @@ Record prepare(const Safetensors& files, const TensorMetadata& values, std::stri
         if ((block_fp8 && scale_item_size == 0) || expected_scale_bytes != scales->nbytes) {
             throw std::runtime_error("native FP8/MX scale byte size mismatch: " + scale_name);
         }
-        auto prefix =
-            record.metadata.dtype == "FP8-E4M3-BLOCK128"
-                ? fp8sq::block128_prefix(logical_shape, scales->dtype, *scales->shape, values.name)
-                : mx::prefix(record.metadata.dtype, logical_shape, *values.shape, *scales->shape, values.name);
+        auto prefix = record.metadata.dtype == "FP8-E4M3-BLOCK128"
+                          ? encoding::fp8sq::block128_prefix(logical_shape, scales->dtype, *scales->shape, values.name)
+                          : encoding::mx::prefix(record.metadata.dtype, logical_shape, *values.shape, *scales->shape,
+                                                 values.name);
         const auto values_offset = prefix.size();
         const auto scales_offset = checked_add(values_offset, values.nbytes, "native FP8/MX tensor");
         record.segments.push_back({0, std::move(prefix), {}, 0, 0});
@@ -562,14 +564,15 @@ Record experts(std::string name, const std::map<std::size_t, const Record*>& rec
             const auto output = static_cast<std::uint32_t>(shape[0]);
             const auto input = static_cast<std::uint32_t>(shape[1]);
             append(aggregate, logical_offset,
-                   mfe::header(static_cast<std::uint32_t>(expert_count), output, input,
-                               static_cast<std::uint32_t>(expert_count)));
+                   encoding::mfe::header(static_cast<std::uint32_t>(expert_count), output, input,
+                                         static_cast<std::uint32_t>(expert_count)));
         } else if (shape != *record->metadata.shape) {
             throw std::runtime_error("native HF expert projection has mixed geometry: " + aggregate.metadata.name);
         }
 
         append(aggregate, logical_offset,
-               mfe::expert_prefix(static_cast<std::int32_t>(expert), record->metadata.dtype, record->metadata.nbytes));
+               encoding::mfe::expert_prefix(static_cast<std::int32_t>(expert), record->metadata.dtype,
+                                            record->metadata.nbytes));
         for (const auto& segment : record->segments)
             append(aggregate, logical_offset, segment);
     }
@@ -578,12 +581,12 @@ Record experts(std::string name, const std::map<std::size_t, const Record*>& rec
     return aggregate;
 }
 
-} // namespace tyloi::hf
+} // namespace tyloi::weights::hf
 
-namespace tyloi {
+namespace tyloi::weights {
 
-MlxAffineBinding mlx_affine_binding(const tyloi::Safetensors& source, const Metadata& quantization,
-                                    const tyloi::TensorMetadata& values) {
+MlxAffineBinding mlx_affine_binding(const Safetensors& source, const Metadata& quantization,
+                                    const TensorMetadata& values) {
     if (!quantization.is_object() || values.dtype != "U32" || !values.shape || values.shape->empty() ||
         values.name.size() < 7 || values.name.substr(values.name.size() - 7) != ".weight")
         throw std::invalid_argument("MLX affine weight has no valid quantization configuration: " + values.name);
@@ -619,4 +622,4 @@ MlxAffineBinding mlx_affine_binding(const tyloi::Safetensors& source, const Meta
     return binding;
 }
 
-} // namespace tyloi
+} // namespace tyloi::weights

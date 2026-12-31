@@ -1,7 +1,6 @@
 #include "qsa_ram_runtime_cases.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/backends/cuda/kernels/attention/qsa/ram.h"
-#include "engine/backends/cuda/native/env.h"
 #include <cuda_runtime_api.h>
 #include <algorithm>
 #include <cstdint>
@@ -16,19 +15,8 @@ void qsa_ram_runtime::check_qsa_publication_batch() {
     namespace qsa = tyloinfer::qsa;
     using Cache = tyloi::cuda::QsaRamCache;
     constexpr int count = qsa::ram_inline_publication_capacity + 5, capacity = 16, rows = 2;
-    const auto prior = tyloi::cuda::env_value("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES");
-    struct Restore {
-        std::optional<std::string> value;
-        ~Restore() {
-            if (value)
-                tyloi::cuda::env_set("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", value->c_str());
-            else
-                tyloi::cuda::env_clear("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES");
-        }
-    } restore{prior};
-    tyloi::cuda::env_set("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
-    const auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8);
-    std::vector<tyloi::DenseTensor> tables;
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kUInt8);
+    std::vector<tyloi::tensor::DenseTensor> tables;
     std::vector<std::unique_ptr<Cache>> owners;
     std::vector<Cache*> caches;
     for (int i = 0; i < count; ++i) {
@@ -41,7 +29,7 @@ void qsa_ram_runtime::check_qsa_publication_batch() {
     const auto append = [&](int layer, int step) {
         std::fill(key.begin(), key.end(), layer + step);
         std::fill(value.begin(), value.end(), layer + step + 1);
-        qsa::RamKvImage image;
+        tyloi::encoding::qsa::RamKvImage image;
         image.key = key.data();
         image.value = value.data();
         image.key_bytes = key.size();
@@ -68,7 +56,7 @@ void qsa_ram_runtime::check_qsa_publication_batch() {
         std::fill(key.begin(), key.end(), 255);
         std::fill(value.begin(), value.end(), 255);
         for (int layer = 0; layer < count; ++layer) {
-            const auto host = tables[layer].to(tyloi::kCPU);
+            const auto host = tables[layer].to(tyloi::tensor::kCPU);
             const auto* records = reinterpret_cast<const qsa::TqBlockView*>(host.data_ptr());
             for (int old = 0; old <= step; ++old) {
                 if (!records[old].key || !records[old].value || records[old].key_bits || records[old].value_bits)

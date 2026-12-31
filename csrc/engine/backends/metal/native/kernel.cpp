@@ -5,7 +5,6 @@
 #include <array>
 #include <atomic>
 #include <CommonCrypto/CommonDigest.h>
-#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -86,8 +85,6 @@ MTL::Library* precompiled_library(MTL::Device* device, const std::string& source
     filename += ".metallib";
     static const auto roots = [] {
         std::vector<std::filesystem::path> paths;
-        if (const auto* value = std::getenv("TYLOINFER_METAL_LIBRARY_DIR"))
-            paths.emplace_back(value);
         std::uint32_t size = 0;
         _NSGetExecutablePath(nullptr, &size);
         std::string executable(size, '\0');
@@ -261,7 +258,7 @@ using Geometry = std::tuple<int, int, int>;
 unsigned binding(const array& value) { return value.ndim() == 0 ? 0 : value.size() < 8 ? 1 : 2; }
 
 struct Description {
-    Device device;
+    tensor::Device device;
     std::vector<Dtype> inputs, outputs;
     std::vector<unsigned> bindings;
     Arguments arguments;
@@ -273,8 +270,8 @@ struct Description {
     NS::SharedPtr<MTL::ComputePipelineState> owner;
     std::atomic<MTL::ComputePipelineState*> pipeline{nullptr};
 
-    Description(Device device, const std::vector<array>& values, const std::vector<Dtype>& outputs, Arguments arguments,
-                const fast::CustomKernel& prototype)
+    Description(tensor::Device device, const std::vector<array>& values, const std::vector<Dtype>& outputs,
+                Arguments arguments, const fast::CustomKernel& prototype)
         : device(device), outputs(outputs), arguments(std::move(arguments)) {
         for (const auto& value : values) {
             inputs.push_back(value.dtype());
@@ -291,7 +288,7 @@ struct Description {
         library_name = key.str();
     }
 
-    bool matches(Device target, const std::vector<array>& values, const std::vector<Dtype>& types,
+    bool matches(tensor::Device target, const std::vector<array>& values, const std::vector<Dtype>& types,
                  const Arguments& args) const {
         if (target != device || outputs != types || arguments != args)
             return false;
@@ -405,8 +402,8 @@ mlx::core::fast::CustomKernelFunction custom_kernel(const std::string& name, con
         if (values.size() != input_count || shapes.size() != output_count || types.size() != output_count)
             throw std::invalid_argument("Metal kernel input/output counts do not match its signature");
         const auto stream =
-            std::holds_alternative<std::monostate>(target) ? default_stream(Device::gpu) : to_stream(target);
-        if (stream.device != Device::gpu)
+            std::holds_alternative<std::monostate>(target) ? default_stream(tensor::Device::gpu) : to_stream(target);
+        if (stream.device != tensor::Device::gpu)
             throw std::invalid_argument("Metal kernels require a GPU stream");
         std::shared_ptr<Description> description;
         {

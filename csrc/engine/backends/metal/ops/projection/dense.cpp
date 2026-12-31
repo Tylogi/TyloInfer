@@ -3,7 +3,6 @@
 
 #include <mlx/mlx.h>
 
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -18,7 +17,7 @@ using mlx::core::CompileOptions;
 using mlx::core::MathMode;
 using mlx::core::Shape;
 
-const Device gpu{DeviceType::metal, 0};
+const tensor::Device gpu{tensor::DeviceType::metal, 0};
 const auto stream = [] { return mlx::core::default_stream(mlx::core::Device::gpu); };
 
 // Decode verification presents two through six hidden states at once.  MLX's
@@ -173,9 +172,7 @@ const mlx::core::fast::CustomKernelFunction& dense_small_m_exact_kernel() {
 }
 
 array dense_small_m_matmul(const array& weight, const array& input, int rows, int input_size, int output_size) {
-    const auto* layout = std::getenv("TYLOINFER_METAL_DENSE_SMALL_M_LAYOUT");
-    const bool exact = input_size % 128 == 0 && output_size >= 4096 && output_size % 32 == 0 &&
-                       (layout == nullptr || std::strcmp(layout, "legacy") != 0);
+    const bool exact = input_size % 128 == 0 && output_size >= 4096 && output_size % 32 == 0;
     if (exact) {
         auto source =
             mlx::core::reshape(input.flags().row_contiguous ? input : mlx::core::contiguous(input, false, stream()),
@@ -328,9 +325,10 @@ array moe_dense_router_logits(const array& input, const array& weight) {
 
 } // namespace
 
-Tensor dense_project(const Tensor& input, const Tensor& weight) {
-    const auto floating = [](ScalarType type) {
-        return type == ScalarType::float16 || type == ScalarType::bfloat16 || type == ScalarType::float32;
+tensor::Tensor dense_project(const tensor::Tensor& input, const tensor::Tensor& weight) {
+    const auto floating = [](tensor::ScalarType type) {
+        return type == tensor::ScalarType::float16 || type == tensor::ScalarType::bfloat16 ||
+               type == tensor::ScalarType::float32;
     };
     if (!input.defined() || input.is_encoded() || input.device() != gpu || input.dim() == 0 || !weight.defined() ||
         weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 || weight.size(0) <= 0 ||
@@ -348,9 +346,7 @@ Tensor dense_project(const Tensor& input, const Tensor& weight) {
         return metal::tensor(mlx::core::reshape(moe_dense_router_logits(source, dense), std::move(shape), stream()));
     }
     if (rows >= 2 && rows <= 6 && input_size % 4 == 0 && dense.size() >= 65536 && dense.flags().row_contiguous) {
-        const auto* layout = std::getenv("TYLOINFER_METAL_DENSE_SMALL_M_LAYOUT");
-        const bool legacy = layout != nullptr && std::strcmp(layout, "legacy") == 0;
-        if (!legacy && output_size < 4096)
+        if (output_size < 4096)
             return metal::tensor(dense_decode_consistent_matmul(dense, source, int(rows), input_size, output_size));
         if (dense.dtype() == mlx::core::float16 || dense.dtype() == mlx::core::bfloat16)
             return metal::tensor(dense_small_m_matmul(dense, source, int(rows), input_size, output_size));
@@ -358,11 +354,11 @@ Tensor dense_project(const Tensor& input, const Tensor& weight) {
     return metal::tensor(mlx::core::matmul(source, mlx::core::transpose(dense, {1, 0}, stream()), stream()));
 }
 
-Tensor dense_embedding(const Tensor& ids, const Tensor& weight) {
+tensor::Tensor dense_embedding(const tensor::Tensor& ids, const tensor::Tensor& weight) {
     if (!ids.defined() || ids.is_encoded() || (ids.device() != gpu && !ids.is_cpu()) ||
-        (ids.scalar_type() != ScalarType::int32 && ids.scalar_type() != ScalarType::int64) || !weight.defined() ||
-        weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 || weight.size(0) <= 0 ||
-        weight.size(1) <= 0)
+        (ids.scalar_type() != tensor::ScalarType::int32 && ids.scalar_type() != tensor::ScalarType::int64) ||
+        !weight.defined() || weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 ||
+        weight.size(0) <= 0 || weight.size(1) <= 0)
         throw std::invalid_argument("invalid Metal dense embedding input");
     const auto selected = ids.device() == gpu ? ids : metal::copy(ids, gpu);
     return metal::tensor(mlx::core::take(metal::as_array(weight), metal::as_array(selected), 0, stream()));

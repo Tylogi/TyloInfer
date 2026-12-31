@@ -13,7 +13,7 @@ namespace tyloi::metal::ops {
 namespace {
 using mlx::core::array;
 using mlx::core::Shape;
-const Device gpu{DeviceType::metal, 0};
+const tensor::Device gpu{tensor::DeviceType::metal, 0};
 
 const mlx::core::fast::CustomKernelFunction& kernel() {
     static const auto value =
@@ -52,7 +52,7 @@ const mlx::core::fast::CustomKernelFunction& kernel() {
 }
 } // namespace
 
-::tyloi::ops::RopeTable rope_table(std::int64_t positions, std::int64_t dimension, double base, Device device,
+::tyloi::ops::RopeTable rope_table(std::int64_t positions, std::int64_t dimension, double base, tensor::Device device,
                                    std::int64_t frequency_dim, std::int64_t active_pairs) {
     if (device != gpu || positions <= 0 || positions > INT32_MAX || dimension <= 0 || dimension > INT32_MAX ||
         dimension % 2 || !std::isfinite(base) || base <= 0 || active_pairs > dimension / 2 ||
@@ -77,16 +77,18 @@ const mlx::core::fast::CustomKernelFunction& kernel() {
     return result;
 }
 
-Tensor rope(const Tensor& input, const Tensor& positions, const ::tyloi::ops::RopeTable& table, bool bf16, bool grid) {
+tensor::Tensor rope(const tensor::Tensor& input, const tensor::Tensor& positions, const ::tyloi::ops::RopeTable& table,
+                    bool bf16, bool grid) {
     if (!input.defined() || input.is_encoded() || input.device() != gpu || input.dim() < 2 || input.size(-2) <= 0 ||
         input.size(-1) <= 0 || input.numel() <= 0 || input.numel() > INT32_MAX ||
-        (input.scalar_type() != ScalarType::float16 && input.scalar_type() != ScalarType::bfloat16 &&
-         input.scalar_type() != ScalarType::float32) ||
+        (input.scalar_type() != tensor::ScalarType::float16 && input.scalar_type() != tensor::ScalarType::bfloat16 &&
+         input.scalar_type() != tensor::ScalarType::float32) ||
         !positions.defined() || positions.is_encoded() || (!positions.is_cpu() && positions.device() != gpu) ||
         positions.dim() < 1 || positions.dim() > 3 || positions.size(-1) != input.size(-2) || table.rotary_dim <= 0 ||
         table.rotary_dim % 2 || table.rotary_dim > input.size(-1) || !table.cos.defined() || !table.sin.defined() ||
-        table.cos.device() != gpu || table.sin.device() != gpu || table.cos.scalar_type() != ScalarType::float32 ||
-        table.sin.scalar_type() != ScalarType::float32 || table.cos.dim() != 2 || table.sin.dim() != 2 ||
+        table.cos.device() != gpu || table.sin.device() != gpu ||
+        table.cos.scalar_type() != tensor::ScalarType::float32 ||
+        table.sin.scalar_type() != tensor::ScalarType::float32 || table.cos.dim() != 2 || table.sin.dim() != 2 ||
         table.cos.size(0) <= 0 || table.cos.size(0) > INT32_MAX || table.cos.size(1) != table.rotary_dim / 2 ||
         table.cos.size(0) != table.sin.size(0) || table.cos.size(1) != table.sin.size(1))
         throw std::invalid_argument("invalid Metal RoPE input");
@@ -94,9 +96,9 @@ Tensor rope(const Tensor& input, const Tensor& positions, const ::tyloi::ops::Ro
     int sections[3] = {};
     const bool has_sections = table.sections.defined() && table.sections.numel() != 0;
     if (grid && has_sections) {
-        const auto* dense = table.sections.representation<DenseTensor>();
-        if (!dense || !dense->is_cpu() || !dense->is_contiguous() || dense->scalar_type() != ScalarType::int64 ||
-            dense->numel() != 3)
+        const auto* dense = table.sections.representation<tensor::DenseTensor>();
+        if (!dense || !dense->is_cpu() || !dense->is_contiguous() ||
+            dense->scalar_type() != tensor::ScalarType::int64 || dense->numel() != 3)
             throw std::invalid_argument("RoPE sections must be CPU int64[3]");
         const auto* values = dense->data_ptr<std::int64_t>();
         for (int i = 0; i < 3; ++i) {
@@ -119,7 +121,7 @@ Tensor rope(const Tensor& input, const Tensor& positions, const ::tyloi::ops::Ro
     const bool interleaved = grid && table.interleaved_order.defined();
     if (interleaved &&
         (!has_sections || !table.interleaved_inverse.defined() || table.interleaved_inverse.device() != gpu ||
-         table.interleaved_inverse.scalar_type() != ScalarType::int64 ||
+         table.interleaved_inverse.scalar_type() != tensor::ScalarType::int64 ||
          table.interleaved_inverse.numel() != table.rotary_dim / 2))
         throw std::invalid_argument("invalid RoPE interleaving");
     auto stream = mlx::core::default_stream(mlx::core::Device::gpu);
@@ -154,7 +156,7 @@ using ::tyloi::ops::YarnScaling;
 namespace mx = mlx::core;
 
 namespace {
-RopeTable build_rope(std::int64_t positions, std::int64_t dimension, double base, Device device,
+RopeTable build_rope(std::int64_t positions, std::int64_t dimension, double base, tensor::Device device,
                      std::int64_t frequency_dim, std::int64_t active_pairs, bool official, YarnScaling yarn) {
     if (!device.is_metal() || positions <= 0 || dimension <= 0 || dimension % 2 || !std::isfinite(base) || base <= 0 ||
         active_pairs > dimension / 2)
@@ -188,7 +190,7 @@ RopeTable build_rope(std::int64_t positions, std::int64_t dimension, double base
         }
         frequencies[static_cast<size_t>(i)] = i < active_pairs ? float(f) : 0.0f;
     }
-    auto freq = metal::copy_from_host(frequencies.data(), std::array<std::int64_t, 1>{half}, kFloat32);
+    auto freq = metal::copy_from_host(frequencies.data(), std::array<std::int64_t, 1>{half}, tensor::kFloat32);
     auto pos = mx::arange(0, static_cast<int>(positions), 1, mx::float32);
     auto angle = mx::expand_dims(pos, 1) * mx::expand_dims(metal::as_array(freq), 0);
     const float factor = yarn.enabled() ? float(1 + 0.1 * std::log(yarn.factor)) : 1.0f;
@@ -199,7 +201,7 @@ RopeTable build_rope(std::int64_t positions, std::int64_t dimension, double base
     return result;
 }
 } // namespace
-RopeTable make_rope(std::int64_t positions, std::int64_t dimension, double base, Device device,
+RopeTable make_rope(std::int64_t positions, std::int64_t dimension, double base, tensor::Device device,
                     std::span<const std::int64_t> sections, bool interleaved, bool official, YarnScaling yarn) {
     auto result = build_rope(positions, dimension, base, device, 0, -1, official, yarn);
     if (sections.empty())
@@ -228,7 +230,8 @@ RopeTable make_rope(std::int64_t positions, std::int64_t dimension, double base,
         result.interleaved_order = ::tyloi::ops::tensor(std::span<const std::int64_t>(order), device);
         result.interleaved_inverse = ::tyloi::ops::tensor(std::span<const std::int64_t>(inverse), device);
     }
-    result.sections = ::tyloi::ops::tensor(std::span<const std::int64_t>(execution), Device{DeviceType::cpu});
+    result.sections =
+        ::tyloi::ops::tensor(std::span<const std::int64_t>(execution), tensor::Device{tensor::DeviceType::cpu});
     return result;
 }
 

@@ -18,9 +18,10 @@
 namespace {
 void test_ring_resize() {
     using namespace tyloi;
-    const Device device(kCUDA, 0);
-    auto ring = state::allocate_kv(1, 2, 7, 1, true, device, kFloat32);
-    auto host = cuda::empty({1, 2, 7, 1}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
+    auto ring = state::allocate_kv(1, 2, 7, 1, true, device, tyloi::tensor::kFloat32);
+    auto host = cuda::empty({1, 2, 7, 1},
+                            tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (int head = 0; head < 2; ++head)
         for (int row = 0; row < 7; ++row)
             host.data_ptr<float>()[head * 7 + row] = float(1 + head * 16 + row);
@@ -31,8 +32,8 @@ void test_ring_resize() {
     const auto grown = state::resize_ring_kv(compact, 9, 16, 4);
     for (const auto* state : {&compact, &grown}) {
         const auto size = state->physical_key.size(2);
-        const auto key = state->physical_key.dense().to(kCPU);
-        const auto value = state->physical_value.dense().to(kCPU);
+        const auto key = state->physical_key.dense().to(tyloi::tensor::kCPU);
+        const auto value = state->physical_value.dense().to(tyloi::tensor::kCPU);
         for (int head = 0; head < 2; ++head)
             for (int row = 12; row < 16; ++row) {
                 const auto slot = head * size + row % size;
@@ -57,8 +58,8 @@ void test_ring_resize() {
     if (appended.physical_key.dense().data_ptr() != key_address ||
         appended.physical_value.dense().data_ptr() != value_address)
         throw std::runtime_error("append replaced retained ring addresses");
-    const auto final_key = appended.physical_key.dense().to(kCPU);
-    const auto final_value = appended.physical_value.dense().to(kCPU);
+    const auto final_key = appended.physical_key.dense().to(tyloi::tensor::kCPU);
+    const auto final_value = appended.physical_value.dense().to(tyloi::tensor::kCPU);
     for (int head = 0; head < 2; ++head)
         for (int row = 16; row < 20; ++row) {
             const auto slot = head * 5 + row % 5;
@@ -69,11 +70,11 @@ void test_ring_resize() {
 
 void test_capture_state_snapshots() {
     using namespace tyloi;
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const auto options = TensorOptions{}.device(device).dtype(kFloat32);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, mfq_current_cuda_device());
+    const auto options = tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kFloat32);
     for (const bool on_device : {false, true}) {
-        Tensor state = cuda::full({31}, 1.25f, options);
-        Tensor second = cuda::full({17}, -3.5f, options);
+        tyloi::tensor::Tensor state = cuda::full({31}, 1.25f, options);
+        tyloi::tensor::Tensor second = cuda::full({17}, -3.5f, options);
         const auto original = state.dense().data_ptr();
         const auto other = second.dense().data_ptr();
         cuda::GraphStateSnapshots snapshots;
@@ -105,7 +106,7 @@ void test_capture_state_snapshots() {
 void test_reusable_capture_sizes() {
     using namespace tyloi;
     cuda::DecodeStream stream;
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     const auto run = [&](std::int64_t key, std::int64_t width, float value, bool reject_hint = false,
                          bool host_work = false, cuda::SideBranch* branch = nullptr, cudaStream_t retired = nullptr,
                          std::unique_ptr<cuda::DecodeWindow>* previous = nullptr, std::size_t upload_bytes = 0) {
@@ -117,7 +118,7 @@ void test_reusable_capture_sizes() {
         constexpr float initial_state = 37.f;
         auto state = cuda::full({1}, initial_state, options);
         auto snapshot = state.clone();
-        const std::weak_ptr<TensorStorage> snapshot_storage = snapshot.storage();
+        const std::weak_ptr<tyloi::tensor::TensorStorage> snapshot_storage = snapshot.storage();
         const auto capture_stream = mfq_current_cuda_stream();
         const std::array layout{key};
         int passes = 0;
@@ -281,14 +282,14 @@ void test_batch_position_history() {
     auto scope = stream.enter();
     cuda::DecodeWindow window(false);
     cuda::BatchDecodeInputs inputs;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, mfq_current_cuda_device());
     inputs.allocate(window, device, 3, true);
     if (!inputs.writes_position_history())
         return;
     const auto positions = inputs.tensor().dense().select(0, 1);
     const auto first = positions.narrow(0, 0, 2);
     const auto other = positions.narrow(0, 2, 1);
-    DenseTensor left, right, left_storage, right_storage;
+    tyloi::tensor::DenseTensor left, right, left_storage, right_storage;
     const auto stage = [&](std::int64_t base) {
         for (int i = 0; i < 3; ++i)
             inputs.set(i, i + 20, base + 3 * i, base - i);
@@ -306,8 +307,8 @@ void test_batch_position_history() {
     left = left.narrow(0, 0, 1);
     stage(25);
     window.run();
-    const auto check = [](const DenseTensor& value, std::span<const std::int64_t> expected) {
-        const auto host = value.to(kCPU);
+    const auto check = [](const tyloi::tensor::DenseTensor& value, std::span<const std::int64_t> expected) {
+        const auto host = value.to(tyloi::tensor::kCPU);
         if (host.numel() != std::int64_t(expected.size()) ||
             !std::equal(expected.begin(), expected.end(), host.data_ptr<std::int64_t>()))
             throw std::runtime_error("batch position replay changed the committed history");
@@ -320,17 +321,17 @@ void test_batch_position_history() {
 void test_borrowed_graph_storage() {
     using namespace tyloi;
     cuda::DecodeWindow window(false);
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     const auto storage = cuda::zeros({4, 4}, options);
     const auto first = storage.narrow(0, 0, 2);
     const auto same = storage.narrow(0, 0, 2);
     const auto shifted = storage.narrow(0, 1, 2);
     const auto transposed = storage.transpose(0, 1);
-    const std::array<const DenseTensor*, 2> saved{&first, &storage};
-    const std::array<const DenseTensor*, 2> equivalent{&same, &storage};
-    const std::array<const DenseTensor*, 2> different_address{&shifted, &storage};
-    const std::array<const DenseTensor*, 2> different_stride{&first, &transposed};
-    const std::array<Tensor, 1> owners{cuda::zeros({1}, options)};
+    const std::array<const tyloi::tensor::DenseTensor*, 2> saved{&first, &storage};
+    const std::array<const tyloi::tensor::DenseTensor*, 2> equivalent{&same, &storage};
+    const std::array<const tyloi::tensor::DenseTensor*, 2> different_address{&shifted, &storage};
+    const std::array<const tyloi::tensor::DenseTensor*, 2> different_stride{&first, &transposed};
+    const std::array<tyloi::tensor::Tensor, 1> owners{cuda::zeros({1}, options)};
     window.retain(saved, owners);
     if (!window.matches(equivalent, owners) || window.matches(different_address, owners) ||
         window.matches(different_stride, owners) || window.matches(saved, {}))
@@ -342,7 +343,8 @@ void test_batch_capture_restores_after_abort() {
     cuda::DecodeStream stream;
     auto scope = stream.enter();
     cuda::DecodeWindow window(false);
-    auto value = cuda::zeros({1}, TensorOptions{}.device(kCUDA).dtype(kFloat32));
+    auto value =
+        cuda::zeros({1}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32));
     bool recorded = false;
     bool failed = false;
     struct CaptureFailure {};
@@ -376,11 +378,11 @@ void test_batch_capture_keeps_snapshot_after_warmup_failure() {
     cuda::DecodeStream stream;
     auto scope = stream.enter();
     auto window = std::make_unique<cuda::DecodeWindow>(false);
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     constexpr float initial_state = 19.f;
     auto state = cuda::full({1}, initial_state, options);
     auto snapshot = state.clone();
-    const std::weak_ptr<TensorStorage> snapshot_storage = snapshot.storage();
+    const std::weak_ptr<tyloi::tensor::TensorStorage> snapshot_storage = snapshot.storage();
     auto input = cuda::full({1}, 3.f, options);
     auto output = cuda::zeros({1}, options);
     const std::array<std::int64_t, 1> layout{1};
@@ -457,14 +459,14 @@ void test_batch_capture_keeps_snapshot_for_missing_scratch() {
     cuda::DecodeStream stream;
     auto scope = stream.enter();
     cuda::DecodeWindow window(false);
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     constexpr float initial_state = 23.f;
     auto state = cuda::full({1}, initial_state, options);
     auto snapshot = state.clone();
-    const std::weak_ptr<TensorStorage> snapshot_storage = snapshot.storage();
+    const std::weak_ptr<tyloi::tensor::TensorStorage> snapshot_storage = snapshot.storage();
     auto input = cuda::full({128}, 3.f, options);
     auto output = cuda::zeros({1}, options);
-    DenseTensor retained_scratch;
+    tyloi::tensor::DenseTensor retained_scratch;
     bool recorded = false;
     int warm_passes = 0, strict_passes = 0, restores = 0, releases = 0, boundaries = 0;
     auto capture = cuda::record_batch_forward(
@@ -550,7 +552,8 @@ void test_capture_aborts_unjoined_participants() {
         for (const bool segmented : {false, true}) {
             cuda::DecodeStream stream;
             auto scope = stream.enter();
-            const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+            const auto options =
+                tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
             auto input = cuda::full({8}, 2, options), output = cuda::zeros({8}, options);
             auto side = cuda::zeros({8}, options), zero = cuda::zeros({8}, options);
             cuda::SideBranch branch(input.get_device()), idle(input.get_device());
@@ -589,7 +592,7 @@ void test_capture_aborts_unjoined_participants() {
                 if (inject && status == cudaStreamCaptureStatusActive) {
                     if (allocation_failure) {
                         // This size never appears during discovery/strict warmup.
-                        auto unexpected = cuda::empty({123457}, options.dtype(kUInt8));
+                        auto unexpected = cuda::empty({123457}, options.dtype(tyloi::tensor::kUInt8));
                         (void)unexpected;
                         throw std::runtime_error("capture unexpectedly accepted an un-warmed allocation");
                     }
@@ -646,7 +649,8 @@ void test_capture_abort_ignores_another_capture() {
     const auto context = cuda::default_context(parent.device_index());
     auto primary_pool = cuda::GraphPoolLease::acquire(context, parent.stream());
     auto other_pool = cuda::GraphPoolLease::acquire(context, other.stream());
-    auto value = cuda::zeros({1}, TensorOptions{}.device(kCUDA).dtype(kFloat32));
+    auto value =
+        cuda::zeros({1}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32));
     cuda::Graph graph;
     graph.capture_begin_shared({other});
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(other.stream(), cudaStreamCaptureModeThreadLocal));
@@ -766,7 +770,8 @@ void test_window_retains_unfenced_resources() {
                 }
                 throw SubmissionFailure();
             };
-            auto value = cuda::zeros({1}, TensorOptions{}.device(kCUDA).dtype(kFloat32));
+            auto value = cuda::zeros(
+                {1}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32));
             window.retain_result(value);
             const auto body = [&] {
                 window.enroll({ready.get(),
@@ -878,7 +883,7 @@ int main() try {
     test_capture_abort_ignores_another_capture();
     test_window_retains_unfenced_resources();
     auto stream = mfq_current_cuda_stream();
-    auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     {
         auto pool =
             tyloi::cuda::GraphPoolLease::acquire(tyloi::cuda::default_context(mfq_current_cuda_device()), stream);
@@ -1029,7 +1034,7 @@ int main() try {
         void* mapped = nullptr;
         if (cudaHostGetDevicePointer(&mapped, packet.data(), 0) != cudaSuccess)
             throw std::runtime_error("cannot map the graph payload fixture");
-        auto output = tyloi::cuda::zeros({1}, options.dtype(tyloi::kInt64));
+        auto output = tyloi::cuda::zeros({1}, options.dtype(tyloi::tensor::kInt64));
         tyloi::cuda::DecodeWindow window(stream);
         std::shared_ptr<tyloi::cuda::DecodeWindow::Signal> ready = window.signal();
         std::uint64_t value = 0;

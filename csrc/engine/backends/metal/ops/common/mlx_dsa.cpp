@@ -220,10 +220,10 @@ const Kernel& indexer_scores_kernel() {
 const Kernel& indexer_decode_scores_kernel(Dtype dtype) {
     static const auto fp16_kernel =
         make_kernel("mfq_cpp_dsa_indexer_decode_scores_f16", {"q", "k", "weights", "params", "decode_params"}, {"out"},
-                    std::string("#define TYLOINFER_INDEXER_INPUT_BF16 0\n") + kIndexerDecodeScoresSource);
+                    std::string("#define MFQ_INDEXER_INPUT_BF16 0\n") + kIndexerDecodeScoresSource);
     static const auto bf16_kernel =
         make_kernel("mfq_cpp_dsa_indexer_decode_scores_bf16", {"q", "k", "weights", "params", "decode_params"}, {"out"},
-                    std::string("#define TYLOINFER_INDEXER_INPUT_BF16 1\n") + kIndexerDecodeScoresSource);
+                    std::string("#define MFQ_INDEXER_INPUT_BF16 1\n") + kIndexerDecodeScoresSource);
     return dtype == mlx::core::bfloat16 ? bf16_kernel : fp16_kernel;
 }
 

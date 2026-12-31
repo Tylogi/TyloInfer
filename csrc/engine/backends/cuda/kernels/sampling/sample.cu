@@ -7,7 +7,6 @@
 #include <math_constants.h>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cub/block/block_radix_sort.cuh>
 #include <float.h>
 #include <climits>
@@ -638,7 +637,7 @@ void compact_t(const void* x, int64_t* out, int64_t* a, int64_t* b, int B, int V
 }
 template <class T>
 void topk_t(const void* x, const float* random, int64_t* out, void* a, void* b, void* c, void* d, int B, int V, int k,
-            float t, float p, bool radix, bool keys, int items, bool bitonic, cudaStream_t s) {
+            float t, float p, bool radix, bool keys, int items, cudaStream_t s) {
     if (!radix) {
         sample_top_k_top_p_kernel<T><<<B, SAMPLE_BD, 0, s>>>(static_cast<const T*>(x), random, out, B, V, t, k, p);
         return;
@@ -658,14 +657,10 @@ void topk_t(const void* x, const float* random, int64_t* out, void* a, void* b, 
                 <<<dim3(blocks, B), SAMPLE_BD, 0, s>>>(static_cast<const T*>(x), first, V, k, nullptr, t);
         int count = blocks * k;
         while (count > SAMPLE_BD) {
-            count = bitonic ? sample_reduce_key_stage<true>(first, second, count, B, k, s)
-                            : sample_reduce_key_stage<false>(first, second, count, B, k, s);
+            count = sample_reduce_key_stage<true>(first, second, count, B, k, s);
             std::swap(first, second);
         }
-        if (bitonic)
-            sample_radix_keys_finish<true><<<dim3(1, B), SAMPLE_BD, 0, s>>>(first, random, out, count, k, p);
-        else
-            sample_radix_keys_finish<false><<<dim3(1, B), SAMPLE_BD, 0, s>>>(first, random, out, count, k, p);
+        sample_radix_keys_finish<true><<<dim3(1, B), SAMPLE_BD, 0, s>>>(first, random, out, count, k, p);
         return;
     }
     const int blocks = (V + SAMPLE_BD - 1) / SAMPLE_BD;
@@ -724,9 +719,9 @@ void compact(const void* x, int64_t* out, int64_t* a, int64_t* b, int B, int V, 
         call.template operator()<float>();
 }
 void topk(const void* x, const float* r, int64_t* out, void* a, void* b, void* c, void* d, int B, int V, int k, float t,
-          float p, bool radix, bool keys, int items, bool bitonic, NumericType type, cudaStream_t s) {
+          float p, bool radix, bool keys, int items, NumericType type, cudaStream_t s) {
     const auto call = [&]<class T>() {
-        topk_t<T>(x, r, out, a, b, c, d, B, V, k, t, p, radix, keys, items, bitonic, s);
+        topk_t<T>(x, r, out, a, b, c, d, B, V, k, t, p, radix, keys, items, s);
     };
     if (type == NumericType::f16)
         call.template operator()<__half>();
@@ -757,9 +752,7 @@ void publish_packets(const int64_t* packets, int64_t* mapped, int64_t count, cud
     const auto launch = [&]<bool Pair>() {
         const auto kernel = sample_publish_packets<Pair>;
         kernel<<<blocks, threads, 0, stream>>>(packets, mapped, count, second, second_mapped, second_count);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "sample_publish_packets", reinterpret_cast<const void*>(kernel),
-                                   "words=" + std::to_string(total) + " packets=" + std::to_string(Pair ? 2 : 1));
+
     };
     if (second_count)
         launch.template operator()<true>();

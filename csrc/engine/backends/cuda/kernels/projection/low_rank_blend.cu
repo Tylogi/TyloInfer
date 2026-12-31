@@ -128,7 +128,7 @@ __global__ void blend_up(BlendBranches branches, const float* low, float* output
     output[index * width + col] = a[col] * (1.f - tanhf(forget)) + b[col] * tanhf(gain);
 }
 
-DenseTensor grouped_low_rank_blend(std::span<const LowRankBlend> branches, float epsilon) {
+tensor::DenseTensor grouped_low_rank_blend(std::span<const LowRankBlend> branches, float epsilon) {
     if (branches.empty() || branches.size() > std::size(BlendBranches{}.data))
         return {};
     const auto& first = branches.front();
@@ -139,18 +139,19 @@ DenseTensor grouped_low_rank_blend(std::span<const LowRankBlend> branches, float
     const auto rank = first.down.size(0);
     if (batch <= 0 || tokens <= 0 || batch * tokens > 16 || width <= 0 || width > 6144 || rank <= 0 || rank > 256)
         return {};
-    const auto valid_input = [&](const DenseTensor& value) {
-        return value.sizes() == input.sizes() && value.scalar_type() == kFloat32 && value.device() == input.device() &&
-               value.stride(2) == 1;
+    const auto valid_input = [&](const tensor::DenseTensor& value) {
+        return value.sizes() == input.sizes() && value.scalar_type() == tensor::kFloat32 &&
+               value.device() == input.device() && value.stride(2) == 1;
     };
-    const auto matrix = [&](const Tensor& value, int64_t rows, int64_t cols) -> const float* {
-        const auto* dense = value.representation<DenseTensor>();
+    const auto matrix = [&](const tensor::Tensor& value, int64_t rows, int64_t cols) -> const float* {
+        const auto* dense = value.representation<tensor::DenseTensor>();
         if (!dense || dense->device() != input.device() || !dense->is_contiguous() ||
-            dense->scalar_type() != kFloat32 || dense->dim() != 2 || dense->size(0) != rows || dense->size(1) != cols)
+            dense->scalar_type() != tensor::kFloat32 || dense->dim() != 2 || dense->size(0) != rows ||
+            dense->size(1) != cols)
             return nullptr;
         return dense->data_ptr<float>();
     };
-    const auto view = [](const DenseTensor& value) {
+    const auto view = [](const tensor::DenseTensor& value) {
         return BlendRows{value.data_ptr<float>(), value.stride(0), value.stride(1)};
     };
     BlendBranches descriptors{};

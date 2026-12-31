@@ -26,7 +26,7 @@
 #define TYLOINFER_GGUF_COMPACT_FORMATS(X) X(PTQ1_0) X(TQ2_T) X(TQK6) X(TQK7) X(TQP5) X(TQP6) X(TQP7) X(TQK5) X(TQK4)
 #define TYLOINFER_GGUF_FORMATS(X) TYLOINFER_GGUF_LEGACY_FORMATS(X) TYLOINFER_GGUF_COMPACT_FORMATS(X)
 
-namespace tyloi::gguf {
+namespace tyloi::encoding::ggml {
 inline bool is_quantized(std::string_view dtype) noexcept { return dtype.substr(0, 5) == "GGUF_"; }
 
 inline ggml_type quant_type(std::string_view dtype) {
@@ -46,4 +46,4 @@ inline std::uint64_t row_bytes(ggml_type type, std::int64_t columns) {
         throw std::invalid_argument("GGUF row width must contain complete quantization blocks");
     return std::uint64_t(columns / block) * bytes;
 }
-} // namespace tyloi::gguf
+} // namespace tyloi::encoding::ggml

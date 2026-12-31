@@ -74,7 +74,7 @@ std::int64_t elements(const std::vector<std::int64_t>& shape) {
 } // namespace
 
 Request Request::parse(std::string_view payload) {
-    const auto document = tyloi::Metadata::parse(payload);
+    const auto document = tyloi::weights::Metadata::parse(payload);
     if (document.value("use_cache", false) || document.contains("past_key_values"))
         throw std::invalid_argument("d1 native execution does not reuse prefix/KV/conv state");
     return {
@@ -108,7 +108,7 @@ void Request::validate(const Config& config) const {
 }
 
 struct Input::Impl {
-    std::unique_ptr<Safetensors> hf;
+    std::unique_ptr<weights::Safetensors> hf;
     gguf_context* gguf = nullptr;
     ggml_context* tensors = nullptr;
     std::ifstream file;
@@ -122,8 +122,8 @@ struct Input::Impl {
 };
 Input::Input(const std::filesystem::path& assets, const std::filesystem::path& requested)
     : impl_(std::make_unique<Impl>()) {
-    const auto weights = native_path(requested);
-    std::ifstream cfg(native_path(assets / "config.json"));
+    const auto weights = io::native_path(requested);
+    std::ifstream cfg(io::native_path(assets / "config.json"));
     if (!cfg)
         throw std::runtime_error("cannot open d1 config");
     std::ostringstream document;
@@ -132,11 +132,11 @@ Input::Input(const std::filesystem::path& assets, const std::filesystem::path& r
     if (weights.extension() != ".gguf") {
         if (!std::filesystem::is_directory(weights))
             throw std::invalid_argument("HF weights must be a local directory");
-        impl_->hf = std::make_unique<Safetensors>(weights);
+        impl_->hf = std::make_unique<weights::Safetensors>(weights);
         format = "hf-bf16";
         return;
     }
-    impl_->gguf = gguf_init_from_file(path_to_utf8(weights).c_str(), {true, &impl_->tensors});
+    impl_->gguf = gguf_init_from_file(io::path_to_utf8(weights).c_str(), {true, &impl_->tensors});
     if (!impl_->gguf)
         throw std::runtime_error("cannot read GGUF metadata");
     const auto string = [&](const char* key) {
@@ -234,7 +234,7 @@ HostWeight Input::load(const std::string& name, const std::vector<std::int64_t>&
         const auto& location = stored->second.location;
         if (mapped) {
             result.range = {impl_->hf->paths().at(location.shard), location.offset, std::uint64_t(n) * 2};
-            result.mapping = mapped_tensor_data(result.range.path, result.range.offset, result.range.nbytes);
+            result.mapping = weights::mapped_tensor_data(result.range.path, result.range.offset, result.range.nbytes);
             return result;
         }
         result.values.resize(std::size_t(n));
@@ -264,7 +264,7 @@ HostWeight Input::load(const std::string& name, const std::vector<std::int64_t>&
         throw std::invalid_argument("Q8_0 d1 weights require complete packed matrix rows");
     if (mapped && (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_BF16)) {
         result.range = {impl_->path, gguf_get_data_offset(impl_->gguf) + gguf_get_tensor_offset(impl_->gguf, i), count};
-        result.mapping = mapped_tensor_data(result.range.path, result.range.offset, count);
+        result.mapping = weights::mapped_tensor_data(result.range.path, result.range.offset, count);
         result.quantized = type == GGML_TYPE_Q8_0;
         return result;
     }

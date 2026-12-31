@@ -1,13 +1,11 @@
 #include "dense.h"
 
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/collectives.h"
 
-#include <cstdio>
 #include <array>
 #include <optional>
 #include <stdexcept>
@@ -17,13 +15,13 @@
 namespace tyloi::cuda::ops {
 namespace {
 
-Mlp make_mlp(const Projector& project, std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down,
+Mlp make_mlp(const Projector& project, std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
              tyloi::ops::MlpActivation activation, double swiglu_limit) {
     return {project.group(gate_up), down, activation, activation == tyloi::ops::MlpActivation::gelu_gated,
             swiglu_limit};
 }
 
-DenseTensor run_mlp(const Mlp& op, DenseTensor input, Executor& executor, const Projector& project) {
+tensor::DenseTensor run_mlp(const Mlp& op, tensor::DenseTensor input, Executor& executor, const Projector& project) {
     auto& profiler = executor.profiler();
     const auto& options = executor.options();
     const auto& projection = options.projection;
@@ -40,8 +38,8 @@ DenseTensor run_mlp(const Mlp& op, DenseTensor input, Executor& executor, const 
 
 } // namespace
 
-DenseTensor mlp(DenseTensor input, std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down,
-                tyloi::ops::MlpActivation activation, double swiglu_limit) {
+tensor::DenseTensor mlp(tensor::DenseTensor input, std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                        tyloi::ops::MlpActivation activation, double swiglu_limit) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
@@ -49,13 +47,13 @@ DenseTensor mlp(DenseTensor input, std::span<const ::tyloi::Tensor> gate_up, con
     const auto project = executor.projector(Executor::current_ffn());
     const auto weights = make_mlp(project, gate_up, down, activation, swiglu_limit);
     weights.check(input, project.primary_device());
-    if (input.scalar_type() != ::tyloi::kFloat16)
-        input = executor.profiler().measure("ffn.input_cast", [&] { return input.to(::tyloi::kFloat16); });
+    if (input.scalar_type() != tensor::kFloat16)
+        input = executor.profiler().measure("ffn.input_cast", [&] { return input.to(tensor::kFloat16); });
     return run_mlp(weights, std::move(input), executor, project);
 }
 
-DenseTensor bf16_mlp(DenseTensor input, std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down,
-                     tyloi::ops::MlpActivation activation, double swiglu_limit) {
+tensor::DenseTensor bf16_mlp(tensor::DenseTensor input, std::span<const tensor::Tensor> gate_up,
+                             const tensor::Tensor& down, tyloi::ops::MlpActivation activation, double swiglu_limit) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
@@ -64,14 +62,14 @@ DenseTensor bf16_mlp(DenseTensor input, std::span<const ::tyloi::Tensor> gate_up
     const auto weights = make_mlp(project, gate_up, down, activation, swiglu_limit);
     weights.check(input, project.primary_device());
     return weights.bf16(project, executor.profiler(), executor.options().dense.bf16_swiglu, std::move(input))
-        .to(::tyloi::kBFloat16)
+        .to(tensor::kBFloat16)
         .contiguous();
 }
 
-DenseTensor additive_mlp(DenseTensor input, std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down,
-                         tyloi::ops::MlpActivation activation, double swiglu_limit,
-                         std::span<const ::tyloi::Tensor> extra_gate_up, const ::tyloi::Tensor& extra_down,
-                         tyloi::ops::MlpActivation extra_activation, double extra_limit) {
+tensor::DenseTensor additive_mlp(tensor::DenseTensor input, std::span<const tensor::Tensor> gate_up,
+                                 const tensor::Tensor& down, tyloi::ops::MlpActivation activation, double swiglu_limit,
+                                 std::span<const tensor::Tensor> extra_gate_up, const tensor::Tensor& extra_down,
+                                 tyloi::ops::MlpActivation extra_activation, double extra_limit) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
@@ -83,8 +81,8 @@ DenseTensor additive_mlp(DenseTensor input, std::span<const ::tyloi::Tensor> gat
     extra_weights.check(input, project.primary_device());
 
     auto& profiler = executor.profiler();
-    if (input.scalar_type() != ::tyloi::kFloat16)
-        input = profiler.measure("ffn.input_cast", [&] { return input.to(::tyloi::kFloat16); });
+    if (input.scalar_type() != tensor::kFloat16)
+        input = profiler.measure("ffn.input_cast", [&] { return input.to(tensor::kFloat16); });
     const auto rows = input.numel() / input.size(-1);
     const auto& options = executor.options();
     const bool fp32 = rows >= 16 && executor.mmq().mode == KlMmqMode::Fp16 && options.dense.important_fp32;
@@ -92,7 +90,7 @@ DenseTensor additive_mlp(DenseTensor input, std::span<const ::tyloi::Tensor> gat
         const auto& op = index == 0 ? weights : extra_weights;
         return fp32 ? op.kld(project, profiler, executor.mmq(), input) : run_mlp(op, input, executor, project);
     };
-    std::vector<DenseTensor> outputs;
+    std::vector<tensor::DenseTensor> outputs;
     const auto& projection = options.projection;
     const bool ran_parallel = !fp32 && decode_branches(projection.parallel, Executor::current_ffn().serial, rows) &&
                               options.dense.important_parallel && executor.branches().run(2, run_branch, outputs);
@@ -106,13 +104,14 @@ DenseTensor additive_mlp(DenseTensor input, std::span<const ::tyloi::Tensor> gat
     auto second = std::move(outputs[1]);
     if (fp32)
         return profiler.measure("ffn.in.combine.fp32",
-                                [&] { return (first + second).to(::tyloi::kFloat16).contiguous(); });
+                                [&] { return (first + second).to(tensor::kFloat16).contiguous(); });
     return profiler.measure("ffn.in.combine", [&] { return acc_cuda(first.contiguous(), second.contiguous()); });
 }
 
-std::optional<DenseTensor> mlp_residual(DenseTensor input, DenseTensor residual,
-                                        std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down,
-                                        tyloi::ops::MlpActivation activation, double swiglu_limit, bool recurrent) {
+std::optional<tensor::DenseTensor> mlp_residual(tensor::DenseTensor input, tensor::DenseTensor residual,
+                                                std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                                                tyloi::ops::MlpActivation activation, double swiglu_limit,
+                                                bool recurrent) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
@@ -133,17 +132,19 @@ std::optional<DenseTensor> mlp_residual(DenseTensor input, DenseTensor residual,
     });
 }
 
-std::optional<DenseTensor> mlp_residual_rms(const DenseTensor& residual, const DenseTensor& value,
-                                            const DenseTensor& norm, double eps, double offset,
-                                            std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down,
-                                            tyloi::ops::MlpActivation activation, double limit) {
-    if (!residual.is_cuda() || residual.scalar_type() != kFloat16 || residual.dim() < 1 || residual.size(-1) <= 0 ||
-        gate_up.size() != 2 || activation != tyloi::ops::MlpActivation::silu_gated || limit > 0)
+std::optional<tensor::DenseTensor> mlp_residual_rms(const tensor::DenseTensor& residual,
+                                                    const tensor::DenseTensor& value, const tensor::DenseTensor& norm,
+                                                    double eps, double offset, std::span<const tensor::Tensor> gate_up,
+                                                    const tensor::Tensor& down, tyloi::ops::MlpActivation activation,
+                                                    double limit) {
+    if (!residual.is_cuda() || residual.scalar_type() != tensor::kFloat16 || residual.dim() < 1 ||
+        residual.size(-1) <= 0 || gate_up.size() != 2 || activation != tyloi::ops::MlpActivation::silu_gated ||
+        limit > 0)
         return std::nullopt;
     const auto rows = residual.numel() / residual.size(-1);
-    const auto* gate = gate_up[0].representation<GgmlQuantizedTensor>();
-    const auto* up = gate_up[1].representation<GgmlQuantizedTensor>();
-    const auto* output = down.representation<GgmlQuantizedTensor>();
+    const auto* gate = gate_up[0].representation<encoding::GgmlQuantizedTensor>();
+    const auto* up = gate_up[1].representation<encoding::GgmlQuantizedTensor>();
+    const auto* output = down.representation<encoding::GgmlQuantizedTensor>();
     if (!gate || !up || !output || !output->packed.is_cuda() || output->packed.device() != residual.device() ||
         output->out != residual.size(-1) || gate->out != output->neuron_len || up->out != gate->out ||
         (rows == 1 && !gguf::supports_gated_residual(*output)))
@@ -152,9 +153,9 @@ std::optional<DenseTensor> mlp_residual_rms(const DenseTensor& residual, const D
     if (executor.options().dense.fp32_residual || executor.mmq().mode != KlMmqMode::Default)
         return std::nullopt;
 
-    const std::vector<GgmlQuantizedTensor> weights{*gate, *up};
+    const std::vector<encoding::GgmlQuantizedTensor> weights{*gate, *up};
     auto& profiler = executor.profiler();
-    DenseTensor sum;
+    tensor::DenseTensor sum;
     auto packet = profiler.measure("ffn.residual_norm_q8", [&] {
         return gguf::prepare_acc_rms_input(weights, residual, value, norm, eps, offset, sum);
     });
@@ -166,16 +167,8 @@ std::optional<DenseTensor> mlp_residual_rms(const DenseTensor& residual, const D
             return gguf::gated_residual(*output, parts[0], parts[1], sum);
         const auto project = executor.projector(Executor::current_ffn());
         auto projected = project.gated(down, parts[1], parts[0], InputGateMode::Silu);
-        return acc_cuda(sum, projected.to(kFloat16).contiguous());
+        return acc_cuda(sum, projected.to(tensor::kFloat16).contiguous());
     });
-    if (const auto* trace = env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static thread_local std::array<bool, 32> reported{};
-        if (!reported.at(rows - 1)) {
-            reported[rows - 1] = true;
-            std::fprintf(stderr, "native_gguf_ffn_acc_rms actual_match=1 q8_pack=1 aligned_m1=%d rows=%lld\n",
-                         int(packet.aligned_m1), static_cast<long long>(rows));
-        }
-    }
     return result;
 }
 

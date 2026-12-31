@@ -7,37 +7,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace tyloi {
-std::vector<std::filesystem::path> model_read_replica_paths(const std::filesystem::path& primary) {
-    std::vector<std::filesystem::path> result{primary};
-#if defined(_WIN32)
-    const auto* value = _wgetenv(L"TYLOINFER_MODEL_MIRROR_DIRS");
-    if (!value || !*value)
-        return result;
-    const std::wstring settings(value);
-#else
-    const auto* value = std::getenv("TYLOINFER_MODEL_MIRROR_DIRS");
-    if (!value || !*value)
-        return result;
-    const std::string settings(value);
-#endif
-    for (std::size_t begin = 0; begin < settings.size();) {
-        const auto end = settings.find(';', begin);
-        const auto segment = settings.substr(begin, end == settings.npos ? end : end - begin);
-        const auto directory = std::filesystem::path(segment);
-        if (directory.empty() || !std::filesystem::is_directory(directory))
-            throw std::invalid_argument("TYLOINFER_MODEL_MIRROR_DIRS requires existing directories");
-        const auto candidate = directory / primary.filename();
-        if (std::filesystem::is_regular_file(candidate) &&
-            std::none_of(result.begin(), result.end(),
-                         [&](const auto& path) { return std::filesystem::equivalent(path, candidate); }))
-            result.push_back(candidate);
-        if (end == std::string::npos)
-            break;
-        begin = end + 1;
-    }
-    return result;
-}
+namespace tyloi::io {
 MirroredFileReader::MirroredFileReader(std::vector<std::filesystem::path> paths, FileReadMode mode,
                                        std::uint64_t header_bytes) {
     if (paths.empty())
@@ -68,7 +38,7 @@ MirroredFileReader::MirroredFileReader(std::vector<std::filesystem::path> paths,
         }
     }
 }
-void MirroredFileReader::validate(const ReadSpan& span) const {
+void MirroredFileReader::validate(const encoding::ReadSpan& span) const {
     if (span.offset > size_ || span.size > size_ - span.offset)
         throw std::out_of_range("model mirror read exceeds file size");
     if (span.size && !span.destination)
@@ -90,14 +60,14 @@ void MirroredFileReader::read(std::uint64_t offset, std::byte* destination, std:
     if (size)
         readers_[readers_.size() == 1 ? 0 : replica(offset)]->read(offset, destination, size);
 }
-void MirroredFileReader::read_coalesced(const std::vector<ReadSpan>& spans) const {
+void MirroredFileReader::read_coalesced(const std::vector<encoding::ReadSpan>& spans) const {
     for (const auto& span : spans)
         validate(span); // Validate the complete request before any writes.
     if (readers_.size() == 1) {
         readers_[0]->read_coalesced(spans);
         return;
     }
-    std::vector<std::vector<ReadSpan>> groups(readers_.size());
+    std::vector<std::vector<encoding::ReadSpan>> groups(readers_.size());
     for (const auto& span : spans)
         if (span.size)
             groups[replica(span.offset)].push_back(span);
@@ -132,4 +102,4 @@ std::vector<FileReadStats> MirroredFileReader::replica_stats() const {
         result.push_back(reader->stats());
     return result;
 }
-} // namespace tyloi
+} // namespace tyloi::io

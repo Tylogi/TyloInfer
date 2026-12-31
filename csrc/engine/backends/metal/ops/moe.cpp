@@ -65,15 +65,15 @@ void ExpertBank::record_stream(std::uintptr_t, std::shared_ptr<void>) const {
 namespace tyloi::weights {
 
 struct ExpertBatch::Impl {
-    std::vector<Tensor> gate_up;
-    Tensor down;
-    Tensor ids;
+    std::vector<tensor::Tensor> gate_up;
+    tensor::Tensor down;
+    tensor::Tensor ids;
     std::int64_t row_offset = 0;
     std::int64_t row_total = 0;
     ops::MlpActivation activation = ops::MlpActivation::silu_gated;
 };
 
-ExpertBatch::ExpertBatch(std::span<const Tensor> gate_up, const Tensor& down, const Tensor& ids,
+ExpertBatch::ExpertBatch(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, const tensor::Tensor& ids,
                          std::int64_t row_offset, std::int64_t row_total, ops::MlpActivation activation, bool)
     : impl_(std::make_unique<Impl>(
           Impl{{gate_up.begin(), gate_up.end()}, down, ids, row_offset, row_total, activation})) {
@@ -86,7 +86,7 @@ ExpertBatch::~ExpertBatch() = default;
 ExpertBatch::ExpertBatch(ExpertBatch&&) noexcept = default;
 ExpertBatch& ExpertBatch::operator=(ExpertBatch&&) noexcept = default;
 
-bool cached(const Tensor& bank) {
+bool cached(const tensor::Tensor& bank) {
     if (const auto* expert = bank.representation<metal::ExpertBank>())
         return std::visit(
             [](const auto& cache) {
@@ -104,9 +104,9 @@ bool cached(const Tensor& bank) {
 
 namespace tyloi::ops {
 
-Tensor Ffn::router(const Tensor& value, const Tensor& weights) {
+tensor::Tensor Ffn::router(const tensor::Tensor& value, const tensor::Tensor& weights) {
     if (weights.is_encoded())
-        return ops::project(cast(value, kFloat32), weights);
+        return ops::project(cast(value, tensor::kFloat32), weights);
     using namespace mx;
     const auto& input = metal::as_array(value);
     const auto& weight = metal::as_array(weights);
@@ -167,9 +167,9 @@ Tensor Ffn::router(const Tensor& value, const Tensor& weights) {
                                 {})
                              .front());
 }
-Tensor Ffn::prepare_router(const Tensor& weights) {
+tensor::Tensor Ffn::prepare_router(const tensor::Tensor& weights) {
     if (weights.is_encoded() || weights.dim() != 2 || weights.size(0) != 512 || weights.size(1) != 3072 ||
-        weights.scalar_type() != kFloat32)
+        weights.scalar_type() != tensor::kFloat32)
         return weights;
     const auto& weight = metal::as_array(weights);
     auto compact = mx::astype(weight, mx::bfloat16);
@@ -210,7 +210,7 @@ class NativeMoe final : public FusedMoe {
             weights::observe_weight(metal::tensor(value));
     }
 
-    std::optional<Tensor> forward(const Tensor& input, MoeExecution execution = {}) const override {
+    std::optional<tensor::Tensor> forward(const tensor::Tensor& input, MoeExecution execution = {}) const override {
         if (auto output = cache->apply_fused(layer, metal::as_array(input), shared, router, scalar_gate, slots, top_k,
                                              execution.uniform_expert_rows,
                                              execution.short_expert_tiles || block_verification_tiles))
@@ -219,7 +219,7 @@ class NativeMoe final : public FusedMoe {
     }
 };
 
-mx::array dense_projection(const mx::array& input, const Tensor& bank, const mx::array& ids, bool paired) {
+mx::array dense_projection(const mx::array& input, const tensor::Tensor& bank, const mx::array& ids, bool paired) {
     auto selected = mx::take(metal::as_array(bank), ids, 0);
     auto matrix = mx::transpose(selected, {0, 1, 3, 2});
     auto source = mx::astype(input, selected.dtype());
@@ -227,7 +227,7 @@ mx::array dense_projection(const mx::array& input, const Tensor& bank, const mx:
     return mx::squeeze(mx::matmul(rows, matrix), 2);
 }
 
-void check_banks(const std::vector<Tensor>& banks, const Tensor& down, std::int64_t input_width,
+void check_banks(const std::vector<tensor::Tensor>& banks, const tensor::Tensor& down, std::int64_t input_width,
                  std::int64_t output_width) {
     if ((banks.size() != 1 && banks.size() != 2) || !down || down.dim() != 3)
         throw std::invalid_argument("routed expert banks are missing");
@@ -241,25 +241,25 @@ void check_banks(const std::vector<Tensor>& banks, const Tensor& down, std::int6
         throw std::invalid_argument("routed expert bank geometry mismatch");
 }
 
-template <class Work> Tensor rows(const Tensor& input, std::int64_t count, Work work) {
+template <class Work> tensor::Tensor rows(const tensor::Tensor& input, std::int64_t count, Work work) {
     if (count <= 0 || input.size(0) <= count)
         return work(input);
-    std::vector<Tensor> output;
+    std::vector<tensor::Tensor> output;
     for (std::int64_t start = 0; start < input.size(0); start += count)
         output.push_back(work(slice(input, 0, start, std::min(start + count, input.size(0)))));
     return cat(output, 0);
 }
 
-Tensor shared_ffn(std::span<const Tensor> gate_up, const Tensor& down_weight, const Tensor& input,
-                  std::int64_t projection_rows, double limit) {
+tensor::Tensor shared_ffn(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down_weight,
+                          const tensor::Tensor& input, std::int64_t projection_rows, double limit) {
     if (gate_up.size() != 2 || !gate_up[0] || !gate_up[1] || !down_weight || input.dim() != 2)
         throw std::invalid_argument("Metal shared FFN requires Gate, Up and Down projections");
-    return rows(input, projection_rows, [&](const Tensor& part) {
+    return rows(input, projection_rows, [&](const tensor::Tensor& part) {
         return project(metal::ops::project_swiglu(part, gate_up, limit), down_weight);
     });
 }
 
-bool paged_mfe_or_limited_tq(std::span<const Tensor> gate_up, const Tensor& down) {
+bool paged_mfe_or_limited_tq(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down) {
     bool paged = false;
     if (paged)
         return true;
@@ -272,10 +272,10 @@ bool paged_mfe_or_limited_tq(std::span<const Tensor> gate_up, const Tensor& down
 
 } // namespace
 
-std::shared_ptr<const FusedMoe> Ffn::prepare_moe(std::span<const Tensor> gate_up, const Tensor& down,
-                                                 const Tensor& router, std::int64_t top_k, const MoeRouting& routing,
-                                                 std::span<const Tensor> shared_gate_up, const Tensor& shared_down,
-                                                 const Tensor& shared_gate, const ExpertSpec& spec) {
+std::shared_ptr<const FusedMoe>
+Ffn::prepare_moe(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, const tensor::Tensor& router,
+                 std::int64_t top_k, const MoeRouting& routing, std::span<const tensor::Tensor> shared_gate_up,
+                 const tensor::Tensor& shared_down, const tensor::Tensor& shared_gate, const ExpertSpec& spec) {
     if ((gate_up.size() != 1 && gate_up.size() != 2) || !down || !router || !shared_gate || router.is_encoded() ||
         shared_gate.is_encoded() || router.dim() != 2 || shared_gate.dim() != 2 || shared_gate.size(0) != 1 ||
         shared_gate.size(1) != router.size(1) || top_k <= 0 || top_k > router.size(0) || router.size(0) > 512 ||
@@ -339,20 +339,21 @@ std::shared_ptr<const FusedMoe> Ffn::prepare_moe(std::span<const Tensor> gate_up
     return result;
 }
 
-Tensor weighted_reduce(const Tensor& pairs, const Tensor& weights) {
+tensor::Tensor weighted_reduce(const tensor::Tensor& pairs, const tensor::Tensor& weights) {
     return metal::tensor(metal::moe_weighted_reduce(metal::as_array(pairs), metal::as_array(weights)));
 }
 
-RoutedExperts Ffn::routed(const Tensor& input, const Tensor& route_weights, weights::ExpertBatch& batch,
+RoutedExperts Ffn::routed(const tensor::Tensor& input, const tensor::Tensor& route_weights, weights::ExpertBatch& batch,
                           const ExpertSpec& spec) {
     if (!batch.impl_)
         throw std::invalid_argument("expert batch has been moved");
     const auto& b = *batch.impl_;
     if (!input.is_metal() || input.dim() != 2 ||
-        (input.scalar_type() != kFloat16 && input.scalar_type() != kBFloat16 && input.scalar_type() != kFloat32) ||
+        (input.scalar_type() != tensor::kFloat16 && input.scalar_type() != tensor::kBFloat16 &&
+         input.scalar_type() != tensor::kFloat32) ||
         input.size(0) <= 0 || input.size(1) <= 0 || !b.ids.is_metal() || b.ids.dim() != 2 ||
-        b.ids.scalar_type() != kInt32 || b.ids.size(0) != input.size(0) || b.ids.size(1) <= 0 ||
-        !route_weights.is_metal() || route_weights.dim() != 2 || route_weights.scalar_type() != kFloat32 ||
+        b.ids.scalar_type() != tensor::kInt32 || b.ids.size(0) != input.size(0) || b.ids.size(1) <= 0 ||
+        !route_weights.is_metal() || route_weights.dim() != 2 || route_weights.scalar_type() != tensor::kFloat32 ||
         route_weights.size(0) != b.ids.size(0) || route_weights.size(1) != b.ids.size(1) ||
         !std::isfinite(spec.swiglu_limit) || spec.swiglu_limit < 0)
         throw std::invalid_argument("routed expert input geometry mismatch");
@@ -361,7 +362,7 @@ RoutedExperts Ffn::routed(const Tensor& input, const Tensor& route_weights, weig
     check_banks(b.gate_up, b.down, input.size(1), input.size(1));
     const auto* gate = b.gate_up[0].representation<metal::ExpertBank>();
     const auto* down = b.down.representation<metal::ExpertBank>();
-    Tensor result;
+    tensor::Tensor result;
     if (gate || down || (b.gate_up.size() == 2 && b.gate_up[1].representation<metal::ExpertBank>())) {
         const auto* up = b.gate_up.size() == 2 ? b.gate_up[1].representation<metal::ExpertBank>() : nullptr;
         const bool combined = b.gate_up.size() == 1 && gate && gate->role() == metal::ExpertRole::gate_up;
@@ -390,8 +391,8 @@ RoutedExperts Ffn::routed(const Tensor& input, const Tensor& route_weights, weig
             gate->cache());
         result = metal::tensor(std::move(value));
     } else {
-        if (b.down.is_encoded() ||
-            std::any_of(b.gate_up.begin(), b.gate_up.end(), [](const Tensor& bank) { return bank.is_encoded(); }))
+        if (b.down.is_encoded() || std::any_of(b.gate_up.begin(), b.gate_up.end(),
+                                               [](const tensor::Tensor& bank) { return bank.is_encoded(); }))
             throw std::invalid_argument("unsupported Metal expert bank representation");
         const auto& ids = metal::as_array(b.ids);
         auto gate_values = dense_projection(metal::as_array(input), b.gate_up[0], ids, false);
@@ -410,8 +411,8 @@ RoutedExperts Ffn::routed(const Tensor& input, const Tensor& route_weights, weig
     return {cast(result, input.scalar_type()), true};
 }
 
-Tensor Ffn::combine(const RoutedExperts& experts, const Tensor& route_weights, const Tensor& shared,
-                    const Tensor& shared_logits) {
+tensor::Tensor Ffn::combine(const RoutedExperts& experts, const tensor::Tensor& route_weights,
+                            const tensor::Tensor& shared, const tensor::Tensor& shared_logits) {
     auto values = experts.reduced
                       ? metal::as_array(experts.values)
                       : metal::moe_weighted_reduce(metal::as_array(experts.values), metal::as_array(route_weights));
@@ -421,14 +422,16 @@ Tensor Ffn::combine(const RoutedExperts& experts, const Tensor& route_weights, c
         return metal::tensor(values + metal::as_array(shared));
     if (shared.dim() != 2 || shared.size(0) != experts.values.size(0) || shared.size(1) != experts.values.size(-1) ||
         shared_logits.dim() != 2 || shared_logits.size(0) != shared.size(0) || shared_logits.size(1) != 1 ||
-        shared_logits.scalar_type() != kFloat32)
+        shared_logits.scalar_type() != tensor::kFloat32)
         throw std::invalid_argument("Metal shared expert combination geometry mismatch");
     return metal::tensor(metal::moe_add_shared_gate(values, metal::as_array(shared), metal::as_array(shared_logits)));
 }
 
-Tensor Ffn::routed_shared(const Tensor& input, const Tensor& route_weights, weights::ExpertBatch& batch,
-                          std::span<const Tensor> shared_gate_up, const Tensor& shared_down, const Tensor& gate_input,
-                          const Tensor& gate_weight, const ExpertSpec& spec, std::int64_t projection_rows) {
+tensor::Tensor Ffn::routed_shared(const tensor::Tensor& input, const tensor::Tensor& route_weights,
+                                  weights::ExpertBatch& batch, std::span<const tensor::Tensor> shared_gate_up,
+                                  const tensor::Tensor& shared_down, const tensor::Tensor& gate_input,
+                                  const tensor::Tensor& gate_weight, const ExpertSpec& spec,
+                                  std::int64_t projection_rows) {
     if (!batch.impl_ || !input || !gate_input || !gate_weight || input.dim() != 2 || gate_input.dim() != 2 ||
         gate_input.size(0) != input.size(0) || gate_input.size(1) != input.size(1) || shared_gate_up.size() != 2 ||
         !shared_gate_up[0] || !shared_gate_up[1] || !shared_down || gate_weight.dim() != 2 ||
@@ -437,17 +440,17 @@ Tensor Ffn::routed_shared(const Tensor& input, const Tensor& route_weights, weig
         throw std::invalid_argument("invalid Metal routed shared FFN arguments");
     const auto& b = *batch.impl_;
     const auto cache_rows = paged_mfe_or_limited_tq(b.gate_up, b.down) ? 1 : 0;
-    auto run = [&](const Tensor& part, const Tensor& part_gate_input, weights::ExpertBatch& part_batch,
-                   const Tensor& part_weights) {
+    auto run = [&](const tensor::Tensor& part, const tensor::Tensor& part_gate_input, weights::ExpertBatch& part_batch,
+                   const tensor::Tensor& part_weights) {
         auto shared = shared_ffn(shared_gate_up, shared_down, part, projection_rows, spec.swiglu_limit);
         auto logits = Ffn::project(part_gate_input, gate_weight, projection_rows);
         auto experts = Ffn::routed(part, part_weights, part_batch, spec);
-        return Ffn::combine(experts, part_weights, shared, cast(logits, kFloat32));
+        return Ffn::combine(experts, part_weights, shared, cast(logits, tensor::kFloat32));
     };
     if (cache_rows == 0 || input.size(0) <= 1)
         return run(input, gate_input, batch, route_weights);
 
-    std::vector<Tensor> output;
+    std::vector<tensor::Tensor> output;
     output.reserve(static_cast<std::size_t>((input.size(0) + cache_rows - 1) / cache_rows));
     for (std::int64_t start = 0; start < input.size(0); start += cache_rows) {
         const auto end = std::min(start + cache_rows, input.size(0));

@@ -3,7 +3,6 @@
 #include "engine/error.h"
 #include "engine/memory/parallel.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/memory/host.h"
@@ -26,7 +25,7 @@ inline constexpr std::size_t routed_host_reserve = std::size_t(2) << 30;
 
 inline std::size_t routed_host_headroom(std::size_t process_limit) {
     try {
-        return sample_host_memory().headroom(process_limit);
+        return memory::sample_host_memory().headroom(process_limit);
     } catch (const std::runtime_error&) {
         return 0;
     }
@@ -47,13 +46,13 @@ struct RoutedStartupHostSpace {
 
 inline RoutedStartupHostSpace routed_startup_host_space(std::size_t logical, std::size_t process_limit) {
     try {
-        const auto sample = sample_host_memory();
+        const auto sample = memory::sample_host_memory();
         const auto physical = sample.headroom(process_limit);
         const auto reserve = std::min(physical, routed_host_reserve);
         return {std::min(logical, physical - reserve),
                 routed_host_reserve - reserve,
                 {},
-                optional_host_cache_room(sample, process_limit, routed_host_reserve)};
+                memory::optional_host_cache_room(sample, process_limit, routed_host_reserve)};
     } catch (const std::runtime_error&) {
         return {0, routed_host_reserve, {}, {}};
     }
@@ -108,6 +107,8 @@ class RoutedPinnedHost {
     }
 
   public:
+    explicit RoutedPinnedHost(std::size_t limit = SIZE_MAX) : limit_(limit) {}
+
     std::size_t startup_room(int device, std::size_t budget, std::size_t process_limit,
                              std::size_t host_reserve = routed_host_reserve) const {
         const auto free = free_bytes();
@@ -147,7 +148,7 @@ class RoutedPinnedHost {
                 releases_->fetch_add(1, std::memory_order_release);
                 return block;
             }
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
         }
         growth_failed_ = true;
         return {};
@@ -156,7 +157,7 @@ class RoutedPinnedHost {
     std::shared_ptr<MoePinnedExpertArena::Block> repin(const void* data, std::size_t bytes) {
         auto block = reuse(bytes);
         if (block)
-            copy_host_range({block->data(), data, bytes});
+            memory::copy_host_range({block->data(), data, bytes});
         return block;
     }
 
@@ -173,7 +174,7 @@ class RoutedPinnedHost {
     // any cache entry. A backing with live readers remains unchanged.
     template <class Cache, class IdleBlock, class Replace>
     std::size_t compact(std::size_t target, Cache& cache, IdleBlock idle_block, Replace replace) {
-        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_compact);
+        const memory::TimingScope timing(memory::TimingOperation::host_compact);
         if (!target || arenas_.size() < 2)
             return 0;
         auto registration = cuda::try_host_registration();
@@ -230,7 +231,7 @@ class RoutedPinnedHost {
     template <class Cache, class IdleBlock, class HasRoom, class CopyPageable>
     std::size_t demote(std::size_t target, Cache& cache, IdleBlock idle_block, HasRoom has_room,
                        CopyPageable copy_pageable) {
-        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_demote);
+        const memory::TimingScope timing(memory::TimingOperation::host_demote);
         if (!target || arenas_.empty())
             return 0;
         {
@@ -285,14 +286,10 @@ class RoutedPinnedHost {
 
   private:
     std::size_t growth_room(int device, std::size_t budget, std::size_t process_limit, std::size_t host_reserve) const {
-        const auto configured = cuda::options::moe_ram_pin_bytes().value_or(0);
-        if (configured > 0)
-            budget = std::min(budget, static_cast<std::size_t>(configured));
+        budget = std::min(budget, limit_);
         if (budget <= reserved_)
             return 0;
-        const auto reserve =
-            static_cast<std::size_t>(cuda::options::moe_ram_pin_reserve_bytes().value_or(host_reserve));
-        const auto spare = cuda::routed_host_pinning_room(device, routed_host_headroom(process_limit), reserve);
+        const auto spare = cuda::routed_host_pinning_room(device, routed_host_headroom(process_limit), host_reserve);
         return std::min(budget - reserved_, spare);
     }
 
@@ -338,6 +335,7 @@ class RoutedPinnedHost {
     std::vector<std::unique_ptr<MoePinnedExpertArena>> arenas_;
     std::shared_ptr<std::atomic_size_t> releases_ = std::make_shared<std::atomic_size_t>(0);
     std::size_t failed_at_ = 0, smallest_miss_ = SIZE_MAX;
+    const std::size_t limit_;
     std::size_t reserved_ = 0;
     bool growth_failed_ = false;
 };

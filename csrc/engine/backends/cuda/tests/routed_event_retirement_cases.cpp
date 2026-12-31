@@ -29,9 +29,6 @@
 #include "routed_resident_overlap_cases.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
 
-#include <atomic>
-#include <string_view>
-#include <thread>
 
 namespace tyloi::cuda::test {
 namespace routed_event_retirement_detail {
@@ -73,7 +70,7 @@ void deferred_events() {
     require(released == 33, "idle event retirement failed to release its owner");
 }
 
-void read_failure(Executor& executor, Device device) {
+void read_failure(Executor& executor, tensor::Device device) {
     using resident_overlap_detail::require;
     std::weak_ptr<weights::RoutedExpertCache> lifetime;
     {
@@ -123,13 +120,13 @@ void read_failure(Executor& executor, Device device) {
 
 void verify_routed_event_retirement(Executor& executor) {
     using namespace resident_overlap_detail;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     routed_event_retirement_detail::deferred_events();
     routed_event_retirement_detail::read_failure(executor, device);
     std::weak_ptr<weights::RoutedExpertCache> lifetime;
     {
         constexpr int tokens = 3;
-        const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+        const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
         auto storage = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
         lifetime = storage;
         const std::array gate_up{bank(storage, {}, {}, device, 0, width, false, "gate"),
@@ -142,13 +139,14 @@ void verify_routed_event_retirement(Executor& executor) {
         for (const auto* image : banks)
             budget += 2 * weights::routed_upload_stride(image->bytes(0));
         auto input = cuda::full({tokens, width}, .0125, options);
-        auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(kFloat32));
-        auto ids = cuda::zeros({tokens, routes}, options.dtype(kInt32));
+        auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(tensor::kFloat32));
+        auto ids = cuda::zeros({tokens, routes}, options.dtype(tensor::kInt32));
         auto output = cuda::empty_like(input);
         const auto run = [&] {
-            weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, tokens);
-            return ::tyloi::ops::Ffn::combine(::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {}),
-                                              Tensor(scores), {})
+            weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids), 0, tokens);
+            return ::tyloi::ops::Ffn::combine(
+                       ::tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch, {}),
+                       tensor::Tensor(scores), {})
                 .dense();
         };
         DecodeWindow window(mfq_current_cuda_stream());
@@ -175,8 +173,9 @@ void verify_routed_event_retirement(Executor& executor) {
             std::array<std::int32_t, tokens * routes> selected;
             for (std::size_t i = 0; i < selected.size(); ++i)
                 selected[i] = (i + step) % experts;
-            ids.copy_(cuda::tensor(std::vector<std::int32_t>(selected.begin(), selected.end()), options.dtype(kInt32))
-                          .reshape({tokens, routes}));
+            ids.copy_(
+                cuda::tensor(std::vector<std::int32_t>(selected.begin(), selected.end()), options.dtype(tensor::kInt32))
+                    .reshape({tokens, routes}));
             input.fill_(.0125 + .0001 * step);
             storage->resize(budget);
             const auto expected = run().clone();

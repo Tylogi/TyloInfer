@@ -2,7 +2,6 @@
 #include "linear.h"
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "quantize.cuh"
-#include "../../kernel_dispatch_trace.h"
 #include <algorithm>
 #include <stdexcept>
 #include <type_traits>
@@ -140,10 +139,7 @@ void launch_rotation(Read read, std::int64_t rows, std::int64_t columns, const s
         const auto launch = [&]<bool Cpu>() {
             rotate_quantize<Read, Half, Cpu, Block><<<blocks, 128, 0, stream>>>(
                 read, count, columns, signs, block, static_cast<block_q8_1*>(packed), mapped_cpu);
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(
-                    stream, "gguf_rotation_q8", reinterpret_cast<const void*>(rotate_quantize<Read, Half, Cpu, Block>),
-                    "block=" + std::to_string(block) + " rows=" + std::to_string(rows) + " cpu=" + std::to_string(Cpu));
+
         };
         if (mapped_cpu)
             launch.template operator()<true>();

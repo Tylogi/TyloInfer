@@ -3,7 +3,6 @@
 #include "execution_fixture.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/graph.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/attention/kv/hot_cache.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/session.h"
@@ -39,7 +38,7 @@ void require(bool value, const char* message) {
         throw std::runtime_error(message);
 }
 
-void same(const Tensor& actual, const Tensor& expected) {
+void same(const tensor::Tensor& actual, const tensor::Tensor& expected) {
     require(actual.device().is_cpu() && actual.scalar_type() == expected.scalar_type() &&
                 actual.dim() == expected.dim() && actual.nbytes() == expected.nbytes(),
             "session host copy changed tensor metadata");
@@ -84,7 +83,7 @@ class Replay final : public models::qwen4_exp::DecodeGraph {
         graph.reset();
     }
     engine::Metrics metrics() const override { return {}; }
-    std::vector<Tensor> storage() const override { return {}; }
+    std::vector<tensor::Tensor> storage() const override { return {}; }
 };
 
 // Exercise the public optional-host contract with real native predictor state.
@@ -97,8 +96,8 @@ class NativePredictor final : public models::Mtp {
     explicit NativePredictor(const models::qwen4_exp::Predictor& model) : model_(model) {}
     std::unique_ptr<models::MtpState> make_state() const override { return model_.make_state(); }
     void reset(models::MtpState& value, std::int64_t batch) const override { model_.reset(value, batch); }
-    models::MtpStep step(models::MtpState& value, const Tensor& hidden, const Tensor& ids, const Tensor& positions,
-                         const models::ForwardOptions& options) const override {
+    models::MtpStep step(models::MtpState& value, const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                         const tensor::Tensor& positions, const models::ForwardOptions& options) const override {
         return model_.step(value, hidden, ids, positions, options);
     }
     void trim_cache_to(models::MtpState& value, std::int64_t position) const override {
@@ -108,7 +107,7 @@ class NativePredictor final : public models::Mtp {
     bool target_bootstrap_decode() const noexcept override { return model_.target_bootstrap_decode(); }
     bool preserve_output_dtype() const noexcept override { return model_.preserve_output_dtype(); }
     MtpSessionState capture_session_state(const models::MtpState& value, std::int64_t position,
-                                          const Tensor& hidden) const override {
+                                          const tensor::Tensor& hidden) const override {
         ++captures;
         return model_.capture_session_state(value, position, hidden);
     }
@@ -142,7 +141,7 @@ void placement() {
 
 void host_capture() {
     TestExecution test;
-    const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
+    const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
     models::qwen4_exp::Model model;
     model.device = test.device;
     model.config = {};
@@ -158,7 +157,7 @@ void host_capture() {
     models::qwen4_exp::State target(model);
     target.batch = 1;
     target.cache_pos = 3;
-    target.positions = cuda::arange(3, options.dtype(kInt64));
+    target.positions = cuda::arange(3, options.dtype(tensor::kInt64));
     auto& recurrent = target.layers.front()->gdn;
     recurrent.conv = cuda::arange(3 * 96, options).reshape({1, 3, 96});
     recurrent.recurrent = cuda::arange(32 * 32, options).reshape({1, 1, 32, 32}).transpose(2, 3);
@@ -177,13 +176,13 @@ void host_capture() {
     auto predictor_state = std::make_unique<models::qwen4_exp::PredictorState>(predictor);
     predictor_state->batch = 1;
     predictor_state->lengths[0] = 2;
-    predictor_state->positions[0] = cuda::arange(6, options.dtype(kInt32)).reshape({3, 1, 2});
+    predictor_state->positions[0] = cuda::arange(6, options.dtype(tensor::kInt32)).reshape({3, 1, 2});
     predictor_state->layer_states[0]->gdn.conv = recurrent.conv;
     predictor_state->layer_states[0]->gdn.recurrent = recurrent.recurrent;
     target.predictor = std::move(predictor_state);
-    Tensor hidden = cuda::arange(32, options).reshape({1, 1, 32});
+    tensor::Tensor hidden = cuda::arange(32, options).reshape({1, 1, 32});
     const auto wanted_hidden = capture_session_tensor(hidden, true);
-    Tensor next = cuda::zeros({1, 1, 32, 32}, options);
+    tensor::Tensor next = cuda::zeros({1, 1, 32, 32}, options);
     // Warm the strided numerical copy before the constrained capture.
     ops::copy_into(recurrent.recurrent, next);
     auto replay = std::make_unique<Replay>();
@@ -212,8 +211,9 @@ void host_capture() {
                 "RAM archive capture failed at the live device allocation limit");
         require(context->memory_stats().allocated == owned && graph->released == 0 && graph->graph.valid(),
                 "RAM archive capture allocated device copies or retired a reusable Graph");
-        sink.saved->tensors(
-            [](const Tensor& value) { require(value.device().is_cpu(), "RAM archive retained a device tensor"); });
+        sink.saved->tensors([](const tensor::Tensor& value) {
+            require(value.device().is_cpu(), "RAM archive retained a device tensor");
+        });
         const auto& saved = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
         require(saved.positions_device == test.device && saved.layers[0].devices[3] == test.device &&
                     saved.layers[0].devices[4] == test.device,
@@ -231,7 +231,7 @@ void host_capture() {
         require(mtp_payload.hidden_device == test.device && mtp_payload.positions_devices[0] == test.device &&
                     mtp_payload.layers[0].devices[4] == test.device,
                 "predictor host capture lost restore destinations");
-        mtp_sink.saved->tensors([](const Tensor& value) {
+        mtp_sink.saved->tensors([](const tensor::Tensor& value) {
             require(value.device().is_cpu(), "predictor archive retained a device tensor");
         });
         same(mtp.last_target_hidden, wanted_hidden);
@@ -290,7 +290,7 @@ void host_capture() {
     // A checkpoint inside A must keep A's identity and exclude B's position offset.
     const std::vector<std::int64_t> prompt{2, 3, 5, 5, 7, 5, 5, 5, 5};
     std::vector<MediaSpan> media{{0, 4, "A", 2}, {5, 9, "B", 2}};
-    target.positions = cuda::arange(9, options.dtype(kInt64)).reshape({3, 3});
+    target.positions = cuda::arange(9, options.dtype(tensor::kInt64)).reshape({3, 3});
     const auto axes = capture_session_tensor(target.positions, true);
     for (bool use_mtp : {true, false}) {
         auto* draft = use_mtp ? &predictor : nullptr;
@@ -325,19 +325,7 @@ void host_capture() {
     }
 }
 
-struct Environment {
-    const char* name;
-    std::optional<std::string> previous;
-    Environment(const char* name, const char* value) : name(name), previous(env_value(name)) { env_set(name, value); }
-    ~Environment() {
-        if (previous)
-            env_set(name, previous->c_str());
-        else
-            env_clear(name);
-    }
-};
-
-std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(Device device) {
+std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(tensor::Device device) {
     auto layer = std::make_unique<models::qwen4_exp::Layer>();
     layer->device = device;
     layer->config = {};
@@ -345,7 +333,7 @@ std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(Device device) {
     // Every input projection is supplied to forward below; only the real
     // normalization, rotary, cache and attention operators execute here.
     weights.input_projection.resize(4);
-    const auto options = TensorOptions{}.device(device).dtype(kFloat32);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat32);
     weights.query_norm = weights.key_norm = cuda::zeros({32}, options);
     weights.index_query_norm = weights.index_key_norm = cuda::zeros({8}, options);
     ops::QsaConfig config{};
@@ -364,10 +352,10 @@ std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(Device device) {
     return layer;
 }
 
-Tensor qsa_append(const models::qwen4_exp::Layer& layer, models::qwen4_exp::LayerState& state, std::int64_t begin,
-                  std::int64_t count, int salt) {
-    const auto options = TensorOptions{}.device(layer.device).dtype(kFloat32);
-    const auto data = [&](std::int64_t width, int phase) -> Tensor {
+tensor::Tensor qsa_append(const models::qwen4_exp::Layer& layer, models::qwen4_exp::LayerState& state,
+                          std::int64_t begin, std::int64_t count, int salt) {
+    const auto options = tensor::TensorOptions{}.device(layer.device).dtype(tensor::kFloat32);
+    const auto data = [&](std::int64_t width, int phase) -> tensor::Tensor {
         std::vector<float> values(std::size_t(count * width));
         for (std::int64_t row = 0; row < count; ++row)
             for (std::int64_t d = 0; d < width; ++d)
@@ -376,19 +364,22 @@ Tensor qsa_append(const models::qwen4_exp::Layer& layer, models::qwen4_exp::Laye
         return cuda::tensor(values, options).reshape({1, count, width});
     };
     const auto hidden = cuda::zeros({1, count, 64}, options);
-    const auto positions = cuda::arange(begin, begin + count, options.dtype(kInt64));
-    const auto full = cuda::arange(begin + count, options.dtype(kInt64));
+    const auto positions = cuda::arange(begin, begin + count, options.dtype(tensor::kInt64));
+    const auto full = cuda::arange(begin + count, options.dtype(tensor::kInt64));
     return capture_session_tensor(layer.qsa->forward(*state.qsa, hidden, positions, full, true, nullptr,
                                                      {data(128, 0), data(32, 1), data(32, 2), data(16, 3)}, false),
                                   true);
 }
 
 void quantized_qsa_capture() {
-    Environment mode("TYLOINFER_QSA_CACHE_MODE", "affine8");
-    Environment ram("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    Environment hot("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "1048576");
     TestExecution test;
-    const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
+    tyloi::memory::KvOptions policy;
+    policy.placement = "ram";
+    policy.qsa_ram_bits = 8;
+    policy.qsa_fixed_precision = false;
+    test.executor.init_kv(policy, true);
+    test.executor.bind_budget(&test.budget);
+    const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
     constexpr std::int64_t prefix = 9;
     models::qwen4_exp::Model model;
     model.device = test.device;
@@ -403,15 +394,15 @@ void quantized_qsa_capture() {
     models::qwen4_exp::State target(model);
     target.batch = 1;
     target.cache_pos = prefix;
-    target.positions = cuda::arange(prefix, options.dtype(kInt64));
+    target.positions = cuda::arange(prefix, options.dtype(tensor::kInt64));
     target.predictor = predictor.make_state();
     auto& draft = static_cast<models::qwen4_exp::PredictorState&>(*target.predictor);
     draft.batch = 1;
     draft.lengths[0] = prefix - 1;
-    draft.positions[0] = cuda::arange(3 * (prefix - 1), options.dtype(kInt32)).reshape({3, 1, prefix - 1});
+    draft.positions[0] = cuda::arange(3 * (prefix - 1), options.dtype(tensor::kInt32)).reshape({3, 1, prefix - 1});
     (void)qsa_append(*model.layers[0], *target.layers[0], 0, prefix, 3);
     (void)qsa_append(*predictor.layers[0], *draft.layer_states[0], 0, prefix - 1, 7);
-    Tensor hidden = cuda::arange(64, options).reshape({1, 1, 64});
+    tensor::Tensor hidden = cuda::arange(64, options).reshape({1, 1, 64});
     std::vector<std::int64_t> history(std::size_t(prefix), 5);
     // Finish previously submitted codecs before applying allocation pressure.
     // The second capture must reuse existing RAM images and copy only its CPU tail.
@@ -437,7 +428,7 @@ void quantized_qsa_capture() {
                                 [](const auto& block) { return block.tier == tyloinfer::qsa::RamKvTier::Affine8; }),
                     "session fixture retained unquantized QSA blocks");
         }
-        sink.saved->tensors([](const Tensor& tensor) {
+        sink.saved->tensors([](const tensor::Tensor& tensor) {
             require(tensor.device().is_cpu(), "quantized host archive retained GPU tensors");
         });
         const auto block = models::qwen4_exp::encode_block(*sink.saved, prefix, 0);
@@ -452,7 +443,7 @@ void quantized_qsa_capture() {
         context->set_memory_limit(limit);
         throw;
     }
-    std::vector<Tensor> expected_target, expected_draft;
+    std::vector<tensor::Tensor> expected_target, expected_draft;
     for (int step = 0; step < 3; ++step) {
         expected_target.push_back(qsa_append(*model.layers[0], *target.layers[0], prefix + step, 1, 3));
         expected_draft.push_back(qsa_append(*predictor.layers[0], *draft.layer_states[0], prefix - 1 + step, 1, 7));
@@ -475,16 +466,16 @@ void physical_layouts() {
     TestExecution test;
     const auto context = default_context(test.device.index);
     const auto previous = context->memory_stats().limit;
-    const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
+    const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
     auto backing = cuda::arange(2 * 3 * 9 * 7, options).reshape({2, 3, 9, 7});
-    const auto host_backing = backing.to(kCPU);
+    const auto host_backing = backing.to(tensor::kCPU);
     const auto sliced = backing.narrow(2, 2, 4).permute({0, 3, 1, 2});
     const auto reference = host_backing.narrow(2, 2, 4).permute({0, 3, 1, 2}).contiguous();
     context->reclaim_idle_memory();
     context->set_memory_limit(std::max(context->resident_memory_usage(), context->memory_stats().allocated));
     const auto owned = context->memory_stats().allocated;
     try {
-        std::optional<Device> destination;
+        std::optional<tensor::Device> destination;
         same(capture_session_tensor(sliced, true, &destination), reference);
         require(destination == test.device && context->memory_stats().allocated == owned,
                 "strided snapshot used a temporary device image or lost its destination");
@@ -496,25 +487,27 @@ void physical_layouts() {
 
     // Include opaque packed words: capture must preserve physical storage,
     // independent of the numerical interpretation used by attention.
-    for (const auto type : {kFloat16, kInt32}) {
+    for (const auto type : {tensor::kFloat16, tensor::kInt32}) {
         constexpr std::int64_t heads = 2, count = 9, cells = 3, cold = 6, width = 7;
         const std::vector<std::int32_t> resident{1, 2, -1, -1, -1, -1, 0, -1, -1};
         const std::vector<std::int32_t> archived{-1, -1, 4, 5, 0, 1, -1, 2, 3};
         HotKvCache cache;
-        const auto cpu_options = options.device(kCPU).dtype(type);
-        const auto gpu_source =
-            cuda::arange(heads * cells * width, cpu_options.dtype(kFloat32)).to(type).reshape({1, heads, cells, width});
-        const auto cold_source =
-            cuda::arange(heads * cold * width, cpu_options.dtype(kFloat32)).to(type).reshape({1, heads, cold, width});
+        const auto cpu_options = options.device(tensor::kCPU).dtype(type);
+        const auto gpu_source = cuda::arange(heads * cells * width, cpu_options.dtype(tensor::kFloat32))
+                                    .to(type)
+                                    .reshape({1, heads, cells, width});
+        const auto cold_source = cuda::arange(heads * cold * width, cpu_options.dtype(tensor::kFloat32))
+                                     .to(type)
+                                     .reshape({1, heads, cold, width});
         cache.keys = gpu_source.to(test.device);
-        cache.values = (gpu_source.to(kFloat32) + 23).to(type).to(test.device);
+        cache.values = (gpu_source.to(tensor::kFloat32) + 23).to(type).to(test.device);
         cache.cold_keys = cold_source;
-        cache.cold_values = (cold_source.to(kFloat32) + 41).to(type);
-        cache.mapping = cuda::tensor(resident, options.dtype(kInt32));
-        cache.cold_mapping = cuda::tensor(archived, options.dtype(kInt32));
+        cache.cold_values = (cold_source.to(tensor::kFloat32) + 41).to(type);
+        cache.mapping = cuda::tensor(resident, options.dtype(tensor::kInt32));
+        cache.cold_mapping = cuda::tensor(archived, options.dtype(tensor::kInt32));
         auto expected_k = cuda::empty({1, heads, count, width}, cpu_options);
         auto expected_v = cuda::empty_like(expected_k);
-        const auto gpu_values = cache.values.to(kCPU);
+        const auto gpu_values = cache.values.to(tensor::kCPU);
         for (std::int64_t head = 0; head < heads; ++head)
             for (std::int64_t row = 0; row < count; ++row) {
                 const auto hot = resident[row] >= 0;

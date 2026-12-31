@@ -21,7 +21,7 @@ tyloi::models::Info Model::info() const {
             decode_graph,      true};
 }
 
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     return {graph.architecture, graph.has_component("text"), false, false, false, false, false, false, "model-graph"};
 }
 

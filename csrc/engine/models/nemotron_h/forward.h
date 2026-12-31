@@ -10,8 +10,8 @@
 
 namespace tyloi::cuda::nemotron_h {
 
-DenseTensor forward_layer(const Layer&, LayerState&, DenseTensor, const ::tyloi::models::AttentionStep&,
-                          std::int64_t confirmed, const tyloi::models::ForwardOptions&);
+tensor::DenseTensor forward_layer(const Layer&, LayerState&, tensor::DenseTensor, const ::tyloi::models::AttentionStep&,
+                                  std::int64_t confirmed, const tyloi::models::ForwardOptions&);
 bool supports_speculation(const Model&) noexcept;
 
 } // namespace tyloi::cuda::nemotron_h

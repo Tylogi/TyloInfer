@@ -1,7 +1,6 @@
 #include "projection.h"
 #include "engine/backends/cuda/executor/residency/mfe.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/profile.h"
@@ -19,7 +18,8 @@
 
 namespace tyloi::cuda {
 
-DenseTensor Projector::run(const ::tyloi::Tensor& weight, DenseTensor input, const MoeRoutePlan& route) const {
+tensor::DenseTensor Projector::run(const tensor::Tensor& weight, tensor::DenseTensor input,
+                                   const MoeRoutePlan& route) const {
     if (route.ids.dim() == 2 && supports_indexed_experts(weight, route.ids.size(0), route.ids.size(1)))
         return run(weight, std::move(input), weights::group_expert_rows(route.ids, weight.size(0)));
     const auto* mfe = weight.representation<MfeTensor>();
@@ -28,35 +28,38 @@ DenseTensor Projector::run(const ::tyloi::Tensor& weight, DenseTensor input, con
     return run(*mfe, std::move(input), route);
 }
 
-DenseTensor Projector::run(const MfeTensor& weight, DenseTensor input, const MoeRoutePlan& route, bool prequantized,
-                           int epilogue) const {
+tensor::DenseTensor Projector::run(const MfeTensor& weight, tensor::DenseTensor input, const MoeRoutePlan& route,
+                                   bool prequantized, int epilogue) const {
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
-DenseTensor Projector::glu(const MfeTensor& weight, DenseTensor input, const MoeRoutePlan& route, bool gelu) const {
+tensor::DenseTensor Projector::glu(const MfeTensor& weight, tensor::DenseTensor input, const MoeRoutePlan& route,
+                                   bool gelu) const {
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
-DenseTensor Projector::gated(const MfeTensor& weight, DenseTensor input, const MoeRoutePlan& route, bool gelu) const {
+tensor::DenseTensor Projector::gated(const MfeTensor& weight, tensor::DenseTensor input, const MoeRoutePlan& route,
+                                     bool gelu) const {
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
-DenseTensor Projector::clamped(const MfeTensor& weight, DenseTensor input, const MoeRoutePlan& route,
-                               double limit) const {
+tensor::DenseTensor Projector::clamped(const MfeTensor& weight, tensor::DenseTensor input, const MoeRoutePlan& route,
+                                       double limit) const {
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
-DenseTensor Projector::run(const TqMoeBanks& banks, DenseTensor input, DenseTensor ids, DenseTensor weights,
-                           float limit, std::int64_t row_offset, std::int64_t row_total, bool independent, bool prefill,
-                           RouteReadback* route_readback, ::tyloi::ops::ExpertIndexedDown indexed_down,
-                           ::tyloi::ops::ExpertIndexedShort indexed_short, bool stage_indexed_jobs) const {
+tensor::DenseTensor Projector::run(const TqMoeBanks& banks, tensor::DenseTensor input, tensor::DenseTensor ids,
+                                   tensor::DenseTensor weights, float limit, std::int64_t row_offset,
+                                   std::int64_t row_total, bool independent, bool prefill,
+                                   RouteReadback* route_readback, ::tyloi::ops::ExpertIndexedDown indexed_down,
+                                   ::tyloi::ops::ExpertIndexedShort indexed_short, bool stage_indexed_jobs) const {
     if (banks.slices.empty())
         return banks.forward(tq_, std::move(input), std::move(ids), std::move(weights), limit, &profiler_, 0, -1,
                              row_offset, row_total, independent, prefill, route_readback, indexed_down, indexed_short,
                              stage_indexed_jobs);
     if (!banks.gate)
         throw std::invalid_argument("TQ expert parallelism requires a Gate bank");
-    std::vector<DenseTensor> partials(banks.slices.size());
+    std::vector<tensor::DenseTensor> partials(banks.slices.size());
     for (size_t launch = 0; launch < banks.slices.size(); ++launch) {
         const auto index = parallel_index(options_.peer_first, launch, banks.slices.size());
         const auto& slice = banks.slices[index];

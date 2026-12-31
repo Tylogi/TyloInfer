@@ -17,9 +17,9 @@ struct RoutedReplayProfile {
     std::chrono::nanoseconds operator_plan{}, source_packing{};
     std::chrono::nanoseconds source_pin_copy{};
     std::chrono::nanoseconds source_pin_lock{}, source_pin_prepare{}, source_pin_publish{}, source_pin_retire{};
-    HostAllocationProfile source_pin_release;
+    memory::HostAllocationProfile source_pin_release;
     bool collect_host_copy_details = false;
-    HostCopyProfile pin_copies, packing_copies;
+    memory::HostCopyProfile pin_copies, packing_copies;
     std::uint64_t source_pin_bytes = 0, source_pin_images = 0, source_pin_batches = 0;
     std::uint64_t source_pin_donor_probes = 0, source_pin_donor_capacity = 0;
     std::uint64_t source_pin_donor_busy = 0, source_pin_donor_missing = 0;
@@ -67,17 +67,18 @@ struct RoutedReplayProfile {
 
 inline thread_local RoutedReplayProfile* routed_replay_profile = nullptr;
 
-inline void routed_copy_host_ranges(const std::vector<HostCopy>& copies, HostCopyProfile RoutedReplayProfile::* field) {
+inline void routed_copy_host_ranges(const std::vector<memory::HostCopy>& copies,
+                                    memory::HostCopyProfile RoutedReplayProfile::* field) {
     auto* profile = routed_replay_profile;
     if (!profile || !profile->collect_host_copy_details) {
-        copy_host_ranges(copies);
+        memory::copy_host_ranges(copies);
         return;
     }
-    HostCopyProfile observation;
+    memory::HostCopyProfile observation;
     observation.inspect_source_pages = true;
     observation.inspect_destination_pages = true;
     try {
-        copy_host_ranges_profiled(copies, observation);
+        memory::copy_host_ranges_profiled(copies, observation);
     } catch (...) {
         (profile->*field).merge(observation);
         throw;

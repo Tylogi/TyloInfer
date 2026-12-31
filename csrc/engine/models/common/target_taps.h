@@ -14,7 +14,7 @@ namespace tyloi::models {
 
 class TargetTaps {
   public:
-    TargetTaps(std::span<const std::int64_t> layers, TargetTapStreams streams, Device device)
+    TargetTaps(std::span<const std::int64_t> layers, TargetTapStreams streams, tensor::Device device)
         : layers_(layers), streams_(streams), device_(device), values_(layers.size()) {}
 
     explicit operator bool() const noexcept { return !layers_.empty(); }
@@ -25,7 +25,7 @@ class TargetTaps {
 
     bool selected(std::int64_t layer) const { return std::binary_search(layers_.begin(), layers_.end(), layer); }
 
-    void capture(std::int64_t layer, const Tensor& hidden) {
+    void capture(std::int64_t layer, const tensor::Tensor& hidden) {
         if (!selected(layer))
             return;
         const auto slot = std::lower_bound(layers_.begin(), layers_.end(), layer) - layers_.begin();
@@ -34,10 +34,10 @@ class TargetTaps {
         ops::schedule(values_[slot]);
     }
 
-    Tensor finish(Tensor fallback) {
+    tensor::Tensor finish(tensor::Tensor fallback) {
         if (layers_.empty())
             return fallback;
-        if (!(std::all_of(values_.begin(), values_.end(), [](const Tensor& value) { return value.defined(); })))
+        if (!(std::all_of(values_.begin(), values_.end(), [](const tensor::Tensor& value) { return value.defined(); })))
             throw std::runtime_error("draft target hidden states were not fully captured");
         ops::DeviceScope scope(device_);
         return ops::contiguous(ops::cat(values_, -1));
@@ -46,15 +46,15 @@ class TargetTaps {
   private:
     std::span<const std::int64_t> layers_;
     TargetTapStreams streams_;
-    Device device_;
-    std::vector<Tensor> values_;
+    tensor::Device device_;
+    std::vector<tensor::Tensor> values_;
 };
 
 // Prefill retains at most one context window per request. Verification
 // retains every candidate until the accepted prefix is known.
 class PackedTargetTaps {
   public:
-    PackedTargetTaps(std::span<const std::int64_t> layers, TargetTapStreams streams, Device device,
+    PackedTargetTaps(std::span<const std::int64_t> layers, TargetTapStreams streams, tensor::Device device,
                      std::span<const std::int64_t> offsets, std::int64_t tail,
                      std::span<const std::uint8_t> selected = {})
         : taps_(layers, streams, device), source_(offsets) {
@@ -78,14 +78,14 @@ class PackedTargetTaps {
         return taps_.contains(layer, source);
     }
 
-    void capture(std::int64_t layer, const Tensor& hidden) {
+    void capture(std::int64_t layer, const tensor::Tensor& hidden) {
         if (!taps_.selected(layer))
             return;
         if (offsets_.empty()) {
             taps_.capture(layer, hidden);
             return;
         }
-        std::vector<Tensor> rows;
+        std::vector<tensor::Tensor> rows;
         rows.reserve(offsets_.size() - 1);
         for (std::size_t row = 0; row + 1 < offsets_.size(); ++row) {
             const auto end = source_[row + 1];
@@ -96,8 +96,8 @@ class PackedTargetTaps {
         taps_.capture(layer, rows.size() == 1 ? rows.front() : ops::cat(rows, 1));
     }
 
-    Tensor finish(Tensor fallback = {}) { return taps_.finish(std::move(fallback)); }
-    Tensor row(const Tensor& packed, std::size_t index) const {
+    tensor::Tensor finish(tensor::Tensor fallback = {}) { return taps_.finish(std::move(fallback)); }
+    tensor::Tensor row(const tensor::Tensor& packed, std::size_t index) const {
         const auto offsets = offsets_.empty() ? source_ : std::span<const std::int64_t>(offsets_);
         if (offsets[index] == offsets[index + 1])
             return {};

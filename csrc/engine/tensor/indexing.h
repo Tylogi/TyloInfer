@@ -2,8 +2,7 @@
 
 #include "engine/tensor/tensor.h"
 
-namespace tyloi {
-namespace indexing {
+namespace tyloi::tensor {
 struct NoneType final {};
 inline constexpr NoneType None{};
 
@@ -26,25 +25,24 @@ class Slice final {
     bool has_start_ = false;
     bool has_end_ = false;
 };
-} // namespace indexing
 
 class TensorIndex final {
   public:
     enum class Kind : std::uint8_t { integer, slice, tensor };
     TensorIndex(std::int64_t value);
     TensorIndex(int value);
-    TensorIndex(const indexing::Slice& value);
+    TensorIndex(const Slice& value);
     TensorIndex(const DenseTensor& value);
     Kind kind() const noexcept { return kind_; }
     std::int64_t integer() const noexcept { return integer_; }
-    const indexing::Slice& slice() const noexcept { return slice_; }
+    const Slice& slice() const noexcept { return slice_; }
     const DenseTensor& tensor() const;
 
   private:
     Kind kind_ = Kind::integer;
     std::int64_t integer_ = 0;
-    indexing::Slice slice_{};
+    Slice slice_{};
     std::shared_ptr<DenseTensor> tensor_;
 };
 
-} // namespace tyloi
+} // namespace tyloi::tensor

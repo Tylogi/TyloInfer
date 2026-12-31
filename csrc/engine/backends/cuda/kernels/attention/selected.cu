@@ -1,7 +1,6 @@
 // Shared dense and index-selected attention mechanics.
 #include <math_constants.h>
 #include "selected_raw.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -579,11 +578,7 @@ void reduce_gated(const float* partial, const void* metadata, const void* gate, 
                                                     gate_layout, tokens, heads, kv_heads, width, total_blocks, parts,
                                                     query_columns, head_columns, float_gate, half_output);
     check_launch();
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(stream, "selected_attention_reduce", reinterpret_cast<const void*>(kernel),
-                                            "M=" + std::to_string(tokens) + " parts=" + std::to_string(parts) +
-                                                " shared_statistics=" + std::to_string(parallel) +
-                                                " reverse_sum_order=1");
+
 }
 
 } // namespace tyloi::cuda::selected_raw

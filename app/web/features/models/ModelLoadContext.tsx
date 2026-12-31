@@ -5,6 +5,7 @@ import { runtimeApi } from '../../api/runtime';
 import type { LoadContextDefaults } from './loadContextDefaults';
 import { ModelLoadMemoryEstimate } from './ModelLoadMemoryEstimate';
 import { ModelLoadContextView } from '@ui/features/models/ModelLoadContextView';
+import { kvBackend } from '@contracts/rules/kv';
 
 interface ModelLoadContextProps {
   value: LoadContextDefaults;
@@ -52,11 +53,11 @@ export function ModelLoadContext({
       renderEstimate={(context, valid, onSparseChange) => (
         <ModelLoadMemoryEstimate
           models={models}
-          runtime={runtime}
           deviceIds={deviceIds}
           value={context}
           valid={valid}
           disabled={disabled}
+          backend={kvBackend(runtime?.backend, true)}
           onSparseChange={onSparseChange}
         />
       )}

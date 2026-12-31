@@ -5,7 +5,6 @@
 #include "engine/backends/cuda/executor/residency/kv_expert_loan.h"
 #include "engine/backends/cuda/executor/residency/resources.h"
 #include "engine/backends/cuda/executor/residency/pool.h"
-#include "env.h"
 #include "resident_allocations.h"
 #include "engine/weights/source/source.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
@@ -54,16 +53,16 @@ bool is_memory_pressure(const std::exception& error) {
     return message.find("VRAM limit") != std::string::npos || message.find("out of memory") != std::string::npos;
 }
 
-::tyloi::DenseTensor make_storage(std::size_t bytes) {
+tensor::DenseTensor make_storage(std::size_t bytes) {
     return ::tyloi::cuda::empty({static_cast<std::int64_t>(bytes)},
-                                ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8));
+                                tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8));
 }
 
 } // namespace
 
 struct weights::PrefillWorkspace {
     struct PrefillRegion {
-        ::tyloi::DenseTensor storage;
+        tensor::DenseTensor storage;
         std::size_t region = 0;
     };
 
@@ -131,7 +130,7 @@ Residency::~Residency() { reset(); }
 
 struct weights::DenseWeightBackup {
     std::optional<cuda::HostBuffer> buffer;
-    std::unique_ptr<source::OwnedRanges> file;
+    std::unique_ptr<weights::OwnedRanges> file;
     std::size_t bytes = 0;
     std::size_t charged = 0;
 
@@ -142,7 +141,7 @@ struct weights::DenseWeightBackup {
         charged = bytes;
     }
     void save_file(const void* input, std::size_t count, cudaStream_t stream, const std::filesystem::path& directory) {
-        auto backing = std::make_unique<source::OwnedRanges>(directory);
+        auto backing = std::make_unique<weights::OwnedRanges>(directory);
         cuda::HostBuffer staging(std::min(count, std::size_t(8) << 20), true);
         for (std::size_t offset = 0; offset < count;) {
             const auto size = std::min(count - offset, std::size_t(8) << 20);
@@ -176,14 +175,15 @@ struct weights::DenseWeightBackup {
 };
 
 namespace {
-Tensor& dense_projection(DenseProjections& projections, std::size_t index) {
+tensor::Tensor& dense_projection(DenseProjections& projections, std::size_t index) {
     return index ? projections.gate_up.at(index - 1) : projections.down;
 }
 
-const DenseTensor* lendable_image(const Tensor& weight, Device device, std::size_t buffer_index) {
+const tensor::DenseTensor* lendable_image(const tensor::Tensor& weight, tensor::Device device,
+                                          std::size_t buffer_index) {
     if (weight.device() != device || weight.implementation().use_count() != 1)
         return nullptr;
-    if (!weight.representation<EncodedTensor>() && !weight.representation<DenseTensor>())
+    if (!weight.representation<encoding::EncodedTensor>() && !weight.representation<tensor::DenseTensor>())
         return nullptr;
     const auto buffers = weight.buffers();
     if (buffer_index >= buffers.size() || !buffers[buffer_index] || !buffers[buffer_index]->defined())
@@ -198,18 +198,19 @@ const DenseTensor* lendable_image(const Tensor& weight, Device device, std::size
     return image;
 }
 
-Tensor rebind_dense_projection(const Tensor& weight, std::size_t buffer_index, const DenseTensor& image) {
-    if (weight.representation<DenseTensor>()) {
+tensor::Tensor rebind_dense_projection(const tensor::Tensor& weight, std::size_t buffer_index,
+                                       const tensor::DenseTensor& image) {
+    if (weight.representation<tensor::DenseTensor>()) {
         if (buffer_index)
             throw std::out_of_range("dense weight buffer index");
-        return Tensor(image);
+        return tensor::Tensor(image);
     }
-    if (const auto* encoded = weight.representation<EncodedTensor>()) {
-        std::vector<DenseTensor> replacements;
+    if (const auto* encoded = weight.representation<encoding::EncodedTensor>()) {
+        std::vector<tensor::DenseTensor> replacements;
         for (const auto* buffer : weight.buffers())
             replacements.push_back(*buffer);
         replacements.at(buffer_index) = image;
-        return Tensor(encoded->with_buffers(replacements));
+        return tensor::Tensor(encoded->with_buffers(replacements));
     }
     throw std::logic_error("dense weight image cannot be rebound");
 }
@@ -224,7 +225,7 @@ void Residency::register_dense(const std::shared_ptr<DenseProjections>& projecti
 
 bool Residency::has_dense_projections() const noexcept { return !data_->dense_projections.empty(); }
 bool Residency::has_borrowed_dense() const noexcept { return !data_->borrowed_dense.empty(); }
-std::size_t Residency::borrowed_dense_bytes(Device device, std::uint64_t borrowed_after) const noexcept {
+std::size_t Residency::borrowed_dense_bytes(tensor::Device device, std::uint64_t borrowed_after) const noexcept {
     std::size_t bytes = 0;
     for (const auto& loan : data_->borrowed_dense) {
         if (loan.borrowed_at <= borrowed_after || loan.device != device || loan.projections.expired())
@@ -236,7 +237,7 @@ std::size_t Residency::borrowed_dense_bytes(Device device, std::uint64_t borrowe
 }
 std::uint64_t Residency::dense_bytes_borrowed() const noexcept { return data_->dense_bytes_borrowed; }
 
-void Residency::borrow_dense(Device device, std::size_t required, std::size_t reserved_ram,
+void Residency::borrow_dense(tensor::Device device, std::size_t required, std::size_t reserved_ram,
                              const std::function<void(std::size_t)>& reserve_ram,
                              const std::filesystem::path& paused_spill_directory) {
     if (!device.is_cuda() || !required || !has_dense_projections())
@@ -273,7 +274,7 @@ void Residency::borrow_dense(Device device, std::size_t required, std::size_t re
                     continue;
                 const auto room = [&] {
                     return cuda::routed_host_pinning_room(
-                        device.index, sample_host_memory().headroom(data_->host_limit), reserved_ram);
+                        device.index, memory::sample_host_memory().headroom(data_->host_limit), reserved_ram);
                 };
                 if (paused_spill_directory.empty() || room() >= bytes)
                     reserve_ram(bytes + reserved_ram);
@@ -298,15 +299,15 @@ void Residency::borrow_dense(Device device, std::size_t required, std::size_t re
                         }
                         TYLOINFER_CUDA_CHECK(status);
                     }
-                    auto storage = std::make_shared<TensorStorage>();
+                    auto storage = std::make_shared<tensor::TensorStorage>();
                     storage->base = address;
                     storage->owner = host;
                     // Paused owners cannot execute the unbacked file views.
                     storage->bytes = spill ? 0 : bytes;
-                    storage->device = Device(kCPU);
+                    storage->device = tensor::Device(tensor::kCPU);
                     storage->pinned = !spill;
-                    auto mapped =
-                        rebind_dense_projection(weight, buffer_index, DenseTensor(storage, image->view_descriptor()));
+                    auto mapped = rebind_dense_projection(weight, buffer_index,
+                                                          tensor::DenseTensor(storage, image->view_descriptor()));
                     if (!spill) {
                         TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(host->buffer->data(), image->data_ptr(), bytes,
                                                              cudaMemcpyDeviceToHost, stream));
@@ -318,7 +319,7 @@ void Residency::borrow_dense(Device device, std::size_t required, std::size_t re
                     weight = std::move(mapped);
                     data_->dense_bytes_borrowed = borrowed_at;
                     context->reclaim_idle_memory();
-                } catch (const ResourceExhausted&) {
+                } catch (const engine::ResourceExhausted&) {
                     (void)cudaGetLastError();
                 }
             }
@@ -326,34 +327,20 @@ void Residency::borrow_dense(Device device, std::size_t required, std::size_t re
     }
 }
 
-void Residency::restore_dense(Device device, std::size_t reserve, std::uint64_t borrowed_after) {
+void Residency::restore_dense(tensor::Device device, std::size_t reserve, std::uint64_t borrowed_after) {
     if (!device.is_cuda() || !has_borrowed_dense())
         return;
     const cuda::DeviceGuard guard(device.index);
     const auto context = cuda::default_context(device.index);
     context->reclaim_idle_memory();
-    const bool trace_return = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_MEMORY", false);
-    const auto report_return = [&](const char* phase) {
-        if (!trace_return)
-            return;
-        const auto [pool_used, pool_reserved] = context->pool_memory_stats();
-        std::fprintf(stderr,
-                     "dense_return phase=%s available=%zu local=%zu owned=%zu pool_used=%llu pool_reserved=%llu "
-                     "ordinary_idle=%zu borrowed=%zu reserve=%zu\n",
-                     phase, context->available_memory(), context->local_memory_usage(),
-                     context->memory_stats().allocated, static_cast<unsigned long long>(pool_used),
-                     static_cast<unsigned long long>(pool_reserved), context->reusable_workspace_bytes(),
-                     borrowed_dense_bytes(device, borrowed_after), reserve);
-    };
-    report_return("begin");
     const auto stream = cuda::current_stream(device.index).stream();
     auto& loans = data_->borrowed_dense;
     std::erase_if(loans, [](const auto& loan) { return loan.projections.expired(); });
     struct Return {
         std::size_t loan_index;
         std::shared_ptr<DenseProjections> projections;
-        DenseTensor image;
-        Tensor weight;
+        tensor::DenseTensor image;
+        tensor::Tensor weight;
     };
     std::vector<Return> ready;
     ready.reserve(loans.size());
@@ -374,7 +361,8 @@ void Residency::restore_dense(Device device, std::size_t reserve, std::uint64_t 
             continue;
         try {
             const cuda::DenseWeightAllocationScope residency(!reuse_workspace);
-            auto image = cuda::empty({static_cast<std::int64_t>(bytes)}, TensorOptions{}.device(device).dtype(kUInt8));
+            auto image = cuda::empty({static_cast<std::int64_t>(bytes)},
+                                     tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8));
             if (context->available_memory() < reserve) {
                 image = {};
                 context->reclaim_idle_memory();
@@ -389,9 +377,9 @@ void Residency::restore_dense(Device device, std::size_t reserve, std::uint64_t 
                 }
             auto restored = rebind_dense_projection(
                 *weight, loan.buffer_index,
-                DenseTensor(image.storage(), weight->buffers().at(loan.buffer_index)->view_descriptor()));
+                tensor::DenseTensor(image.storage(), weight->buffers().at(loan.buffer_index)->view_descriptor()));
             ready.push_back({i, std::move(projections), std::move(image), std::move(restored)});
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             (void)cudaGetLastError();
             context->reclaim_idle_memory();
         } catch (const std::runtime_error& error) {
@@ -407,7 +395,7 @@ void Residency::restore_dense(Device device, std::size_t reserve, std::uint64_t 
             }
             TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
             context->check_memory_limit(reserve);
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             (void)cudaGetLastError();
             ready.clear();
             context->reclaim_idle_memory();
@@ -426,7 +414,6 @@ void Residency::restore_dense(Device device, std::size_t reserve, std::uint64_t 
             loans.erase(loans.begin() + it->loan_index);
         }
     }
-    report_return("end");
 }
 
 void Residency::prepare_kv() {
@@ -434,7 +421,7 @@ void Residency::prepare_kv() {
         data_->kv = std::make_shared<KvLoanState>();
 }
 
-KvRegion Residency::lend_kv(const Tensor& backing, std::int64_t capacity, std::size_t row_bytes, bool prefix,
+KvRegion Residency::lend_kv(const tensor::Tensor& backing, std::int64_t capacity, std::size_t row_bytes, bool prefix,
                             std::int64_t ratio) {
     KvRegion result;
     if (!data_->kv)
@@ -446,7 +433,7 @@ KvRegion Residency::lend_kv(const Tensor& backing, std::int64_t capacity, std::s
     return result;
 }
 
-KvRegion Residency::lend_kv(const Tensor& arena) {
+KvRegion Residency::lend_kv(const tensor::Tensor& arena) {
     KvRegion result;
     if (!data_->kv)
         return result;
@@ -523,7 +510,7 @@ void Residency::release_workspace(std::size_t required_available, const char* re
     context->reclaim_idle_memory();
 }
 
-void Residency::restore_workspace(std::size_t reserve_bytes, const tyloi::source::Source* source) {
+void Residency::restore_workspace(std::size_t reserve_bytes, const tyloi::weights::Source* source) {
     if (!data_->workspace)
         return;
     auto& w = *data_->workspace;
@@ -545,19 +532,6 @@ void Residency::restore_workspace(std::size_t reserve_bytes, const tyloi::source
     if (!ssd)
         return;
 
-    if (const auto* profile = env_lookup("TYLOINFER_PROFILE_SSD_EXPERTS"); profile && profile[0] == '1' && source) {
-        const auto io = source->file_read_stats();
-        std::cerr << "runtime_model_io_stats boundary=prefill_end calls=" << io.calls
-                  << " logical_bytes=" << io.logical_bytes << " physical_bytes=" << io.physical_bytes
-                  << " read_ms=" << double(io.read_nanoseconds) / 1e6 << '\n';
-        std::cerr << "runtime_moe_pipeline_stats boundary=prefill_end";
-        for (const auto& [name, value] : expert_metrics)
-            if (name == "expert_route_wait_ms" || name == "expert_plan_ms" || name == "expert_host_fetch_ms" ||
-                name == "expert_logical_transfer_bytes" || name == "ssd_expert_read_wait_ms")
-                std::cerr << ' ' << name << '=' << value;
-        std::cerr << '\n';
-    }
-
     const auto existing = prefill_workspace_capacity();
     const auto decode = (std::size_t(1280) << 20) + transfer;
     const auto target = std::max(streamed, reserve_bytes > decode ? reserve_bytes - decode : std::size_t(0));
@@ -575,7 +549,7 @@ void Residency::restore_workspace(std::size_t reserve_bytes, const tyloi::source
     ResidentAllocationScope resident;
     while (bytes) {
         const auto chunk = std::min(bytes, std::size_t(256) << 20);
-        ::tyloi::DenseTensor storage;
+        tensor::DenseTensor storage;
         try {
             storage = make_storage(chunk);
         } catch (const std::exception& error) {
@@ -623,7 +597,7 @@ void Residency::append_workspace_metrics(std::vector<std::pair<std::string, doub
 
 struct Loan::Impl {
     struct Backing {
-        std::vector<std::shared_ptr<TensorStorage>> storage;
+        std::vector<std::shared_ptr<tensor::TensorStorage>> storage;
         std::optional<std::vector<std::pair<void*, std::size_t>>> writes{std::in_place};
         std::shared_ptr<RoutedWeightPool> pool;
         std::shared_ptr<const PrefillRouteJournal> route_hint;
@@ -635,18 +609,8 @@ struct Loan::Impl {
                 try {
                     const cuda::DeviceGuard device(compute.device_index());
                     const cuda::StreamGuard stream(compute);
-                    const auto trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-                    const auto started =
-                        trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     pool->return_workspace(writes ? std::optional<WorkspaceRegions>{*writes} : std::nullopt,
                                            writes ? route_hint.get() : nullptr);
-                    if (trace)
-                        std::cerr << "runtime_prefill_loan_return regions=" << storage.size()
-                                  << " touched=" << (writes ? writes->size() : storage.size()) << " elapsed_ms="
-                                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
-                                                                               started)
-                                         .count()
-                                  << '\n';
                 } catch (const std::exception& error) {
                     std::cerr << "runtime_prefill_loan cleanup_error=" << error.what() << '\n';
                 }
@@ -680,11 +644,9 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t 
     if (active_)
         throw std::logic_error("prefill workspace loan is already active");
     const auto& pools = impl_->weights.data_->routed_pools;
-    const auto* option = preserve_residency ? nullptr : cuda::env_lookup("TYLOINFER_PREFILL_BORROW");
-    const bool force = option && std::string_view(option) == "force";
-    if (bytes && !pools.empty() && (!option || option[0] != '0')) {
+    if (bytes && !pools.empty()) {
         const auto device = mfq_current_cuda_device();
-        const Device target(kCUDA, device);
+        const tensor::Device target(tensor::kCUDA, device);
         const auto context = cuda::default_context(device);
         const auto compute = cuda::current_stream(device);
         cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
@@ -692,11 +654,11 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t 
         if (capture != cudaStreamCaptureStatusNone || cuda::GraphAllocationPlan::warming())
             return 0;
         if (!context->workspace_loan_active()) {
-            if (!force && context->available_memory() >= bytes)
+            if (context->available_memory() >= bytes)
                 return 0;
             context->reclaim_idle_memory();
             const auto available = context->available_memory();
-            if (!force && available >= bytes)
+            if (available >= bytes)
                 return 0;
             const auto required = bytes > available ? bytes - available : 1;
             const auto contiguous_demand = contiguous_bytes ? std::min(required, contiguous_bytes)
@@ -704,18 +666,14 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t 
                                                ? required
                                                : std::min(required, impl_->weights.prefill_budget(false).reserve_bytes);
             const auto lease = [&](const std::shared_ptr<RoutedWeightPool>& pool) {
-                const auto trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-                const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 auto backing = std::make_shared<Impl::Backing>();
                 backing->pool = pool;
                 backing->compute = compute;
                 backing->storage = pool->take_workspace(target, required);
                 if (backing->storage.empty())
                     return std::size_t{0};
-                const auto selected = trace ? std::chrono::steady_clock::now() : started;
                 // Drain readers of the former cache image before making it writable.
                 TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
-                const auto drained = trace ? std::chrono::steady_clock::now() : started;
                 std::vector<std::pair<void*, std::size_t>> regions;
                 regions.reserve(backing->storage.size());
                 for (const auto& storage : backing->storage) {
@@ -729,24 +687,12 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t 
                     // staging arena. Return the untouched loan and reclaim
                     // ordinary workspace through the caller's admission.
                     context->end_workspace_loan();
-                    if (trace)
-                        std::cerr << "runtime_prefill_loan fragmented_bytes=" << contiguous
-                                  << " required_bytes=" << contiguous_demand << '\n';
                     return std::size_t{0};
                 }
                 backing->writes.reset();
                 impl_->context = context;
                 impl_->compute = compute;
                 impl_->backing = backing;
-                if (trace)
-                    std::cerr
-                        << "runtime_prefill_loan regions=" << regions.size()
-                        << " bytes=" << context->workspace_available() << " contiguous_bytes=" << contiguous
-                        << " select_ms=" << std::chrono::duration<double, std::milli>(selected - started).count()
-                        << " drain_ms=" << std::chrono::duration<double, std::milli>(drained - selected).count()
-                        << " elapsed_ms="
-                        << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()
-                        << '\n';
                 return context->workspace_available();
             };
             if (pools.size() == 1) {
@@ -843,17 +789,17 @@ void Loan::finish() {
     active_ = false;
 }
 
-void Loan::finish(Tensor& output) {
-    Tensor* slot = &output;
-    finish(std::span<Tensor* const>(&slot, 1));
+void Loan::finish(tensor::Tensor& output) {
+    tensor::Tensor* slot = &output;
+    finish(std::span<tensor::Tensor* const>(&slot, 1));
 }
 
-void Loan::finish(std::span<Tensor* const> outputs) {
+void Loan::finish(std::span<tensor::Tensor* const> outputs) {
     detach(outputs);
     finish();
 }
 
-void Loan::detach(std::span<Tensor* const> outputs) {
+void Loan::detach(std::span<tensor::Tensor* const> outputs) {
     for (std::size_t i = 0; i < outputs.size(); ++i) {
         if (!outputs[i])
             throw std::invalid_argument("loan output slot is null");
@@ -864,7 +810,7 @@ void Loan::detach(std::span<Tensor* const> outputs) {
     if (active_) {
         suspend();
         for (auto* output : outputs) {
-            const auto* dense = output->representation<DenseTensor>();
+            const auto* dense = output->representation<tensor::DenseTensor>();
             if (impl_->context && dense && dense->storage() &&
                 !impl_->context->owns_workspace_allocation(dense->storage()->base))
                 continue;

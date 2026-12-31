@@ -9,7 +9,7 @@
 #include <mutex>
 #include <stdexcept>
 
-namespace tyloinfer::qsa {
+namespace tyloi::encoding::qsa {
 struct CpuTqBlockFitter::Impl {
     MicroblockImage canonical;
     std::size_t rows = 0;
@@ -98,13 +98,14 @@ struct CpuTqBlockFitter::Impl {
             // one encoded row in the memo, never a bank of candidate widths.
             fitted_bits[kind] = 0;
             fitted[kind].resize(rows);
-            tyloi::host_parallel_for(0, std::int64_t(rows), 1, workers, [&](std::int64_t begin, std::int64_t end) {
-                for (auto row = begin; row < end; ++row) {
-                    auto& target = fitted[kind][row];
-                    if (target.bits != bits[row] || target.payload.size() != 32 * bits[row])
-                        target = fit_cpu_tq_row(decoded[kind].data() + row * 256, bits[row], 1024, state_bits);
-                }
-            });
+            tyloi::memory::host_parallel_for(
+                0, std::int64_t(rows), 1, workers, [&](std::int64_t begin, std::int64_t end) {
+                    for (auto row = begin; row < end; ++row) {
+                        auto& target = fitted[kind][row];
+                        if (target.bits != bits[row] || target.payload.size() != 32 * bits[row])
+                            target = fit_cpu_tq_row(decoded[kind].data() + row * 256, bits[row], 1024, state_bits);
+                    }
+                });
             fitted_bits[kind] = budget_bits;
         }
         const bool mixed = std::any_of(bits.begin(), bits.end(), [&](auto bit) { return bit != budget_bits; });
@@ -155,4 +156,4 @@ std::size_t CpuTqBlockFitter::bytes() const {
             bytes += sizeof(row) + row.payload.size();
     return bytes;
 }
-} // namespace tyloinfer::qsa
+} // namespace tyloi::encoding::qsa

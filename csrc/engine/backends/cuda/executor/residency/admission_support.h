@@ -103,8 +103,6 @@ bool RoutedAdmission::update(History& history, std::span<ExpertRetention> items,
     if (!due(history, budget))
         return false;
     const bool rebuild = budget_ != budget;
-    const bool profile = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-    const auto started = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     history.flush();
     for (std::size_t bundle = 0; bundle < groups.size(); ++bundle) {
         const auto scores = history.heat(bundle);
@@ -114,27 +112,13 @@ bool RoutedAdmission::update(History& history, std::span<ExpertRetention> items,
         for (std::size_t expert = 0; expert < experts.size(); ++expert)
             experts[expert].heat = scores[expert];
     }
-    const auto heat_at = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     select_expert_retention(items, budget, rebuild);
-    const auto selected_at = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (windows_)
-        history.decay(retention_.value_or(engine::expert_usage_decay(windows_)));
-    if (profile) {
-        const auto finished = std::chrono::steady_clock::now();
-        std::fprintf(stderr,
-                     "runtime_routed_heat_update items=%zu bundles=%zu windows=%llu rebuild=%d "
-                     "heat_update_ms=%.3f heat_copy_ms=%.3f retention_select_ms=%.3f heat_decay_ms=%.3f\n",
-                     items.size(), groups.size(), static_cast<unsigned long long>(windows_), int(rebuild),
-                     std::chrono::duration<double, std::milli>(finished - started).count(),
-                     std::chrono::duration<double, std::milli>(heat_at - started).count(),
-                     std::chrono::duration<double, std::milli>(selected_at - heat_at).count(),
-                     std::chrono::duration<double, std::milli>(finished - selected_at).count());
-    }
+        history.decay(retention_.value_or(weights::expert_usage_decay(windows_)));
     windows_ = 0;
     forced_ = false;
     budget_ = budget;
     return true;
 }
-
 
 } // namespace tyloi::weights

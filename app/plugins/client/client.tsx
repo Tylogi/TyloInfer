@@ -6,7 +6,7 @@ import type {
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client';
 import type { ILayout } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol';
-import type { GenerationDefaults, ModelDescription } from '../../contracts/api/native.ts';
+import type { GenerationDefaults, ModelDescription } from '../../shared/contracts/api/native.ts';
 import type {
   ConfigForms,
   SettingsLauncherOwnerProps,

@@ -12,7 +12,8 @@
 #include <string_view>
 #include <utility>
 
-namespace tyloi {
+namespace tyloi::weights {
+
 namespace {
 using Json = nlohmann::json;
 
@@ -140,10 +141,6 @@ Metadata& Metadata::operator[](std::string_view key) {
         throw std::runtime_error("expected metadata object");
     return std::get<Object>(data_)[std::string(key)];
 }
-
-} // namespace tyloi
-
-namespace tyloi::source {
 namespace {
 
 std::optional<std::string> identifier(std::string_view name) {
@@ -220,13 +217,13 @@ constexpr std::string_view kAssetPrefix = "__mfq_asset__/";
 
 void Assets::add(std::string name, const std::filesystem::path& path) {
     std::error_code asset_error;
-    const auto resolved = canonical_native_path(path, asset_error);
+    const auto resolved = io::canonical_native_path(path, asset_error);
     if (asset_error || !std::filesystem::is_regular_file(resolved, asset_error) || asset_error ||
         std::filesystem::file_size(resolved, asset_error) == 0 || asset_error) {
-        throw std::runtime_error("invalid native HF runtime asset: " + path_to_utf8(path));
+        throw std::runtime_error("invalid native HF runtime asset: " + io::path_to_utf8(path));
     }
     if (inline_.find(name) != inline_.end() || !paths_.emplace(name, resolved).second) {
-        throw std::runtime_error("duplicate native HF runtime asset: " + path_to_utf8(path));
+        throw std::runtime_error("duplicate native HF runtime asset: " + io::path_to_utf8(path));
     }
 }
 
@@ -242,11 +239,11 @@ void Assets::add(std::string name, std::string payload) {
 
 void Assets::add_directory(const std::filesystem::path& directory) {
     std::error_code directory_error;
-    if (!std::filesystem::is_directory(native_path(directory), directory_error) || directory_error)
+    if (!std::filesystem::is_directory(io::native_path(directory), directory_error) || directory_error)
         return;
-    const auto resolved = canonical_native_path(directory, directory_error);
+    const auto resolved = io::canonical_native_path(directory, directory_error);
     if (directory_error) {
-        throw std::runtime_error("cannot resolve native HF runtime asset directory: " + path_to_utf8(directory));
+        throw std::runtime_error("cannot resolve native HF runtime asset directory: " + io::path_to_utf8(directory));
     }
     for (std::filesystem::recursive_directory_iterator iterator(resolved, directory_error), end;
          !directory_error && iterator != end; iterator.increment(directory_error)) {
@@ -254,13 +251,13 @@ void Assets::add_directory(const std::filesystem::path& directory) {
             continue;
         const auto relative = std::filesystem::relative(iterator->path(), resolved, directory_error);
         if (directory_error || relative.empty() || relative.is_absolute() || *relative.begin() == "..") {
-            throw std::runtime_error("invalid native HF runtime asset path: " + path_to_utf8(iterator->path()));
+            throw std::runtime_error("invalid native HF runtime asset path: " + io::path_to_utf8(iterator->path()));
         }
         const auto name = relative.generic_u8string();
         add(std::string(kAssetPrefix) + std::string(name.begin(), name.end()), iterator->path());
     }
     if (directory_error) {
-        throw std::runtime_error("cannot enumerate native HF runtime assets: " + path_to_utf8(resolved));
+        throw std::runtime_error("cannot enumerate native HF runtime assets: " + io::path_to_utf8(resolved));
     }
 }
 
@@ -345,10 +342,9 @@ Metadata parse_json(std::string_view payload, const std::filesystem::path& path)
         throw std::runtime_error("invalid JSON in " + path.string() + ": " + error.what());
     }
 }
+} // namespace tyloi::weights
 
-} // namespace tyloi::source
-
-namespace tyloi {
+namespace tyloi::encoding {
 namespace {
 constexpr char magic[] = "MLXA";
 }
@@ -356,7 +352,7 @@ std::vector<std::byte> MlxAffineLayout::prefix() const {
     auto checked = *this;
     checked.validate();
     const auto payload =
-        tyloi::Metadata{{"shape", shape}, {"bits", bits}, {"group_size", group_size}, {"scale_dtype", scale_dtype}}
+        weights::Metadata{{"shape", shape}, {"bits", bits}, {"group_size", group_size}, {"scale_dtype", scale_dtype}}
             .dump();
     if (payload.size() > 4088)
         throw std::invalid_argument("MLX affine metadata is too large");
@@ -381,7 +377,7 @@ MlxAffineLayout MlxAffineLayout::parse(const std::byte* bytes, std::size_t size)
     const auto count = prefix_size(bytes, size);
     if (size < count)
         throw std::invalid_argument("truncated MLX affine metadata");
-    const auto config = tyloi::Metadata::parse({reinterpret_cast<const char*>(bytes + 8), count - 8});
+    const auto config = weights::Metadata::parse({reinterpret_cast<const char*>(bytes + 8), count - 8});
     MlxAffineLayout result;
     result.shape = config.at("shape").get<std::vector<std::int64_t>>();
     result.bits = config.at("bits").get<int>();
@@ -392,4 +388,4 @@ MlxAffineLayout MlxAffineLayout::parse(const std::byte* bytes, std::size_t size)
     return result;
 }
 
-} // namespace tyloi
+} // namespace tyloi::encoding

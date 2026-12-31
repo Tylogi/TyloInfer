@@ -21,8 +21,9 @@ struct MiniCPMO45WhisperAttention {
         return result;
     }
 
-    ::tyloi::Tensor forward(::tyloi::Tensor input_value, ::tyloi::Tensor mask_value,
-                            ::tyloi::Tensor* key_cache = nullptr, ::tyloi::Tensor* value_cache = nullptr) const {
+    tyloi::tensor::Tensor forward(tyloi::tensor::Tensor input_value, tyloi::tensor::Tensor mask_value,
+                                  tyloi::tensor::Tensor* key_cache = nullptr,
+                                  tyloi::tensor::Tensor* value_cache = nullptr) const {
         auto input = input_value.dense();
         const int64_t batch = input.size(0);
         const int64_t tokens = input.size(1);
@@ -49,7 +50,7 @@ struct MiniCPMO45WhisperAttention {
             *key_cache = key;
             *value_cache = value;
         }
-        std::optional<::tyloi::DenseTensor> attention_mask = std::nullopt;
+        std::optional<tyloi::tensor::DenseTensor> attention_mask = std::nullopt;
         if (mask_value.defined())
             attention_mask = mask_value.dense().to(query.scalar_type());
         auto attended =
@@ -63,12 +64,12 @@ struct MiniCPMO45WhisperAttention {
 
 struct MiniCPMO45WhisperLayer {
     MiniCPMO45WhisperAttention attention;
-    ::tyloi::Tensor attention_norm_weight, attention_norm_bias;
-    ::tyloi::Tensor final_norm_weight, final_norm_bias;
+    tyloi::tensor::Tensor attention_norm_weight, attention_norm_bias;
+    tyloi::tensor::Tensor final_norm_weight, final_norm_bias;
     tyloi::weights::BiasWeight fc1;
     tyloi::weights::BiasWeight fc2;
     struct State {
-        ::tyloi::Tensor key_cache, value_cache;
+        tyloi::tensor::Tensor key_cache, value_cache;
     };
 
     static MiniCPMO45WhisperLayer load(const tyloi::weights::Loader& weights, int index) {
@@ -84,7 +85,8 @@ struct MiniCPMO45WhisperLayer {
         return result;
     }
 
-    ::tyloi::Tensor forward(::tyloi::Tensor input_value, ::tyloi::Tensor mask, State& state, bool use_cache) const {
+    tyloi::tensor::Tensor forward(tyloi::tensor::Tensor input_value, tyloi::tensor::Tensor mask, State& state,
+                                  bool use_cache) const {
         auto input = input_value.dense();
         auto normalized = minicpmo45_layer_norm(input, attention_norm_weight, attention_norm_bias, 1e-5);
         auto branch = attention
@@ -100,9 +102,9 @@ struct MiniCPMO45WhisperLayer {
 };
 
 struct MiniCPMO45AudioEncoder {
-    ::tyloi::Tensor conv1_weight, conv1_bias, conv2_weight, conv2_bias, position_embedding;
+    tyloi::tensor::Tensor conv1_weight, conv1_bias, conv2_weight, conv2_bias, position_embedding;
     std::vector<MiniCPMO45WhisperLayer> layers;
-    ::tyloi::Tensor final_norm_weight, final_norm_bias;
+    tyloi::tensor::Tensor final_norm_weight, final_norm_bias;
     tyloi::weights::BiasWeight projector1;
     tyloi::weights::BiasWeight projector2;
 
@@ -149,7 +151,7 @@ struct MiniCPMO45AudioEncoder {
     };
 
   private:
-    ::tyloi::DenseTensor convolve(::tyloi::DenseTensor features) const {
+    tyloi::tensor::DenseTensor convolve(tyloi::tensor::DenseTensor features) const {
         const auto& weight1 = conv1_weight.dense();
         const auto& bias1 = conv1_bias.dense();
         const auto& weight2 = conv2_weight.dense();
@@ -161,7 +163,7 @@ struct MiniCPMO45AudioEncoder {
                                                          std::vector<int64_t>{1}, std::vector<int64_t>{1}, 1));
     }
 
-    ::tyloi::DenseTensor project_and_pool(::tyloi::DenseTensor hidden, bool streaming) const {
+    tyloi::tensor::DenseTensor project_and_pool(tyloi::tensor::DenseTensor hidden, bool streaming) const {
         hidden = minicpmo45_layer_norm(hidden, final_norm_weight, final_norm_bias, 1e-5);
         hidden = tyloi::ops::linear(hidden, projector1.weight, projector1.bias).dense();
         hidden = ::tyloi::cuda::relu(hidden);
@@ -174,8 +176,8 @@ struct MiniCPMO45AudioEncoder {
     }
 
   public:
-    ::tyloi::Tensor forward_streaming(::tyloi::Tensor features_value, int64_t prefix_extra_frames,
-                                      int64_t suffix_extra_frames, State& state) const {
+    tyloi::tensor::Tensor forward_streaming(tyloi::tensor::Tensor features_value, int64_t prefix_extra_frames,
+                                            int64_t suffix_extra_frames, State& state) const {
         if (!features_value.defined())
             throw std::runtime_error("MiniCPM-o streaming audio expects [1,80,frames] and "
                                      "non-negative extra-frame counts");
@@ -211,8 +213,8 @@ struct MiniCPMO45AudioEncoder {
         return project_and_pool(hidden, true);
     }
 
-    static std::vector<int64_t> pooled_lengths(::tyloi::Tensor raw_lengths) {
-        auto lengths = raw_lengths.dense().to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
+    static std::vector<int64_t> pooled_lengths(tyloi::tensor::Tensor raw_lengths) {
+        auto lengths = raw_lengths.dense().to(tyloi::tensor::kCPU, tyloi::tensor::kInt64).contiguous();
         const auto* values = lengths.data_ptr<int64_t>();
         std::vector<int64_t> result(static_cast<size_t>(lengths.numel()));
         for (int64_t index = 0; index < lengths.numel(); ++index) {
@@ -221,9 +223,9 @@ struct MiniCPMO45AudioEncoder {
         return result;
     }
 
-    tyloi::StepSequence<::tyloi::Tensor> forward_steps(::tyloi::Tensor features_value,
-                                                       ::tyloi::Tensor raw_lengths_value, State& state,
-                                                       bool use_cache = false) const {
+    tyloi::StepSequence<tyloi::tensor::Tensor> forward_steps(tyloi::tensor::Tensor features_value,
+                                                             tyloi::tensor::Tensor raw_lengths_value, State& state,
+                                                             bool use_cache = false) const {
         if (!features_value.defined() || !raw_lengths_value.defined())
             throw std::runtime_error("MiniCPM-o audio input geometry is invalid");
         const auto& features = features_value.dense();
@@ -239,30 +241,32 @@ struct MiniCPMO45AudioEncoder {
         const auto& position = position_embedding.dense();
         hidden = hidden + position.narrow(0, past, tokens);
         // The official graph compares raw feature lengths with post-convolution positions.
-        auto length_tensor = raw_lengths.to(::tyloi::kCUDA, ::tyloi::kInt64).contiguous();
+        auto length_tensor = raw_lengths.to(tyloi::tensor::kCUDA, tyloi::tensor::kInt64).contiguous();
         auto key_positions = ::tyloi::cuda::arange(
-            past + tokens, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64));
+            past + tokens, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kInt64));
         auto valid_keys = key_positions.unsqueeze(0) < (length_tensor + past).unsqueeze(1);
         auto query_positions = ::tyloi::cuda::arange(
-            past, past + tokens, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64));
+            past, past + tokens,
+            tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kInt64));
         auto chunk_visible =
             key_positions.unsqueeze(0) < ((query_positions / tyloi::models::minicpmo45::audio_chunk_frames + 1) *
                                           tyloi::models::minicpmo45::audio_chunk_frames)
                                              .unsqueeze(1);
         auto visible = valid_keys.unsqueeze(1) & chunk_visible.unsqueeze(0);
-        auto mask = ::tyloi::cuda::zeros({features.size(0), 1, tokens, past + tokens},
-                                         ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32))
+        auto mask = ::tyloi::cuda::zeros(
+                        {features.size(0), 1, tokens, past + tokens},
+                        tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32))
                         .masked_fill(visible.logical_not().unsqueeze(1), -std::numeric_limits<float>::infinity());
         co_yield tyloi::StepState::advanced;
         for (size_t index = 0; index < layers.size(); ++index) {
             hidden = layers[index].forward(hidden, mask, state.layers[index], use_cache).dense();
             co_yield tyloi::StepState::advanced;
         }
-        co_yield ::tyloi::Tensor(project_and_pool(hidden, false));
+        co_yield tyloi::tensor::Tensor(project_and_pool(hidden, false));
     }
 
-    ::tyloi::Tensor forward(::tyloi::Tensor features, ::tyloi::Tensor lengths, State& state,
-                            bool use_cache = false) const {
+    tyloi::tensor::Tensor forward(tyloi::tensor::Tensor features, tyloi::tensor::Tensor lengths, State& state,
+                                  bool use_cache = false) const {
         return tyloi::finish_steps(forward_steps(std::move(features), std::move(lengths), state, use_cache));
     }
 };

@@ -47,7 +47,7 @@ enum class ModelFamily {
 #endif
 };
 
-ModelFamily select_family(const tyloi::ModelGraph& model_graph, tyloi::Device target) {
+ModelFamily select_family(const tyloi::ModelGraph& model_graph, tyloi::tensor::Device target) {
     const auto qwen_family = [&] {
         if (model_graph.backbone == "qwen3_5" || model_graph.backbone == "generic_qwen")
             return ModelFamily::qwen35;
@@ -98,7 +98,7 @@ ModelFamily select_family(const tyloi::ModelGraph& model_graph, tyloi::Device ta
     return ModelFamily::unsupported;
 }
 
-std::string unavailable_reason_for_graph(const tyloi::ModelGraph& model_graph, tyloi::Device target) {
+std::string unavailable_reason_for_graph(const tyloi::ModelGraph& model_graph, tyloi::tensor::Device target) {
     if (target.is_cpu())
         return "CPU execution has no model loader in this build";
     if (target.is_cuda()) {
@@ -121,7 +121,7 @@ std::string unavailable_reason_for_graph(const tyloi::ModelGraph& model_graph, t
 
 namespace tyloi::models {
 
-std::string unavailable_reason(const ModelSource& source, Device target) {
+std::string unavailable_reason(const ModelSource& source, tensor::Device target) {
     try {
         return unavailable_reason_for_graph(graph(source), target);
     } catch (const std::exception& error) {
@@ -130,7 +130,7 @@ std::string unavailable_reason(const ModelSource& source, Device target) {
 }
 
 void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource> source, std::string_view definition,
-          const weights::Loader& weights, LayerPlacementConfig& placement, LoadOptions options) {
+          const weights::Loader& weights, weights::LayerPlacementConfig& placement, LoadOptions options) {
     const auto model_graph = graph(*source);
     const auto family = select_family(model_graph, weights.placement.target);
     const bool cuda_qwen = family == ModelFamily::qwen35 && weights.placement.target.is_cuda();
@@ -210,7 +210,7 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
 }
 
 std::unique_ptr<CausalModel> load(std::shared_ptr<const ModelSource> source, std::string_view definition,
-                                  const weights::Loader& weights, LayerPlacementConfig& placement,
+                                  const weights::Loader& weights, weights::LayerPlacementConfig& placement,
                                   LoadOptions options) {
     std::unique_ptr<CausalModel> owner;
     load(owner, std::move(source), definition, weights, placement, std::move(options));

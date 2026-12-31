@@ -13,7 +13,7 @@ struct Settings {
     void set(const char* name, const char* value);
     ~Settings();
 };
-tyloi::DenseTensor activate(tyloi::DenseTensor gate, tyloi::DenseTensor up, tyloi::ScalarType dtype, float limit);
+tensor::DenseTensor activate(tensor::DenseTensor gate, tensor::DenseTensor up, tensor::ScalarType dtype, float limit);
 } // namespace gguf_combined_contract_detail
 void verify_gguf_combined_contract(tyloi::cuda::Executor& executor);
 } // namespace tyloi::cuda::test

@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 #include "ops_common.cuh"
 #include "engine/backends/cuda/native/matmul_rows.h"
 #include "engine/backends/cuda/native/context.h"
@@ -21,22 +20,22 @@ namespace {
 thread_local std::int64_t preserving_gemm_rows = 0;
 thread_local int preserving_gemm_streams = 1;
 thread_local cublasHandle_t row_pipeline_handle = nullptr;
-cudaDataType_t cuda_data_type(ScalarType type) {
+cudaDataType_t cuda_data_type(tensor::ScalarType type) {
     switch (type) {
-    case kFloat16:
+    case tensor::kFloat16:
         return CUDA_R_16F;
-    case kBFloat16:
+    case tensor::kBFloat16:
         return CUDA_R_16BF;
-    case kFloat32:
+    case tensor::kFloat32:
         return CUDA_R_32F;
-    case kFloat64:
+    case tensor::kFloat64:
         return CUDA_R_64F;
     default:
         throw std::invalid_argument("cuBLAS matmul requires a floating dtype");
     }
 }
 
-std::vector<std::int64_t> matmul_batch_shape(const DenseTensor& left, const DenseTensor& right) {
+std::vector<std::int64_t> matmul_batch_shape(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
     const auto left_rank = static_cast<std::size_t>(left.dim() - 2);
     const auto right_rank = static_cast<std::size_t>(right.dim() - 2);
     const auto rank = std::max(left_rank, right_rank);
@@ -64,7 +63,7 @@ std::vector<std::int64_t> batch_coordinates(std::int64_t linear, std::span<const
     return coordinates;
 }
 
-std::int64_t matmul_batch_offset(const DenseTensor& tensor, std::span<const std::int64_t> output_shape,
+std::int64_t matmul_batch_offset(const tensor::DenseTensor& tensor, std::span<const std::int64_t> output_shape,
                                  std::span<const std::int64_t> coordinates) {
     const auto input_rank = static_cast<std::size_t>(tensor.dim() - 2);
     const auto offset = output_shape.size() - input_rank;
@@ -89,12 +88,12 @@ __global__ void scale_causal_bf16_kernel(const __nv_bfloat16* source, __nv_bfloa
     }
 }
 
-bool matrix_layout_supported(const DenseTensor& tensor) {
+bool matrix_layout_supported(const tensor::DenseTensor& tensor) {
     return (tensor.stride(-1) == 1 && (tensor.size(-2) <= 1 || tensor.stride(-2) >= tensor.size(-1))) ||
            (tensor.stride(-2) == 1 && (tensor.size(-1) <= 1 || tensor.stride(-1) >= tensor.size(-2)));
 }
 
-int matrix_leading_dimension(const DenseTensor& tensor, bool row_major) {
+int matrix_leading_dimension(const tensor::DenseTensor& tensor, bool row_major) {
     const auto minimum = std::max<std::int64_t>(1, tensor.size(row_major ? -1 : -2));
     const auto leading = tensor.size(row_major ? -2 : -1) <= 1 ? minimum : tensor.stride(row_major ? -2 : -1);
     if (leading > std::numeric_limits<int>::max()) {
@@ -105,7 +104,7 @@ int matrix_leading_dimension(const DenseTensor& tensor, bool row_major) {
 
 // Flatten only batches whose addresses form an arithmetic progression. Mixed
 // broadcasting (e.g. [B,1] by [1,H]) keeps the general per-batch path.
-std::optional<std::int64_t> regular_batch_stride(const DenseTensor& tensor,
+std::optional<std::int64_t> regular_batch_stride(const tensor::DenseTensor& tensor,
                                                  const std::vector<std::int64_t>& batch_shape) {
     std::optional<std::int64_t> step;
     std::int64_t extent = 1;
@@ -219,7 +218,7 @@ void submit_parallel_rows(int device, std::int64_t begin, std::int64_t rows, std
     }
 }
 
-DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_source) {
+tensor::DenseTensor matmul(const tensor::DenseTensor& left_source, const tensor::DenseTensor& right_source) {
     left_source.require_dense();
     right_source.require_dense();
     if (!left_source.defined() || !right_source.defined() || !left_source.is_cuda() || !right_source.is_cuda()) {
@@ -289,7 +288,7 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
         return output;
     }
     if (!row_pipeline_handle && preserving_gemm_rows > 8 && rows > preserving_gemm_rows && batches == 1 &&
-        left_row_major && left.scalar_type() != kFloat64) {
+        left_row_major && left.scalar_type() != tensor::kFloat64) {
         auto& parallel = parallel_batch_matmul_context(left.get_device());
         std::lock_guard<std::mutex> lock(parallel.mutex);
         parallel.ready.record(stream);
@@ -318,12 +317,10 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
     }
     const auto left_batch_stride = regular_batch_stride(left, batch_shape);
     const auto right_batch_stride = regular_batch_stride(right, batch_shape);
-    const char* strided_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_STRIDED_BATCH_MATMUL");
-    if (batches > 1 && batches <= std::numeric_limits<int>::max() && left_batch_stride && right_batch_stride &&
-        (strided_disabled == nullptr || strided_disabled[0] != '1')) {
+    if (batches > 1 && batches <= std::numeric_limits<int>::max() && left_batch_stride && right_batch_stride) {
         const float alpha = 1.0f, beta = 0.0f;
         const double alpha64 = 1.0, beta64 = 0.0;
-        const bool fp64 = left.scalar_type() == kFloat64;
+        const bool fp64 = left.scalar_type() == tensor::kFloat64;
         TYLOINFER_NATIVE_CUDA_CHECK(cublasGemmStridedBatchedEx(
             handle, right_operation, left_operation, static_cast<int>(columns), static_cast<int>(rows),
             static_cast<int>(contraction), fp64 ? static_cast<const void*>(&alpha64) : &alpha, right.data_ptr(),
@@ -338,11 +335,10 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
         return output;
     }
 
-    const char* parallel_batch_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_PARALLEL_BATCH_MATMUL");
     cudaStreamCaptureStatus capture_status = cudaStreamCaptureStatusNone;
-    const bool parallel_batch_eligible =
-        !row_pipeline_handle && batches >= static_cast<std::int64_t>(ParallelBatchMatmulContext::kStreams) &&
-        rows >= 32 && (parallel_batch_disabled == nullptr || parallel_batch_disabled[0] != '1');
+    const bool parallel_batch_eligible = !row_pipeline_handle &&
+                                         batches >= static_cast<std::int64_t>(ParallelBatchMatmulContext::kStreams) &&
+                                         rows >= 32;
     if (parallel_batch_eligible) {
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture_status));
     }
@@ -366,7 +362,7 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
                 static_cast<std::byte*>(output.data_ptr()) + batch * rows * columns * output.element_size();
             const auto worker = static_cast<std::size_t>(batch) % ParallelBatchMatmulContext::kStreams;
             const auto worker_handle = parallel.handles[worker].get();
-            if (left.scalar_type() == kFloat64) {
+            if (left.scalar_type() == tensor::kFloat64) {
                 const double alpha = 1.0;
                 const double beta = 0.0;
                 TYLOINFER_NATIVE_CUDA_CHECK(
@@ -404,7 +400,7 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
             static_cast<const std::byte*>(right.data_ptr()) + right_offset * right.element_size();
         auto* output_pointer =
             static_cast<std::byte*>(output.data_ptr()) + batch * rows * columns * output.element_size();
-        if (left.scalar_type() == kFloat64) {
+        if (left.scalar_type() == tensor::kFloat64) {
             const double alpha = 1.0;
             const double beta = 0.0;
             TYLOINFER_NATIVE_CUDA_CHECK(
@@ -429,7 +425,7 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
     return output;
 }
 
-DenseTensor bmm(const DenseTensor& left, const DenseTensor& right) {
+tensor::DenseTensor bmm(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
     left.require_dense();
     right.require_dense();
     if (left.dim() != 3 || right.dim() != 3 || left.size(0) != right.size(0)) {
@@ -438,14 +434,16 @@ DenseTensor bmm(const DenseTensor& left, const DenseTensor& right) {
     return matmul(left, right);
 }
 
-DenseTensor baddbmm(const DenseTensor& input, const DenseTensor& left, const DenseTensor& right) {
+tensor::DenseTensor baddbmm(const tensor::DenseTensor& input, const tensor::DenseTensor& left,
+                            const tensor::DenseTensor& right) {
     input.require_dense();
     left.require_dense();
     right.require_dense();
     return input + bmm(left, right);
 }
 
-DenseTensor linear(const DenseTensor& input, const DenseTensor& weight, const std::optional<DenseTensor>& bias) {
+tensor::DenseTensor linear(const tensor::DenseTensor& input, const tensor::DenseTensor& weight,
+                           const std::optional<tensor::DenseTensor>& bias) {
     input.require_dense();
     weight.require_dense();
     if (bias)
@@ -458,10 +456,12 @@ DenseTensor linear(const DenseTensor& input, const DenseTensor& weight, const st
     return output;
 }
 
-DenseTensor scaled_dot_product_attention(const DenseTensor& query_source, const DenseTensor& key_source,
-                                         const DenseTensor& value_source, const std::optional<DenseTensor>& mask,
-                                         double dropout, bool causal, const std::optional<double>& scale,
-                                         bool enable_grouped_query_attention) {
+tensor::DenseTensor scaled_dot_product_attention(const tensor::DenseTensor& query_source,
+                                                 const tensor::DenseTensor& key_source,
+                                                 const tensor::DenseTensor& value_source,
+                                                 const std::optional<tensor::DenseTensor>& mask, double dropout,
+                                                 bool causal, const std::optional<double>& scale,
+                                                 bool enable_grouped_query_attention) {
     query_source.require_dense();
     key_source.require_dense();
     value_source.require_dense();
@@ -478,17 +478,16 @@ DenseTensor scaled_dot_product_attention(const DenseTensor& query_source, const 
     }
     // Bound score storage to one query tile. Each tile still uses GEMM and the
     // existing dtype-specific softmax, preserving reduced-precision semantics.
-    const char* tiled_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_TILED_SDPA");
     if (query_source.dim() == 4 && query_source.size(-2) > 128 && key_source.size(0) == query_source.size(0) &&
-        value_source.size(0) == query_source.size(0) && (tiled_disabled == nullptr || tiled_disabled[0] != '1')) {
+        value_source.size(0) == query_source.size(0)) {
         auto shape = query_source.sizes().vec();
         shape.back() = value_source.size(-1);
         auto output = empty(shape, query_source.options());
         for (std::int64_t begin = 0; begin < query_source.size(-2); begin += 128) {
             const auto length = std::min<std::int64_t>(128, query_source.size(-2) - begin);
-            std::optional<DenseTensor> local_mask = mask;
+            std::optional<tensor::DenseTensor> local_mask = mask;
             if (causal) {
-                const auto indices = TensorOptions{}.dtype(kInt64).device(query_source.device());
+                const auto indices = tensor::TensorOptions{}.dtype(tensor::kInt64).device(query_source.device());
                 local_mask = arange(key_source.size(-2), indices).unsqueeze(0) <=
                              (arange(length, indices) + begin).unsqueeze(-1);
             } else if (mask && mask->dim() >= 2 && mask->size(-2) > 1) {
@@ -525,11 +524,9 @@ DenseTensor scaled_dot_product_attention(const DenseTensor& query_source, const 
     auto scores = matmul(query, key.transpose(-2, -1));
     if (grouped_view)
         scores = scores.reshape({scores.size(0), query_source.size(1), query_source.size(-2), key_source.size(-2)});
-    const char* fused_causal_scale_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_FUSED_CAUSAL_SCALE");
-    const bool fused_causal_scale = causal && !mask.has_value() && scores.scalar_type() == kBFloat16 &&
+    const bool fused_causal_scale = causal && !mask.has_value() && scores.scalar_type() == tensor::kBFloat16 &&
                                     scores.is_contiguous() && scores.dim() >= 2 && scores.size(-2) > 0 &&
-                                    scores.size(-1) > 0 &&
-                                    (fused_causal_scale_disabled == nullptr || fused_causal_scale_disabled[0] != '1');
+                                    scores.size(-1) > 0;
     if (fused_causal_scale) {
         auto fused_scores = empty(scores.sizes(), scores.options());
         const auto [blocks, threads] = launch_geometry(scores.numel());
@@ -546,12 +543,14 @@ DenseTensor scaled_dot_product_attention(const DenseTensor& query_source, const 
         if (mask.has_value()) {
             throw std::invalid_argument("attention cannot combine explicit and causal masks");
         }
-        auto rows = arange(scores.size(-2), TensorOptions{}.dtype(kInt64).device(scores.device())).unsqueeze(-1);
-        auto columns = arange(scores.size(-1), TensorOptions{}.dtype(kInt64).device(scores.device())).unsqueeze(0);
+        auto rows = arange(scores.size(-2), tensor::TensorOptions{}.dtype(tensor::kInt64).device(scores.device()))
+                        .unsqueeze(-1);
+        auto columns =
+            arange(scores.size(-1), tensor::TensorOptions{}.dtype(tensor::kInt64).device(scores.device())).unsqueeze(0);
         scores = where(columns <= rows, scores, -std::numeric_limits<double>::infinity());
     } else if (mask.has_value()) {
         auto selected = mask->to(scores.device());
-        if (selected.scalar_type() == kBool) {
+        if (selected.scalar_type() == tensor::kBool) {
             scores = where(selected, scores, -std::numeric_limits<double>::infinity());
         } else {
             scores = scores + selected.to(scores.scalar_type());

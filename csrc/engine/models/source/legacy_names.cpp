@@ -16,7 +16,7 @@
 namespace tyloi::models {
 namespace {
 
-using json = tyloi::Metadata;
+using json = tyloi::weights::Metadata;
 
 std::string identity(std::string_view value) {
     std::string result(value);
@@ -521,9 +521,10 @@ void add_glm5_hf_aliases(Names& result, const json& config, const std::unordered
             continue;
         auto value = std::string(canonical_suffix->second);
         if (stored_suffix == "self_attn.o_proj.weight") {
-            const bool linear = !predictor && layer_types && layer_types->is_array() &&
-                                source_layer < static_cast<std::int64_t>(layer_types->elements().size()) &&
-                                layer_types->at(static_cast<std::size_t>(source_layer)).get<std::string>() == "linear_attention";
+            const bool linear =
+                !predictor && layer_types && layer_types->is_array() &&
+                source_layer < static_cast<std::int64_t>(layer_types->elements().size()) &&
+                layer_types->at(static_cast<std::size_t>(source_layer)).get<std::string>() == "linear_attention";
             value = linear ? "linear_attention.output.weight" : "attention.output.weight";
         }
         add(std::string(predictor ? "predictor.block." : "model.block.") + std::to_string(layer_index) + "." + value,

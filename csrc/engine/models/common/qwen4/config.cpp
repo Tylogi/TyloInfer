@@ -16,9 +16,9 @@ ops::MoeRouting Qwen4Config::routing() const {
 }
 
 namespace {
-using Metadata = tyloi::Metadata;
+using Metadata = tyloi::weights::Metadata;
 
-bool dense_family(const Metadata& outer, const Metadata& text, Qwen4Family family) {
+bool dense_family(const weights::Metadata& outer, const weights::Metadata& text, Qwen4Family family) {
     const auto outer_type = outer.value("model_type", std::string{});
     if (family == Qwen4Family::qwen4) {
         const bool dense = outer_type == "qwen4" || outer_type == "qwen4_text";
@@ -37,7 +37,7 @@ bool dense_family(const Metadata& outer, const Metadata& text, Qwen4Family famil
 } // namespace
 
 Qwen4Config parse_qwen4_config(std::string_view payload, Qwen4Family family) {
-    const auto outer = Metadata::parse(payload);
+    const auto outer = weights::Metadata::parse(payload);
     const auto& text = outer.contains("text_config") ? outer.at("text_config") : outer;
     const bool dense = dense_family(outer, text, family);
     const auto positive = [&](const char* key) {
@@ -68,7 +68,7 @@ Qwen4Config parse_qwen4_config(std::string_view payload, Qwen4Family family) {
     for (std::int64_t i = 0; i < c.layers; ++i)
         if (c.layer_types[i] != ((i + 1) % c.interval == 0 ? "full_attention" : "linear_attention"))
             throw std::runtime_error("Qwen4 attention schedule disagrees with interval");
-    auto rope = text.value("rope_parameters", Metadata::object());
+    auto rope = text.value("rope_parameters", weights::Metadata::object());
     const auto partial = text.value("partial_rotary_factor", rope.value("partial_rotary_factor", 1.0));
     if (!std::isfinite(partial) || partial <= 0 || partial > 1)
         throw std::runtime_error("invalid Qwen4 rotary fraction");
@@ -139,7 +139,7 @@ Qwen4Config parse_qwen4_config(std::string_view payload, Qwen4Family family) {
                                    text.at("mtp").value("num_hidden_layers", c.predictor_layers) != c.predictor_layers))
         throw std::runtime_error("Qwen4 predictor layer counts disagree");
     c.dedicated_predictor_embeddings = text.value("mtp_use_dedicated_embeddings", false);
-    const auto eos = text.value("eos_token_id", outer.value("eos_token_id", Metadata{}));
+    const auto eos = text.value("eos_token_id", outer.value("eos_token_id", weights::Metadata{}));
     if (!c.ple_layers.empty() && (eos.is_null() || (eos.is_array() && eos.elements().empty())))
         throw std::runtime_error("Qwen4 PLE requires the configured EOS token ID");
     c.eos = eos.is_array()  ? (eos.elements().empty() ? 0 : eos.at(0).get<std::int64_t>())

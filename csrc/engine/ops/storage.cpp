@@ -23,7 +23,7 @@ struct DeviceScope::Impl {
 #if TYLOINFER_HAS_CUDA
     std::optional<cuda::DeviceGuard> guard;
 #endif
-    explicit Impl(Device target) {
+    explicit Impl(tensor::Device target) {
         if (target.is_cpu() && target.index == 0)
             return;
 #if TYLOINFER_HAS_CUDA
@@ -39,54 +39,55 @@ struct DeviceScope::Impl {
         throw std::invalid_argument("unsupported execution device");
     }
 };
-DeviceScope::DeviceScope(Device target) : impl_(std::make_unique<Impl>(target)) {}
+DeviceScope::DeviceScope(tensor::Device target) : impl_(std::make_unique<Impl>(target)) {}
 DeviceScope::~DeviceScope() = default;
 
 #if !TYLOINFER_HAS_CUDA
 namespace {
-const DenseTensor& cpu_view(const Tensor& tensor) {
-    const auto* value = tensor.representation<DenseTensor>();
-    if (!value || !value->defined() || value->is_encoded() || value->device() != Device{DeviceType::cpu, 0})
+const tensor::DenseTensor& cpu_view(const tensor::Tensor& tensor) {
+    const auto* value = tensor.representation<tensor::DenseTensor>();
+    if (!value || !value->defined() || value->is_encoded() ||
+        value->device() != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("view requires a dense CPU:0 tensor");
     return *value;
 }
 } // namespace
 #else
 namespace {
-const DenseTensor& dense(const Tensor& value) {
-    const auto* result = value.representation<DenseTensor>();
+const tensor::DenseTensor& dense(const tensor::Tensor& value) {
+    const auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-DenseTensor& dense(Tensor& value) {
-    auto* result = value.representation<DenseTensor>();
+tensor::DenseTensor& dense(tensor::Tensor& value) {
+    auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
-std::vector<Tensor> owners(std::vector<DenseTensor> values) {
-    std::vector<Tensor> result;
+tensor::Tensor owner(tensor::DenseTensor value) { return std::make_shared<tensor::DenseTensor>(std::move(value)); }
+std::vector<tensor::Tensor> owners(std::vector<tensor::DenseTensor> values) {
+    std::vector<tensor::Tensor> result;
     result.reserve(values.size());
     for (auto& value : values)
         result.push_back(owner(std::move(value)));
     return result;
 }
-void device(Device value) {
+void device(tensor::Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
     if (value.is_cuda())
         (void)cuda::Executor::current();
 }
-void input(const Tensor& value_tensor) {
+void input(const tensor::Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     if (!value.defined())
         throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
-void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
+void compatible(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
     const auto& left = ::tyloi::ops::dense(left_tensor);
     const auto& right = ::tyloi::ops::dense(right_tensor);
     input(left);
@@ -94,7 +95,7 @@ void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
     if (left.device() != right.device())
         throw std::invalid_argument("tensor devices do not match");
 }
-void require_cuda(const Tensor& value_tensor) {
+void require_cuda(const tensor::Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     if (!value.device().is_cuda())
         throw std::invalid_argument("operation requires a CUDA tensor");
@@ -102,7 +103,7 @@ void require_cuda(const Tensor& value_tensor) {
 } // namespace
 #endif
 
-Tensor copy(const Tensor& value_tensor, Device target) {
+tensor::Tensor copy(const tensor::Tensor& value_tensor, tensor::Device target) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal() || (value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::copy(value_tensor, target);
@@ -113,14 +114,15 @@ Tensor copy(const Tensor& value_tensor, Device target) {
     device(target);
     return owner(cuda::ops::copy(value, target));
 #else
-    if (!value_tensor.defined() || value_tensor.is_encoded() || !value_tensor.representation<DenseTensor>() ||
-        value_tensor.device() != Device{DeviceType::cpu, 0} || target != Device{DeviceType::cpu, 0})
+    if (!value_tensor.defined() || value_tensor.is_encoded() || !value_tensor.representation<tensor::DenseTensor>() ||
+        value_tensor.device() != tensor::Device{tensor::DeviceType::cpu, 0} ||
+        target != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("copy requires a dense CPU:0 tensor and CPU:0 target");
     return value_tensor;
 #endif
 }
 
-void copy_into(Tensor destination_tensor, const Tensor& source_tensor) {
+void copy_into(tensor::Tensor destination_tensor, const tensor::Tensor& source_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((destination_tensor.defined() && destination_tensor.device().is_metal()) ||
         (source_tensor.defined() && source_tensor.device().is_metal())) {
@@ -139,7 +141,7 @@ void copy_into(Tensor destination_tensor, const Tensor& source_tensor) {
 #endif
 }
 
-void copy_state_into(Tensor destination, const Tensor& source) {
+void copy_state_into(tensor::Tensor destination, const tensor::Tensor& source) {
 #if TYLOINFER_HAS_CUDA
     if (destination.is_cuda() && source.is_cuda()) {
         DeviceScope guard(destination.device());
@@ -150,7 +152,7 @@ void copy_state_into(Tensor destination, const Tensor& source) {
     copy_into(std::move(destination), source);
 }
 
-Tensor clone(const Tensor& value_tensor) {
+tensor::Tensor clone(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal())
         return metal::ops::clone(value_tensor);
@@ -164,7 +166,7 @@ Tensor clone(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor zeros(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::Tensor zeros(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
 #if TYLOINFER_HAS_METAL
     if (options.target_device().is_metal())
         return metal::ops::zeros(shape, options);
@@ -177,7 +179,7 @@ Tensor zeros(std::span<const std::int64_t> shape, const TensorOptions& options) 
 #endif
 }
 
-Tensor empty(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::Tensor empty(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
 #if TYLOINFER_HAS_METAL
     if (options.target_device().is_metal())
         return metal::ops::empty(shape, options);
@@ -190,7 +192,7 @@ Tensor empty(std::span<const std::int64_t> shape, const TensorOptions& options) 
 #endif
 }
 
-void fill(Tensor& value_tensor, double fill_value) {
+void fill(tensor::Tensor& value_tensor, double fill_value) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal()) {
         metal::ops::fill(value_tensor, fill_value);
@@ -213,36 +215,36 @@ void fill(Tensor& value_tensor, double fill_value) {
         return;
     }
     switch (value.scalar_type()) {
-    case ScalarType::boolean:
+    case tensor::ScalarType::boolean:
         std::fill_n(value.data_ptr<bool>(), value.numel(), fill_value != 0.0);
         break;
-    case ScalarType::uint8:
+    case tensor::ScalarType::uint8:
         std::fill_n(value.data_ptr<std::uint8_t>(), value.numel(), static_cast<std::uint8_t>(fill_value));
         break;
-    case ScalarType::int8:
+    case tensor::ScalarType::int8:
         std::fill_n(value.data_ptr<std::int8_t>(), value.numel(), static_cast<std::int8_t>(fill_value));
         break;
-    case ScalarType::int16:
+    case tensor::ScalarType::int16:
         std::fill_n(value.data_ptr<std::int16_t>(), value.numel(), static_cast<std::int16_t>(fill_value));
         break;
-    case ScalarType::int32:
+    case tensor::ScalarType::int32:
         std::fill_n(value.data_ptr<std::int32_t>(), value.numel(), static_cast<std::int32_t>(fill_value));
         break;
-    case ScalarType::int64:
+    case tensor::ScalarType::int64:
         std::fill_n(value.data_ptr<std::int64_t>(), value.numel(), static_cast<std::int64_t>(fill_value));
         break;
-    case ScalarType::float16:
+    case tensor::ScalarType::float16:
         std::fill_n(value.data_ptr<std::uint16_t>(), value.numel(),
                     cuda::encode_float16(static_cast<float>(fill_value)));
         break;
-    case ScalarType::bfloat16:
+    case tensor::ScalarType::bfloat16:
         std::fill_n(value.data_ptr<std::uint16_t>(), value.numel(),
                     cuda::encode_bfloat16(static_cast<float>(fill_value)));
         break;
-    case ScalarType::float32:
+    case tensor::ScalarType::float32:
         std::fill_n(value.data_ptr<float>(), value.numel(), static_cast<float>(fill_value));
         break;
-    case ScalarType::float64:
+    case tensor::ScalarType::float64:
         std::fill_n(value.data_ptr<double>(), value.numel(), fill_value);
         break;
     default:
@@ -253,7 +255,7 @@ void fill(Tensor& value_tensor, double fill_value) {
 #endif
 }
 
-Tensor cast(const Tensor& value_tensor, ScalarType type) {
+tensor::Tensor cast(const tensor::Tensor& value_tensor, tensor::ScalarType type) {
     if (value_tensor.defined() && value_tensor.device().is_cpu())
         return cpu::ops::cast(value_tensor, type);
 #if TYLOINFER_HAS_METAL
@@ -266,7 +268,7 @@ Tensor cast(const Tensor& value_tensor, ScalarType type) {
     return owner(cuda::ops::cast(value, type));
 #else
     if (!value_tensor.defined() || value_tensor.is_encoded() || !value_tensor.device().is_cpu() ||
-        value_tensor.device().index != 0 || !value_tensor.representation<DenseTensor>())
+        value_tensor.device().index != 0 || !value_tensor.representation<tensor::DenseTensor>())
         throw std::invalid_argument("operation requires a dense CPU tensor");
     if (value_tensor.scalar_type() != type)
         throw std::invalid_argument("CPU cast conversion is not supported");
@@ -274,7 +276,8 @@ Tensor cast(const Tensor& value_tensor, ScalarType type) {
 #endif
 }
 
-Tensor slice(const Tensor& value_tensor, std::int64_t dim, std::int64_t start, std::int64_t end, std::int64_t step) {
+tensor::Tensor slice(const tensor::Tensor& value_tensor, std::int64_t dim, std::int64_t start, std::int64_t end,
+                     std::int64_t step) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal())
         return metal::ops::slice(value_tensor, dim, start, end, step);
@@ -282,17 +285,18 @@ Tensor slice(const Tensor& value_tensor, std::int64_t dim, std::int64_t start, s
 #if TYLOINFER_HAS_CUDA
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
-    return owner(tyloi::slice(value, dim, start, end, step));
+    return owner(tensor::slice(value, dim, start, end, step));
 #else
-    const auto* value = value_tensor.representation<DenseTensor>();
+    const auto* value = value_tensor.representation<tensor::DenseTensor>();
     if (!value_tensor.defined() || value_tensor.is_encoded() || !value || !value_tensor.device().is_cpu() ||
         value_tensor.device().index != 0)
         throw std::invalid_argument("operation requires a dense CPU tensor");
-    return std::make_shared<DenseTensor>(tyloi::slice(*value, dim, start, end, step));
+    return std::make_shared<tensor::DenseTensor>(tensor::slice(*value, dim, start, end, step));
 #endif
 }
 
-Tensor update_slice(const Tensor& destination, const Tensor& source, std::int64_t dim, std::int64_t start) {
+tensor::Tensor update_slice(const tensor::Tensor& destination, const tensor::Tensor& source, std::int64_t dim,
+                            std::int64_t start) {
     if (!destination.defined() || !source.defined() || destination.is_encoded() || source.is_encoded())
         throw std::invalid_argument("slice update requires defined dense tensors");
     if (destination.device() != source.device() || destination.scalar_type() != source.scalar_type() ||
@@ -318,20 +322,23 @@ Tensor update_slice(const Tensor& destination, const Tensor& source, std::int64_
     return destination;
 }
 
-Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
+tensor::Tensor cat(std::span<const tensor::Tensor> values, std::int64_t dim) {
     if (values.empty())
         throw std::invalid_argument("cat requires at least one tensor");
     for (const auto& value : values)
         if (!value.defined() || value.is_encoded())
             throw std::invalid_argument("cat requires defined dense tensors");
-    std::vector<Tensor> converted;
+    std::vector<tensor::Tensor> converted;
     const auto dtype = values.front().scalar_type();
-    const auto floating = [](ScalarType type) { return type == kFloat16 || type == kBFloat16 || type == kFloat32; };
-    const bool mixed_cpu =
-        values.front().device().is_cpu() &&
-        std::all_of(values.begin(), values.end(), [&](const Tensor& value) { return floating(value.scalar_type()); });
+    const auto floating = [](tensor::ScalarType type) {
+        return type == tensor::kFloat16 || type == tensor::kBFloat16 || type == tensor::kFloat32;
+    };
+    const bool mixed_cpu = values.front().device().is_cpu() &&
+                           std::all_of(values.begin(), values.end(),
+                                       [&](const tensor::Tensor& value) { return floating(value.scalar_type()); });
     if ((values.front().device().is_metal() || mixed_cpu) &&
-        std::any_of(values.begin(), values.end(), [&](const Tensor& value) { return value.scalar_type() != dtype; })) {
+        std::any_of(values.begin(), values.end(),
+                    [&](const tensor::Tensor& value) { return value.scalar_type() != dtype; })) {
         converted.reserve(values.size());
         for (const auto& value : values)
             converted.push_back(cast(value, dtype));
@@ -347,7 +354,7 @@ Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
 #if TYLOINFER_HAS_CUDA
     if (values.empty())
         throw std::invalid_argument("cat requires at least one tensor");
-    std::vector<DenseTensor> dense_values;
+    std::vector<tensor::DenseTensor> dense_values;
     dense_values.reserve(values.size());
     for (const auto& value : values) {
         if (!value.defined())
@@ -364,7 +371,8 @@ Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
 #endif
 }
 
-Tensor index_select(const Tensor& value_tensor, std::int64_t dim, const Tensor& indices_tensor) {
+tensor::Tensor index_select(const tensor::Tensor& value_tensor, std::int64_t dim,
+                            const tensor::Tensor& indices_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (indices_tensor.defined() && indices_tensor.device().is_metal()))
@@ -381,7 +389,8 @@ Tensor index_select(const Tensor& value_tensor, std::int64_t dim, const Tensor& 
 #endif
 }
 
-void index_copy(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_tensor, const Tensor& source_tensor) {
+void index_copy(tensor::Tensor& value_tensor, std::int64_t dim, const tensor::Tensor& indices_tensor,
+                const tensor::Tensor& source_tensor) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal()) {
         metal::ops::index_copy(value_tensor, dim, indices_tensor, source_tensor);
@@ -401,7 +410,7 @@ void index_copy(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_te
 #endif
 }
 
-Tensor transpose(const Tensor& value_tensor, std::int64_t first, std::int64_t second) {
+tensor::Tensor transpose(const tensor::Tensor& value_tensor, std::int64_t first, std::int64_t second) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal())
         return metal::ops::transpose(value_tensor, first, second);
@@ -409,13 +418,13 @@ Tensor transpose(const Tensor& value_tensor, std::int64_t first, std::int64_t se
 #if TYLOINFER_HAS_CUDA
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
-    return owner(tyloi::transpose(value, first, second));
+    return owner(tensor::transpose(value, first, second));
 #else
-    return std::make_shared<DenseTensor>(tyloi::transpose(cpu_view(value_tensor), first, second));
+    return std::make_shared<tensor::DenseTensor>(tensor::transpose(cpu_view(value_tensor), first, second));
 #endif
 }
 
-Tensor contiguous(const Tensor& value_tensor) {
+tensor::Tensor contiguous(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal())
         return metal::ops::contiguous(value_tensor);
@@ -430,7 +439,7 @@ Tensor contiguous(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor reshape(const Tensor& value_tensor, std::span<const std::int64_t> shape) {
+tensor::Tensor reshape(const tensor::Tensor& value_tensor, std::span<const std::int64_t> shape) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal())
         return metal::ops::reshape(value_tensor, shape);
@@ -438,13 +447,13 @@ Tensor reshape(const Tensor& value_tensor, std::span<const std::int64_t> shape) 
 #if TYLOINFER_HAS_CUDA
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
-    return owner(tyloi::reshape(value, shape));
+    return owner(tensor::reshape(value, shape));
 #else
-    return std::make_shared<DenseTensor>(tyloi::reshape(cpu_view(value_tensor), shape));
+    return std::make_shared<tensor::DenseTensor>(tensor::reshape(cpu_view(value_tensor), shape));
 #endif
 }
 
-Tensor expand(const Tensor& value_tensor, std::span<const std::int64_t> shape) {
+tensor::Tensor expand(const tensor::Tensor& value_tensor, std::span<const std::int64_t> shape) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal())
         return metal::ops::expand(value_tensor, shape);
@@ -452,13 +461,13 @@ Tensor expand(const Tensor& value_tensor, std::span<const std::int64_t> shape) {
 #if TYLOINFER_HAS_CUDA
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
-    return owner(tyloi::expand(value, shape));
+    return owner(tensor::expand(value, shape));
 #else
-    return std::make_shared<DenseTensor>(tyloi::expand(cpu_view(value_tensor), shape));
+    return std::make_shared<tensor::DenseTensor>(tensor::expand(cpu_view(value_tensor), shape));
 #endif
 }
 
-Tensor select(const Tensor& value_tensor, std::int64_t dim, std::int64_t index) {
+tensor::Tensor select(const tensor::Tensor& value_tensor, std::int64_t dim, std::int64_t index) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal())
         return metal::ops::select(value_tensor, dim, index);
@@ -466,13 +475,13 @@ Tensor select(const Tensor& value_tensor, std::int64_t dim, std::int64_t index) 
 #if TYLOINFER_HAS_CUDA
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
-    return owner(tyloi::select(value, dim, index));
+    return owner(tensor::select(value, dim, index));
 #else
-    return std::make_shared<DenseTensor>(tyloi::select(cpu_view(value_tensor), dim, index));
+    return std::make_shared<tensor::DenseTensor>(tensor::select(cpu_view(value_tensor), dim, index));
 #endif
 }
 
-Tensor unsqueeze(const Tensor& value_tensor, std::int64_t dim) {
+tensor::Tensor unsqueeze(const tensor::Tensor& value_tensor, std::int64_t dim) {
 #if TYLOINFER_HAS_METAL
     if (value_tensor.defined() && value_tensor.device().is_metal())
         return metal::ops::unsqueeze(value_tensor, dim);
@@ -480,13 +489,13 @@ Tensor unsqueeze(const Tensor& value_tensor, std::int64_t dim) {
 #if TYLOINFER_HAS_CUDA
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
-    return owner(tyloi::unsqueeze(value, dim));
+    return owner(tensor::unsqueeze(value, dim));
 #else
-    return std::make_shared<DenseTensor>(tyloi::unsqueeze(cpu_view(value_tensor), dim));
+    return std::make_shared<tensor::DenseTensor>(tensor::unsqueeze(cpu_view(value_tensor), dim));
 #endif
 }
 
-Tensor tensor(std::span<const float> values, Device target) {
+tensor::Tensor tensor(std::span<const float> values, tensor::Device target) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
         return metal::ops::tensor(values, target);
@@ -495,19 +504,19 @@ Tensor tensor(std::span<const float> values, Device target) {
     device(target);
     return owner(cuda::ops::tensor(values, target));
 #else
-    if (target != Device{DeviceType::cpu, 0})
+    if (target != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("tensor requires CPU:0 or a compiled device");
     if (values.size() > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
         throw std::overflow_error("tensor extent exceeds int64 limit");
     auto result = cpu::ops::empty(std::array{static_cast<std::int64_t>(values.size())},
-                                  TensorOptions().dtype(kFloat32).device(target));
+                                  tensor::TensorOptions().dtype(tensor::kFloat32).device(target));
     if (!values.empty())
         std::memcpy(result.dense().data_ptr(), values.data(), result.nbytes());
     return result;
 #endif
 }
 
-Tensor tensor(std::span<const std::int32_t> values, Device target) {
+tensor::Tensor tensor(std::span<const std::int32_t> values, tensor::Device target) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
         return metal::ops::tensor(values, target);
@@ -516,19 +525,19 @@ Tensor tensor(std::span<const std::int32_t> values, Device target) {
     device(target);
     return owner(cuda::ops::tensor(values, target));
 #else
-    if (target != Device{DeviceType::cpu, 0})
+    if (target != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("tensor requires CPU:0 or a compiled device");
     if (values.size() > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
         throw std::overflow_error("tensor extent exceeds int64 limit");
     auto result = cpu::ops::empty(std::array{static_cast<std::int64_t>(values.size())},
-                                  TensorOptions().dtype(kInt32).device(target));
+                                  tensor::TensorOptions().dtype(tensor::kInt32).device(target));
     if (!values.empty())
         std::memcpy(result.dense().data_ptr(), values.data(), result.nbytes());
     return result;
 #endif
 }
 
-Tensor tensor(std::span<const std::int64_t> values, Device target) {
+tensor::Tensor tensor(std::span<const std::int64_t> values, tensor::Device target) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
         return metal::ops::tensor(values, target);
@@ -537,19 +546,19 @@ Tensor tensor(std::span<const std::int64_t> values, Device target) {
     device(target);
     return owner(cuda::ops::tensor(values, target));
 #else
-    if (target != Device{DeviceType::cpu, 0})
+    if (target != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("tensor requires CPU:0 or a compiled device");
     if (values.size() > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
         throw std::overflow_error("tensor extent exceeds int64 limit");
     auto result = cpu::ops::empty(std::array{static_cast<std::int64_t>(values.size())},
-                                  TensorOptions().dtype(kInt64).device(target));
+                                  tensor::TensorOptions().dtype(tensor::kInt64).device(target));
     if (!values.empty())
         std::memcpy(result.dense().data_ptr(), values.data(), result.nbytes());
     return result;
 #endif
 }
 
-Tensor tensor(std::span<const std::uint8_t> values, Device target) {
+tensor::Tensor tensor(std::span<const std::uint8_t> values, tensor::Device target) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
         return metal::ops::tensor(values, target);
@@ -558,19 +567,19 @@ Tensor tensor(std::span<const std::uint8_t> values, Device target) {
     device(target);
     return owner(cuda::ops::tensor(values, target));
 #else
-    if (target != Device{DeviceType::cpu, 0})
+    if (target != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("tensor requires CPU:0 or a compiled device");
     if (values.size() > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
         throw std::overflow_error("tensor extent exceeds int64 limit");
     auto result = cpu::ops::empty(std::array{static_cast<std::int64_t>(values.size())},
-                                  TensorOptions().dtype(kUInt8).device(target));
+                                  tensor::TensorOptions().dtype(tensor::kUInt8).device(target));
     if (!values.empty())
         std::memcpy(result.dense().data_ptr(), values.data(), result.nbytes());
     return result;
 #endif
 }
 
-Tensor arange(std::int64_t first, std::int64_t last, Device target) {
+tensor::Tensor arange(std::int64_t first, std::int64_t last, tensor::Device target) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
         return metal::ops::arange(first, last, target);
@@ -579,20 +588,20 @@ Tensor arange(std::int64_t first, std::int64_t last, Device target) {
     device(target);
     return owner(cuda::ops::arange(first, last, target));
 #else
-    if (target != Device{DeviceType::cpu, 0})
+    if (target != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("arange requires CPU:0 or a compiled device");
     const auto count = last > first ? static_cast<std::uint64_t>(last) - static_cast<std::uint64_t>(first) : 0;
     if (count > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         throw std::overflow_error("arange extent exceeds int64 limit");
-    auto result =
-        cpu::ops::empty(std::array{static_cast<std::int64_t>(count)}, TensorOptions().dtype(kInt64).device(target));
+    auto result = cpu::ops::empty(std::array{static_cast<std::int64_t>(count)},
+                                  tensor::TensorOptions().dtype(tensor::kInt64).device(target));
     if (count)
         std::iota(result.dense().data_ptr<std::int64_t>(), result.dense().data_ptr<std::int64_t>() + count, first);
     return result;
 #endif
 }
 
-Tensor full(std::span<const std::int64_t> shape, std::int64_t value, Device target) {
+tensor::Tensor full(std::span<const std::int64_t> shape, std::int64_t value, tensor::Device target) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
         return metal::ops::full(shape, value, target);
@@ -601,16 +610,16 @@ Tensor full(std::span<const std::int64_t> shape, std::int64_t value, Device targ
     device(target);
     return owner(cuda::ops::full(shape, value, target));
 #else
-    if (target != Device{DeviceType::cpu, 0})
+    if (target != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("full requires CPU:0 or a compiled device");
-    auto result = cpu::ops::empty(shape, TensorOptions().dtype(kInt64).device(target));
+    auto result = cpu::ops::empty(shape, tensor::TensorOptions().dtype(tensor::kInt64).device(target));
     if (result.numel())
         std::fill_n(result.dense().data_ptr<std::int64_t>(), result.numel(), value);
     return result;
 #endif
 }
 
-Tensor from_blob(void* data, std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::Tensor from_blob(void* data, std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
 #if TYLOINFER_HAS_METAL
     if (options.target_device().is_metal())
         throw std::invalid_argument("Metal from_blob cannot borrow external storage; use tensor or copy");
@@ -619,22 +628,22 @@ Tensor from_blob(void* data, std::span<const std::int64_t> shape, const TensorOp
     device(options.target_device());
     return owner(cuda::ops::from_blob(data, shape, options));
 #else
-    if (options.target_device() != Device{DeviceType::cpu, 0})
+    if (options.target_device() != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("from_blob requires CPU:0 or a compiled device");
-    auto view = make_contiguous_view(data, shape, options.scalar_type(), options.target_device());
+    auto view = tensor::make_contiguous_view(data, shape, options.scalar_type(), options.target_device());
     const auto bytes = view.nbytes();
     if (bytes && !data)
         throw std::invalid_argument("from_blob requires data for a nonempty view");
-    auto storage = std::make_shared<TensorStorage>();
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->base = data;
     storage->bytes = bytes;
     storage->device = options.target_device();
     storage->pinned = options.pinned();
-    return Tensor{DenseTensor(std::move(storage), view)};
+    return tensor::Tensor{tensor::DenseTensor(std::move(storage), view)};
 #endif
 }
 
-Tensor cast(const Tensor& value_tensor, ScalarType type, Device target) {
+tensor::Tensor cast(const tensor::Tensor& value_tensor, tensor::ScalarType type, tensor::Device target) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) || target.is_metal()) {
         if (!value_tensor.defined() || value_tensor.is_encoded())
@@ -654,14 +663,14 @@ Tensor cast(const Tensor& value_tensor, ScalarType type, Device target) {
 #endif
 }
 
-std::vector<Tensor> chunk(const Tensor& value_tensor, std::int64_t count, std::int64_t dim) {
+std::vector<tensor::Tensor> chunk(const tensor::Tensor& value_tensor, std::int64_t count, std::int64_t dim) {
 #if TYLOINFER_HAS_CUDA
 #if TYLOINFER_HAS_METAL
     if (!(value_tensor.defined() && value_tensor.device().is_metal())) {
 #endif
         const auto& value = ::tyloi::ops::dense(value_tensor);
         input(value);
-        return owners(tyloi::chunk(value, count, dim));
+        return owners(tensor::chunk(value, count, dim));
 #if TYLOINFER_HAS_METAL
     }
 #endif
@@ -677,7 +686,7 @@ std::vector<Tensor> chunk(const Tensor& value_tensor, std::int64_t count, std::i
         throw std::out_of_range("tensor dimension is out of range");
     const auto extent = value_tensor.size(dim);
     const auto width = extent / count + (extent % count != 0);
-    std::vector<Tensor> result;
+    std::vector<tensor::Tensor> result;
     for (std::int64_t first = 0; first < extent;) {
         const auto last = first + std::min(width, extent - first);
         result.push_back(slice(value_tensor, dim, first, last));
@@ -689,14 +698,14 @@ std::vector<Tensor> chunk(const Tensor& value_tensor, std::int64_t count, std::i
 } // namespace tyloi::ops
 
 namespace tyloi {
-Tensor Tensor::relocated(Device target) const {
+tensor::Tensor tensor::Tensor::relocated(tensor::Device target) const {
     if (!impl_)
         return {};
     if (device().is_metal() || target.is_metal())
         return ops::copy(*this, target);
-    if (const auto* value = representation<DenseTensor>()) {
-        return value->defined() && value->device() != target ? ops::copy(*this, target) : Tensor{*value};
+    if (const auto* value = representation<tensor::DenseTensor>()) {
+        return value->defined() && value->device() != target ? ops::copy(*this, target) : tensor::Tensor{*value};
     }
-    return Tensor{impl_->relocated(target)};
+    return tensor::Tensor{impl_->relocated(target)};
 }
 } // namespace tyloi

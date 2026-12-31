@@ -1,7 +1,6 @@
 #include "compact.h"
 #include "adjacent.cuh"
 #include "../linear.h"
-#include "../../../kernel_dispatch_trace.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -605,12 +604,7 @@ void compact_project(CompactFormat format, const void* packed, std::uint64_t str
                         static_cast<const std::uint8_t*>(packed), stride, rows, columns, x, tokens, dest, aligned,
                         nullptr, nullptr, nullptr, 0, 1, false, false);
                     check(cudaGetLastError());
-                    if (dispatch_trace::enabled())
-                        dispatch_trace::record(
-                            stream, "gguf_compact_project",
-                            reinterpret_cast<const void*>(project_compact<Bits, Steps, Tile, ExactTile, T, Output>),
-                            "format=" + std::to_string(int(format)) + " token_tile=" + std::to_string(Tile) +
-                                " decode_reuse=1");
+
                 };
                 switch (tokens) {
                 case 1:
@@ -676,12 +670,7 @@ void compact_project_indexed(CompactFormat format, const std::uint64_t* addresse
                 project_compact<Bits, Steps, Tile, false, T, float, true>
                     <<<grid, 128, 0, stream>>>(nullptr, stride, rows, columns, x, tokens, output, aligned, addresses,
                                                ids, groups, experts, routes, routed_input, preserve_missing);
-                if (dispatch_trace::enabled())
-                    dispatch_trace::record(
-                        stream, "gguf_compact_indexed",
-                        reinterpret_cast<const void*>(project_compact<Bits, Steps, Tile, false, T, float, true>),
-                        "format=" + std::to_string(int(format)) + " token_tile=" + std::to_string(Tile) +
-                            " original_input=1 decode_reuse=1");
+
             };
             switch (tokens) {
             case 1:
@@ -738,8 +727,6 @@ bool try_compact_routed_project(CompactFormat format, const std::uint64_t* addre
                                 float* second_output, bool allow_shared_lookup, bool allow_decoded_input,
                                 bool allow_narrow_rows) {
     if (int(format) < int(CompactFormat::TQ2_T) || int(format) > int(CompactFormat::TQK4))
-        return false;
-    if (const auto* enabled = tyloi::cuda::env_lookup("TYLOINFER_GGUF_COMPACT_ROUTED"); enabled && enabled[0] == '0')
         return false;
     validate(format, stride, rows, columns, tokens);
     const bool paired = second_addresses != nullptr;
@@ -823,15 +810,7 @@ bool try_compact_routed_project(CompactFormat format, const std::uint64_t* addre
                             routes, static_cast<const Q8*>(input), routed_input, output, second_output,
                             preserve_missing);
                         check(cudaGetLastError());
-                        if (dispatch_trace::enabled())
-                            dispatch_trace::record(
-                                stream, "gguf_compact_routed_staged", reinterpret_cast<const void*>(function),
-                                "format=" + std::to_string(int(format)) + " token_tile=" + std::to_string(Tile) +
-                                    " codebook=fp16 rows_per_lane=" + std::to_string(Narrow ? 2 : 1) +
-                                    " row_lanes=" + std::to_string(Narrow ? 8 : 16) +
-                                    " paired=" + std::to_string(Paired) + " shared_lookup=" + std::to_string(Shared) +
-                                    " decoded_input=" + std::to_string(Decoded) +
-                                    " shared_bytes=" + std::to_string(shared));
+
                         return true;
                     };
                     // Each staged narrow lane now owns two rows. Account for
@@ -871,14 +850,7 @@ bool try_compact_routed_project(CompactFormat format, const std::uint64_t* addre
                         addresses, second_addresses, stride, second_stride, experts, rows, columns, ids, groups, slots,
                         routes, static_cast<const Q8*>(input), routed_input, output, second_output, preserve_missing);
                     check(cudaGetLastError());
-                    if (dispatch_trace::enabled())
-                        dispatch_trace::record(
-                            stream, "gguf_compact_routed", reinterpret_cast<const void*>(function),
-                            "format=" + std::to_string(int(format)) + " token_tile=" + std::to_string(Tile) +
-                                " k_groups=2 codebook=fp16 row_lanes=" + std::to_string(Narrow ? 8 : 16) +
-                                " paired=" + std::to_string(Paired) + " shared_lookup=" + std::to_string(Shared) +
-                                " factored_scale=" + std::to_string(Tile == 1) +
-                                " group_metadata=" + std::to_string(Tile != 1 || GroupedM1));
+
                     return true;
                 };
                 const auto run = [&]<bool GroupedM1>() {

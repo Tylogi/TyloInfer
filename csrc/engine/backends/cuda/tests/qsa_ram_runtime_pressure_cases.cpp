@@ -4,11 +4,11 @@
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
+#include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -17,14 +17,17 @@
 namespace qsa_ram_runtime {
 
 void pressure(const std::string& directory) {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "16");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", std::to_string(1 << 20));
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(7 << 20));
-    setting("TYLOINFER_QSA_TQ_DIRECTORY", directory);
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
+    tyloi::memory::KvOptions policy;
+    policy.placement = "auto_ssd";
+    policy.ram_limit_set = true;
+    policy.ram_limit = 8 << 20;
+    executor.init_kv(policy, true);
     constexpr int prompt = 8192, heads = 6, kh = 2, width = 63, iw = 4;
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),
-               h = f.dtype(::tyloi::kFloat16);
-    tyloi::cuda::QsaTqCache cache(prompt + 128, heads, kh, width, 1, iw, 64, f, true);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32),
+               h = f.dtype(tyloi::tensor::kFloat16);
+    tyloi::cuda::QsaTqCache cache(prompt + 128, heads, kh, width, 1, iw, 64, f, true, 16, directory);
     const auto pool = [&](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
     float recall_center = .125f;
     const auto append = [&](int start, int count, bool move_query) {
@@ -42,11 +45,12 @@ void pressure(const std::string& directory) {
         }
         auto raw = ::tyloi::cuda::tensor(raw_values, f).reshape({1, count, iw}),
              iq = ::tyloi::cuda::tensor(iq_values, f).reshape({1, count, 1, iw});
-        auto positions = ::tyloi::cuda::arange(start, start + count, f.dtype(::tyloi::kInt64)).reshape({1, count});
+        auto positions =
+            ::tyloi::cuda::arange(start, start + count, f.dtype(tyloi::tensor::kInt64)).reshape({1, count});
         auto gate = ::tyloi::cuda::zeros({1, count, heads, width}, h),
              destination = ::tyloi::cuda::empty({count, heads, width}, h);
         auto result = cache.forward(query, values, values, iq, raw, positions, pool, false, gate, destination)
-                          .to(::tyloi::kCPU, ::tyloi::kFloat32)
+                          .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32)
                           .contiguous();
         for (int64_t i = 0; i < result.numel(); ++i)
             if (std::abs(result.data_ptr<float>()[i] - .015625f) > .001f)
@@ -65,12 +69,6 @@ void pressure(const std::string& directory) {
                                  std::to_string(cold.blocks) + " bytes=" + std::to_string(cold.resident_bytes));
     if (cold.resident_bytes > (7 << 20) - (7 << 20) / 64)
         throw std::runtime_error("SSD pressure left no batch margin for fresh KV and hot recalls");
-    {
-        // Preserve the mixed checkpoint but discard any still-valid GPU
-        // staging copies so this recall exercises the SSD-to-RAM path.
-        const auto state = cache.capture_session(prompt + 1);
-        cache.restore_session(*state, true);
-    }
     std::vector<bool> on_ssd;
     {
         const auto state = cache.capture_session(prompt + 1);
@@ -111,9 +109,9 @@ void pressure(const std::string& directory) {
         // Restore the same mixed-precision images for the eager reference.
         // Exercise changing selections and token data, retained graphs,
         // partial/complete blocks and rollback while SSD images remain live.
-        tyloi::cuda::QsaTqCache reference(prompt + 128, heads, kh, width, 1, iw, 64, f, true);
+        const auto reference_stream = mfq_get_stream_from_pool();
         struct Inputs {
-            ::tyloi::DenseTensor q, k, v, iq, raw, pos, gate, out;
+            tyloi::tensor::DenseTensor q, k, v, iq, raw, pos, gate, out;
         };
         std::map<int, Inputs> inputs;
         std::map<std::pair<int, int>, std::unique_ptr<tyloi::cuda::DecodeWindow>> windows;
@@ -124,7 +122,7 @@ void pressure(const std::string& directory) {
             x.v = ::tyloi::cuda::zeros_like(x.k);
             x.iq = ::tyloi::cuda::zeros({1, n, 1, iw}, f);
             x.raw = ::tyloi::cuda::zeros({1, n, iw}, f);
-            x.pos = ::tyloi::cuda::zeros({1, n}, f.dtype(::tyloi::kInt64));
+            x.pos = ::tyloi::cuda::zeros({1, n}, f.dtype(tyloi::tensor::kInt64));
             x.gate = ::tyloi::cuda::full({1, n, heads, width}, .31, h);
             x.out = ::tyloi::cuda::empty({n, heads, width}, h);
         }
@@ -134,9 +132,6 @@ void pressure(const std::string& directory) {
                 cache.truncate(cache.position() - 3);
             const int64_t start = cache.position();
             auto& x = inputs[n];
-            auto state = cache.capture_session(start);
-            reference.reset();
-            reference.restore_session(*state, true);
             std::vector<float> k(n * kh * width), v(k.size()), q(n * heads * width), r(n * iw), iq(n * iw);
             for (std::size_t i = 0; i < k.size(); ++i) {
                 k[i] = .08f * std::sin(float(i) * .13f + iteration);
@@ -156,9 +151,18 @@ void pressure(const std::string& directory) {
             x.raw.copy_(::tyloi::cuda::tensor(r, f).reshape(x.raw.sizes()));
             x.iq.copy_(::tyloi::cuda::tensor(iq, f).reshape(x.iq.sizes()));
             x.pos.copy_(::tyloi::cuda::arange(start, start + n, x.pos.options()).reshape({1, n}));
-            auto expected = reference.forward(x.q, x.k, x.v, x.iq, x.raw, x.pos, pool, false, x.gate)
-                                .to(::tyloi::kCPU, ::tyloi::kFloat32)
-                                .contiguous();
+            const auto expected = [&] {
+                // A separate stream keeps the oracle out of the live cache's RAM pool.
+                const auto state = cache.capture_session(start);
+                TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
+                const MfqCudaStreamGuard guard(reference_stream);
+                tyloi::cuda::QsaTqCache reference(prompt + 128, heads, kh, width, 1, iw, 64, f, true, 16,
+                                                  directory + "/reference");
+                reference.restore_session(*state, true);
+                return reference.forward(x.q, x.k, x.v, x.iq, x.raw, x.pos, pool, false, x.gate)
+                    .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32)
+                    .contiguous();
+            }();
             const int kind = cache.device_graph_kind(n);
             if (!kind)
                 throw std::runtime_error("SSD disabled its prepared device work");
@@ -176,7 +180,7 @@ void pressure(const std::string& directory) {
                 throw std::runtime_error("SSD QSA graph submission count changed");
             window->run();
             cache.advance_graph(n);
-            auto actual = x.out.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+            auto actual = x.out.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
             double error = 0, energy = 0, maximum = 0;
             for (int64_t i = 0; i < actual.numel(); ++i) {
                 const double a = actual.data_ptr<float>()[i], b = expected.data_ptr<float>()[i], d = a - b;
@@ -192,7 +196,6 @@ void pressure(const std::string& directory) {
             ++iteration;
         }
         cache.wait();
-        reference.wait();
         std::cout << "QSA RAM/SSD M1..8 host_mode=" << host_mode
                   << " nonconstant Graph/eager parity, retained graphs and rollback PASS\n";
     }
@@ -201,7 +204,6 @@ void pressure(const std::string& directory) {
     cache.wait();
     if (cache.stats().blocks || cache.position() != 3)
         throw std::runtime_error("RAM/SSD reset retained an old logical block");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
     std::cout << "QSA RAM runtime 8192-token pressure16->8->4, session SSD, changed indexer query, hot promotion and "
                  "reset PASS\n";
 }

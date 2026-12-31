@@ -16,13 +16,13 @@ class VerificationReadout {
     VerificationReadout& operator=(const VerificationReadout&) = delete;
     static VerificationReadout* current() noexcept { return current_; }
     std::int64_t rows() const noexcept { return rows_; }
-    void append(Tensor packet) { packets_.push_back(std::move(packet)); }
-    const std::vector<Tensor>& packets() const noexcept { return packets_; }
+    void append(tensor::Tensor packet) { packets_.push_back(std::move(packet)); }
+    const std::vector<tensor::Tensor>& packets() const noexcept { return packets_; }
 
   private:
     std::int64_t rows_;
     VerificationReadout* previous_;
-    std::vector<Tensor> packets_;
+    std::vector<tensor::Tensor> packets_;
     inline static thread_local VerificationReadout* current_ = nullptr;
 };
 

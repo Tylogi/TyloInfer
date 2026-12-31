@@ -1,7 +1,6 @@
 #include "memory.h"
 #include "context.h"
 #include "device.h"
-#include "env.h"
 #include "engine/error.h"
 #include "engine/memory/host.h"
 #include "engine/memory/parallel.h"
@@ -14,7 +13,6 @@
 #include <thread>
 #include <stdexcept>
 #include <atomic>
-#include <chrono>
 #include <limits>
 #include <cstdio>
 #include <string>
@@ -28,28 +26,6 @@ thread_local unsigned pinned_reclaim_pauses = 0;
 thread_local bool pinned_reclaim_running = false;
 std::atomic_size_t pinned_live{0}, pinned_proven{std::numeric_limits<std::size_t>::max()};
 constexpr auto unknown_pinned_budget = std::numeric_limits<std::size_t>::max();
-struct PinnedAllocationTrace {
-    using Clock = std::chrono::steady_clock;
-    static bool enabled() {
-        static const bool value = env_flag("TYLOINFER_TRACE_HOST_ALLOCATION", false);
-        return value;
-    }
-    std::size_t bytes, live;
-    const char* role;
-    Clock::time_point started;
-    explicit PinnedAllocationTrace(std::size_t size, const char* name)
-        : bytes(size), live(enabled() ? pinned_live.load(std::memory_order_relaxed) : 0), role(name),
-          started(enabled() ? Clock::now() : Clock::time_point{}) {}
-    ~PinnedAllocationTrace() {
-        if (!enabled())
-            return;
-        const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
-        if (ms >= 1.0)
-            std::fprintf(stderr,
-                         "native_host_allocation role=%s bytes=%zu live_before=%zu live_after=%zu elapsed_ms=%.3f\n",
-                         role ? role : "storage", bytes, live, pinned_live.load(std::memory_order_relaxed), ms);
-    }
-};
 } // namespace
 PinnedAllocationScope::PinnedAllocationScope(int device, cudaStream_t stream,
                                              std::function<std::size_t(std::size_t)> reclaim)
@@ -98,7 +74,7 @@ cudaError_t register_upload(void** destination, std::size_t bytes) {
     (void)madvise(base, bytes, MADV_HUGEPAGE);
     std::atomic<bool> failed{false};
     const auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
-    host_parallel_for(0, 1 + (bytes - 1) / grain, 1, int(threads), [&](auto first, auto end) {
+    memory::host_parallel_for(0, 1 + (bytes - 1) / grain, 1, int(threads), [&](auto first, auto end) {
         const auto offset = std::size_t(first) * grain;
         const auto length = std::min(bytes, std::size_t(end) * grain) - offset;
         if (madvise(static_cast<std::byte*>(base) + offset, length, MADV_POPULATE_WRITE))
@@ -124,7 +100,6 @@ cudaError_t allocate_pinned_host(void** destination, std::size_t bytes, unsigned
         *upload = PinnedHostSource::allocated;
     if (!bytes)
         return cudaSuccess;
-    const PinnedAllocationTrace trace(bytes, role);
     const auto charge = [&] {
         const auto live = pinned_live.fetch_add(bytes, std::memory_order_relaxed) + bytes;
         auto prior = pinned_proven.load(std::memory_order_relaxed);
@@ -211,11 +186,11 @@ void reserve_pinned_workspace(std::size_t required, std::size_t margin,
     }
     const auto after = pinned_memory_budget_stats();
     if (pinned_headroom_shortage(after.live_bytes, after.proven_bytes, required, margin))
-        throw ResourceExhausted("CUDA pinned allocation failed: required_headroom=" + std::to_string(required) +
-                                " safety_margin=" + std::to_string(margin) +
-                                " live_bytes=" + std::to_string(after.live_bytes) +
-                                " proven_budget=" + std::to_string(after.proven_bytes) + " before_state_advance=1");
-    if (released || env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
+        throw engine::ResourceExhausted(
+            "CUDA pinned allocation failed: required_headroom=" + std::to_string(required) +
+            " safety_margin=" + std::to_string(margin) + " live_bytes=" + std::to_string(after.live_bytes) +
+            " proven_budget=" + std::to_string(after.proven_bytes) + " before_state_advance=1");
+    if (released)
         std::fprintf(stderr,
                      "native_pinned_workspace_admission required_bytes=%zu safety_margin_bytes=%zu live_bytes=%zu "
                      "proven_budget_bytes=%zu optional_released_bytes=%zu before_state_advance=1\n",
@@ -264,20 +239,20 @@ HostBuffer::HostBuffer(std::size_t bytes, bool mapped) : bytes_(bytes) {
     const auto flags = mapped ? cudaHostAllocMapped : cudaHostAllocDefault;
     cudaError_t allocation;
     {
-        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_allocate);
+        const memory::TimingScope timing(memory::TimingOperation::host_allocate);
         allocation = allocate_pinned_host(&data_, bytes_, flags, "host_buffer");
     }
     if (pinned_allocation_rejected(allocation)) {
         (void)cudaGetLastError();
         data_ = nullptr;
-        throw ResourceExhausted("CUDA pinned allocation failed: requested=" + std::to_string(bytes_) +
-                                " error=" + cudaGetErrorName(allocation));
+        throw engine::ResourceExhausted("CUDA pinned allocation failed: requested=" + std::to_string(bytes_) +
+                                        " error=" + cudaGetErrorName(allocation));
     }
     TYLOINFER_NATIVE_CUDA_CHECK(allocation);
     {
-        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_retain);
+        const memory::TimingScope timing(memory::TimingOperation::host_retain);
         try {
-            working_set_ = retain_host_working_set(data_, bytes_);
+            working_set_ = memory::retain_host_working_set(data_, bytes_);
         } catch (...) {
             (void)release_pinned_host(data_, bytes_);
             data_ = nullptr;
@@ -306,7 +281,7 @@ HostBuffer& HostBuffer::operator=(HostBuffer&& other) noexcept {
 void HostBuffer::reset() noexcept {
     working_set_.reset();
     if (data_ != nullptr) {
-        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_free);
+        const memory::TimingScope timing(memory::TimingOperation::host_free);
         (void)release_pinned_host(data_, bytes_);
     }
     data_ = nullptr;

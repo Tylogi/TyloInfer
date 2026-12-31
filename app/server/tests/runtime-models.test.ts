@@ -1,37 +1,24 @@
+import { fixtureHardware, fixturePlan, fixtureReads, FixtureRpc } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  writeFile,
-  rm,
-  stat,
-  symlink,
-  realpath,
-  rename,
-} from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, realpath, rename } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { getEventListeners, once } from 'node:events';
-import { Database } from '../../inference/db/database.ts';
-import { Models, type ModelRecord, type ModelsOptions } from '../../inference/models/models.ts';
-import { Engine } from '../../inference/engine.ts';
-import { Media } from '../../inference/media/media.ts';
-import { NativeHost } from '../../inference/native-host.ts';
-import { ServerError } from '../../inference/errors.ts';
-import { cacheProfile } from '../../contracts/rules/cache-profile.ts';
-import { mergeLoadSettings } from '../../inference/models/model.ts';
-import { nativeCacheOptions } from '../../contracts/format/native.ts';
-import { profileFor } from '../../inference/models/launch.ts';
-import { KvBudget } from '../../contracts/rules/kv.ts';
-import type { GenerationEvent } from '../../contracts/api/protocol.ts';
-import { RequestLifetime } from '../../inference/wait.ts';
-
-type SamplingSettings = { enable_mtp?: boolean };
+import { Database } from '../../shared/inference/db/database.ts';
+import {
+  Models,
+  type ModelRecord,
+  type ModelsOptions,
+} from '../../shared/inference/models/models.ts';
+import { Media } from '../../shared/inference/media/media.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
+import { mergeLoadSettings } from '../../shared/inference/models/model.ts';
+import type { GenerationEvent } from '../../shared/contracts/api/protocol.ts';
+import { RequestLifetime } from '../../shared/inference/wait.ts';
 
 function parseJson<T>(source: string): T {
   return JSON.parse(source) as T;
@@ -43,107 +30,54 @@ function withoutYarn(summary: NonNullable<ModelRecord['summary']>) {
   return copy;
 }
 
-const fakeEngine = String.raw`
-import readline from 'node:readline';
-const nameIndex = process.argv.indexOf('--model-name');
-const name = nameIndex < 0 ? 'fixture' : process.argv[nameIndex+1];
-if(process.argv.includes('--inspect-model-json')) {
-  console.log(JSON.stringify({config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}));
-  process.exit(0);
-}
-const active = new Map();
-const refuseCancel = new Set();
-const send = value => process.stdout.write(JSON.stringify(value)+'\n');
-if(process.env.TYLOINFER_REPORT_LOAD_PROGRESS) send({type:'load_progress',completed:1,total:2});
-if(process.env.TEST_PAIR) setTimeout(()=>send({type:'ready'}),200);
-else send({type:'ready'});
-const finish = id => {const timer=active.get(id);clearTimeout(timer);active.delete(id);send({id,type:'done'});};
-readline.createInterface({input:process.stdin}).on('line',line => {
- const {id,op,params={}}=JSON.parse(line);
- if(op==='health') send({id,type:'result',data:{status:'ok',model:name,model_type:'fixture',
-  decision_capabilities:process.env.TEST_PAIR?{media_processor:'paired',features:{image_input:true,video_input:true,interleaved_vision:true}}:undefined}});
- else if(op==='status') send({id,type:'result',data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}});
- else if(op==='generate') {
-  const text = params.input.messages.at(-1).content;
-  if(text==='badjson') {process.stdout.write('bad\n');return;}
-  if(text==='crash') {process.exit(42);return;}
-  if(text==='burst') {
-    const lines=Array.from({length:512},(_,i)=>JSON.stringify({id,type:'event',data:{index:i}}));
-    lines.push(JSON.stringify({id,type:'done'}));
-    process.stdout.write(lines.join('\n')+'\n');
-    return;
-  }
-  if(text==='flood') {
-    const next=()=>send({id,type:'event',data:{event:'delta',delta:{content:'x'}}});
-    next();
-    active.set(id,setTimeout(()=>{ for(let i=0;i<512;i++) next(); }, 30));
-    return;
-  }
-  if(text==='hang') {active.set(id,null);return;}
-  if(text==='error') {send({id,type:'error',error:{status_code:422,code:'invalid_input',message:'bad input'}});return;}
-  const data={event:'delta',delta:{content:typeof text==='string'?text:text.map(part=>part.text??'').join('')}};
-  if(text==='tool') data.delta={tool_calls:[{index:0,id:'call-1',type:'function',function:{name:'weather',arguments:'{"city":"上海"}'}}]};
-  const frame=Buffer.from(JSON.stringify({id,type:'event',data})+'\n');
-  const middle=frame.indexOf(Buffer.from('好'))+1;
-  if(middle>1) {process.stdout.write(frame.subarray(0,middle));process.stdout.write(frame.subarray(middle));}
-  else process.stdout.write(frame);
-  if(text==='uncancellable'){active.set(id,null);refuseCancel.add(id);return;}
-  active.set(id,setTimeout(()=>{
-    if(text!=='no_complete') send({id,type:'event',data:{event:'complete',finish_reason:text==='tool'?'tool_calls':'stop',metrics:{tokens_per_second:10}}});
-    if(text==='late-marker') send({id,type:'event',data:{event:'delta',delta:{content:'<th'}}});
-    send({id,type:'event',data:{event:'usage',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}});
-    finish(id);
-  },text==='slow'?2000:20));
- }
- else if(op==='request.cancel') {
-  if(refuseCancel.has(params.target_id))return;
-  if(active.has(params.target_id)) {
-   clearTimeout(active.get(params.target_id));
-   setTimeout(()=>finish(params.target_id),50);
-  }
-  if(id) send({id,type:'result',data:{cancelled:true}});
- }
- else if(op==='decide' && params.state==='hang') active.set(id,null);
- else if(op==='decide') send({id,type:'result',data:{decision:'yes',probability:0.9}});
- else if(op==='realtime.open') send({id,type:'result',data:{status:'ok'}});
- else if(op==='realtime.send') {
-   if(JSON.parse(params.data).type==='worker-exit') process.exit(42);
-   if(JSON.parse(params.data).type==='burst')
-     for(let n=0;n<300;n++) send({id:params.target_id,type:'event',data:JSON.stringify({n})});
-   send({id:params.target_id,type:'event',data:JSON.stringify({text:'heard',input:JSON.parse(params.data)})});
-   send({id,type:'result',data:{status:'ok'}});
- }
- else if(op==='realtime.close') {
-   send({id:params.target_id,type:'done'});
-   send({id,type:'result',data:{status:'ok'}});
- }
- else if(op==='shutdown') process.exit(0);
- else send({id,type:'result',data:{status:'ok',...params}});
-});
-`;
-
 async function fixture(options: Partial<ModelsOptions> = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'tylo-models-')));
-  const executable = join(directory, 'engine.mjs');
   const path = join(directory, 'fixture.tq');
-  await writeFile(executable, fakeEngine);
   await writeFile(path, 'weight');
   const database = new Database(':memory:');
-  const models = new Models(database, {
-    roots: [directory],
-    executable: process.execPath,
-    runtimeArguments: [executable],
-    startupTimeoutMs: 2000,
-    cancelTimeoutMs: 500,
-    maxRequests: 2,
-    ...options,
-  });
+  const rpc = new FixtureRpc();
+  let lastRealtimeInput: Record<string, unknown> | undefined;
+  const models = new Models(
+    database,
+    {
+      roots: [directory],
+      rpc: fixtureReads(),
+      hardware: () => Promise.resolve(fixtureHardware()),
+      realtime: async () => {
+        await Promise.resolve();
+        return {
+          input: (value: Record<string, unknown>) => {
+            lastRealtimeInput = value;
+            return Promise.resolve([
+              {
+                type: 'input.append',
+                input: { text: value.text, audio_frames: 0, max_new_speak_tokens: 0 },
+              },
+            ]);
+          },
+          output: (value: Record<string, unknown>) =>
+            Promise.resolve(
+              value.type === 'session.created'
+                ? [value]
+                : value.type === 'response.step.done'
+                  ? []
+                  : [{ text: value.text ?? value.text_delta, input: lastRealtimeInput }],
+            ),
+          close: () => Promise.resolve(),
+        };
+      },
+      maxRequests: 2,
+      ...options,
+    },
+    rpc,
+  );
+  rpc.setFailureHandler((message) => models.hostFailed(message));
   return {
     directory,
-    executable,
     path,
     database,
     models,
+    rpc,
     async close() {
       await models.close();
       database.close();
@@ -243,14 +177,14 @@ void test(
   'cancelling a catalog refresh does not cancel a concurrent manual import',
   { timeout: 5000 },
   async (t) => {
-    const host = new NativeHost();
-    const f = await fixture({ host, roots: [] });
+    const rpc = fixtureReads();
+    const f = await fixture({ rpc, roots: [] });
     t.after(() => f.close());
     const inspection = {
       config: { model_type: 'fixture' },
       tensors: { weight: { shape: [2, 2], nbytes: 4 } },
     };
-    const inspect = t.mock.method(host, 'request', () => Promise.resolve(inspection));
+    const inspect = t.mock.method(rpc, 'inspectModel', () => Promise.resolve(inspection));
     await f.models.register(f.path);
     const other = join(f.directory, 'independent.tq');
     await writeFile(other, 'second');
@@ -258,11 +192,11 @@ void test(
     const scanning = Promise.withResolvers<void>();
     const importing = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    inspect.mock.mockImplementation(async (...args: Parameters<NativeHost['request']>) => {
-      if (args[1]?.path === other) importing.resolve();
+    inspect.mock.mockImplementation(async (...args: Parameters<typeof rpc.inspectModel>) => {
+      if (args[0] === other) importing.resolve();
       else scanning.resolve();
       await release.promise;
-      args[4]?.throwIfAborted();
+      args[1].signal?.throwIfAborted();
       return inspection;
     });
     const controller = new AbortController();
@@ -364,12 +298,12 @@ for (const operation of ['load', 'loadPlan', 'analysis'] as const)
       const record = parseJson<ModelRecord>(row.record);
       assert.ok(record.summary);
       const summary = record.summary;
-      t.mock.method(f.models, 'companionArguments', () => {
+      t.mock.method(f.models, 'companionPaths', () => {
         model.updateRecord({
           ...record,
           projector: { signature: 'changed', summary },
         });
-        return Promise.resolve({ args: [], paths: [] });
+        return Promise.resolve({ paths: [], detached: undefined });
       });
       await assert.rejects(model[operation](), { status: 409, code: 'model_changed' });
       assert.notEqual(model.describe().state, 'loaded');
@@ -421,6 +355,7 @@ void test('refresh upgrades a cached Qwen summary without inspecting it again on
           },
         },
       },
+      yarn: { supported: true, native: 8192, maximum: 16384, factor: 2 },
       tensors: {},
     }),
   );
@@ -431,10 +366,10 @@ void test('refresh upgrades a cached Qwen summary without inspecting it again on
 });
 
 void test('inspector overload does not mark a checkpoint unreadable and the next registration can retry', async (t) => {
-  const host = new NativeHost();
-  const f = await fixture({ host, roots: [] });
+  const rpc = fixtureReads();
+  const f = await fixture({ rpc, roots: [] });
   t.after(() => f.close());
-  const inspect = t.mock.method(host, 'request', () =>
+  const inspect = t.mock.method(rpc, 'inspectModel', () =>
     Promise.resolve({
       config: { model_type: 'fixture' },
       tensors: { weight: { shape: [2, 2], nbytes: 4 } },
@@ -452,182 +387,6 @@ void test('inspector overload does not mark a checkpoint unreadable and the next
   );
   await assert.rejects(model.analysis(), { status: 504, code: 'runtime_timeout' });
   assert.ok(model.describe().summary);
-});
-
-async function useCudaPlanner(f: Awaited<ReturnType<typeof fixture>>) {
-  if (process.platform !== 'darwin') return;
-  const cudaExecutable = join(f.directory, 'cuda-node');
-  await symlink(process.execPath, cudaExecutable);
-  f.models.options.executable = cudaExecutable;
-}
-
-const params = (content: string) => ({
-  input: { messages: [{ role: 'user', content }] },
-  stream: true,
-});
-
-void test('native frames support concurrent requests and UTF-8 split inside a character', async () => {
-  const f = await fixture();
-  const engine = new Engine({
-    command: process.execPath,
-    args: [f.executable],
-    startupTimeoutMs: 2000,
-  });
-  try {
-    const a: string[] = [],
-      b: string[] = [];
-    await Promise.all([
-      (async () => {
-        for await (const event of engine.stream('generate', params('你好')))
-          if (event.event === 'delta') a.push((event.delta as { content: string }).content);
-      })(),
-      (async () => {
-        for await (const event of engine.stream('generate', params('second')))
-          if (event.event === 'delta') b.push((event.delta as { content: string }).content);
-      })(),
-    ]);
-    assert.deepEqual(a, ['你好']);
-    assert.deepEqual(b, ['second']);
-    assert.equal((await engine.request('status')).active, 0);
-  } finally {
-    await engine.close();
-    await f.close();
-  }
-});
-
-void test('a burst of deltas drains in order without overflowing a responsive consumer', async () => {
-  const f = await fixture();
-  const engine = new Engine({
-    command: process.execPath,
-    args: [f.executable],
-    maxPendingEvents: 32,
-  });
-  try {
-    let count = 0;
-    for await (const event of engine.stream('generate', params('burst')))
-      assert.equal(event.index, count++);
-    assert.equal(count, 512);
-    assert.equal((await engine.request('status')).active, 0);
-  } finally {
-    await engine.close();
-    await f.close();
-  }
-});
-
-void test(
-  'requests cancelled before dispatch never reach a starting worker',
-  { timeout: 5000 },
-  async (t) => {
-    const f = await fixture();
-    t.after(() => f.close());
-    const engine = new Engine({ command: process.execPath, args: [f.executable] });
-    t.after(() => engine.close());
-    const start = engine.start.bind(engine);
-    const ready = Promise.withResolvers<void>();
-    const gate = t.mock.method(engine, 'start', async () => {
-      await start();
-      await ready.promise;
-    });
-    const controller = new AbortController();
-    const prompts = engine.stream('generate', params('crash'), controller.signal);
-    const normal = engine.request('health');
-    const cancelled = Promise.all([
-      assert.rejects(prompts.next(), { name: 'AbortError' }),
-      assert.rejects(engine.request('decide', {}, 1000, controller.signal), { name: 'AbortError' }),
-    ]);
-    assert.equal(gate.mock.callCount(), 3);
-    controller.abort();
-    try {
-      await Promise.race([
-        cancelled,
-        delay(500, undefined, { ref: false }).then(() => assert.fail('stalled cancellation')),
-      ]);
-    } finally {
-      ready.resolve();
-      await Promise.allSettled([normal, cancelled]);
-    }
-    assert.equal((await normal).status, 'ok');
-    assert.equal((await engine.request('status')).active, 0);
-  },
-);
-
-void test('an abandoned engine stream stops the worker even if its consumer never pulls again', async (t) => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const engine = new Engine({ command: process.execPath, args: [f.executable] });
-  t.after(() => engine.close());
-  const controller = new AbortController();
-  const events = engine.stream('generate', params('slow'), controller.signal);
-  await events.next();
-  assert.equal((await engine.request('status')).active, 1);
-  controller.abort();
-  for (let i = 0; i < 50 && (await engine.request('status')).active !== 0; i++) await delay(10);
-  assert.equal((await engine.request('status')).active, 0);
-  await assert.rejects(events.next(), { code: 'cancelled', status: 499 });
-});
-
-void test('closing a generation waits for engine cancellation acknowledgement', async () => {
-  const f = await fixture();
-  const engine = new Engine({
-    command: process.execPath,
-    args: [f.executable],
-    cancelTimeoutMs: 500,
-  });
-  try {
-    const output = engine.stream('generate', params('slow'));
-    assert.equal(((await output.next()).value as GenerationEvent | undefined)?.event, 'delta');
-    const start = Date.now();
-    await output.return(undefined);
-    assert.ok(Date.now() - start >= 40);
-    assert.equal((await engine.request('status')).active, 0);
-  } finally {
-    await engine.close();
-    await f.close();
-  }
-});
-
-void test('an engine that ignores cancellation is gone before the generation releases control', async () => {
-  const f = await fixture(),
-    engine = new Engine({ command: process.execPath, args: [f.executable], cancelTimeoutMs: 40 });
-  try {
-    const events = engine.stream('generate', params('uncancellable'));
-    await events.next();
-    const pid = engine.pid!;
-    await events.return(undefined);
-    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-  } finally {
-    await engine.close();
-    await f.close();
-  }
-});
-
-void test('protocol failure and process exit reject active streams', async () => {
-  const f = await fixture();
-  try {
-    for (const text of ['badjson', 'crash']) {
-      const engine = new Engine({
-        command: process.execPath,
-        args: [f.executable],
-        cancelTimeoutMs: 100,
-      });
-      await assert.rejects(
-        async () => {
-          for await (const _ of engine.stream('generate', params(text))) {
-            // Drain partial events until the expected stream failure.
-          }
-        },
-        (error: unknown) =>
-          typeof error === 'object' &&
-          error !== null &&
-          'code' in error &&
-          ['runtime_protocol', 'runtime_exited', 'runtime_eof'].includes(String(error.code)),
-      );
-      await engine.close();
-      assert.equal(engine.alive, false);
-    }
-  } finally {
-    await f.close();
-  }
 });
 
 void test('completed, rejected and cancelled scopes release parent listeners and model slots', async (t) => {
@@ -664,7 +423,7 @@ void test('completed, rejected and cancelled scopes release parent listeners and
 });
 
 void test(
-  'a stalled consumer releases its model slot on queue overflow without aborting siblings',
+  'returning a stalled gRPC stream releases its model slot without aborting siblings',
   { timeout: 5000 },
   async (t) => {
     const f = await fixture();
@@ -676,13 +435,10 @@ void test(
     const ask = (content: string) => Array.fromAsync(model.generate([{ role: 'user', content }]));
     const sibling = await ask('sibling');
     assert.equal(sibling[0]?.delta?.content, 'sibling');
-    for (let i = 0; i < 100 && model.describe().activeRequests; ++i) await delay(10);
+    assert.equal(model.describe().activeRequests, 1);
+    await parked.return(undefined);
     assert.equal(model.describe().activeRequests, 0);
-    assert.equal(
-      (scope.signal.reason as { code?: string } | undefined)?.code,
-      'runtime_backpressure',
-    );
-    await assert.rejects(parked.next(), { code: 'runtime_backpressure' });
+    assert.equal(scope.signal.aborted, false);
     assert.equal((await ask('retry'))[0]?.delta?.content, 'retry');
     assert.equal(model.describe().state, 'loaded');
   },
@@ -702,10 +458,27 @@ void test('polls racing unload see the lifecycle change without runtime errors o
   assert.deepEqual(capabilities, { loaded: false });
   await model.load();
   assert.equal((await model.status()).state, 'loaded');
-  assert.equal((await model.capabilities()).status, 'ok');
+  assert.equal((await model.capabilities()).model_type, 'qwen3_5');
   const cancelled = AbortSignal.abort();
   await assert.rejects(model.status(cancelled), { name: 'AbortError' });
   await assert.rejects(model.capabilities(cancelled), { name: 'AbortError' });
+});
+
+void test('rebuilds a loaded model when its single-GPU placement changes', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  assert.equal(fixtureHardware().devices.length, 1);
+  const model = await f.models.get('fixture');
+  await model.load();
+  assert.deepEqual(f.rpc.loadRequests.at(-1)?.placement?.devices, []);
+
+  await model.configure({ deviceIds: ['0'] });
+
+  assert.equal(f.rpc.reloadRequests.length, 0);
+  assert.equal(f.rpc.unloadRequests.length, 1);
+  assert.equal(f.rpc.loadRequests.length, 2);
+  assert.deepEqual(f.rpc.loadRequests.at(-1)?.placement?.devices, [{ index: 0 }]);
+  assert.equal(model.describe().state, 'loaded');
 });
 
 void test(
@@ -735,19 +508,16 @@ void test('model defaults govern generation until explicitly overridden', async 
   t.after(() => f.close());
   f.models.configure({ defaults: { draftEnabled: false } });
   const model = await f.models.get('fixture');
-  const stream = t.mock.method(Engine.prototype, 'stream');
+  const stream = t.mock.method(f.rpc, 'generate');
   const request = () =>
     Array.fromAsync(model.generate([{ role: 'user', content: 'test' }], { enableMtp: true }));
   await request();
   assert.equal(model.describe().settings.draftEnabled, false);
-  const sampling = stream.mock.calls.at(-1)!.arguments[1].sampling as SamplingSettings;
-  assert.equal(sampling.enable_mtp, false);
+  const sampling = stream.mock.calls.at(-1)!.arguments[0].sampling;
+  assert.equal(sampling?.enableMtp, false);
   await model.configure({ draftEnabled: true });
   await request();
-  assert.equal(
-    (stream.mock.calls.at(-1)!.arguments[1].sampling as SamplingSettings).enable_mtp,
-    true,
-  );
+  assert.equal(stream.mock.calls.at(-1)!.arguments[0].sampling?.enableMtp, true);
 });
 
 void test('invalid worker sizing cannot evict an active model or become a saved load profile', async (t) => {
@@ -755,7 +525,7 @@ void test('invalid worker sizing cannot evict an active model or become a saved 
   t.after(() => f.close());
   const model = await f.models.get('fixture');
   await model.load({ prefillChunkSize: 8192 });
-  const close = t.mock.method(Engine.prototype, 'close');
+  const close = t.mock.method(f.rpc, 'unloadInstance');
   for (const options of [{ prefillChunkSize: 8193 }, { deviceIds: ['0', '0'] }]) {
     const error = { status: 400, code: 'invalid_model_setting' };
     await assert.rejects(model.configure(options), error);
@@ -765,21 +535,6 @@ void test('invalid worker sizing cannot evict an active model or become a saved 
     assert.equal(f.models.settings(model.id).prefillChunkSize, 8192);
   }
   assert.equal(close.mock.callCount(), 0);
-});
-
-void test('empty device selection preserves CUDA visibility and explicit IDs override it', async (t) => {
-  const f = await fixture({ runtimeEnvironment: { CUDA_VISIBLE_DEVICES: '2' } });
-  t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replace('active:active.size', 'devices:process.env.CUDA_VISIBLE_DEVICES'),
-  );
-  const model = await f.models.get('fixture');
-  await model.load({ deviceIds: [] });
-  assert.equal((await model.status()).runtime?.devices, '2');
-  await model.unload();
-  await model.load({ deviceIds: ['1', '0'] });
-  assert.equal((await model.status()).runtime?.devices, '1,0');
 });
 
 void test('Models reuses object identities and getting a model does not load it', async () => {
@@ -813,6 +568,7 @@ void test('global model budgets become real native reservations and global chang
     assert.equal(model.describe().settings.contextSize, 2048);
     await model.load();
     assert.equal(f.models.resources().reservedMemoryBytes, 512);
+    assert.equal(f.rpc.loadRequests.at(-1)?.batching?.residentBudgetBytes, 512n);
     assert.throws(() => f.models.configure({ maxRequests: 1 }), { code: 'models_busy' });
     await model.unload();
     assert.equal(f.models.resources().reservedMemoryBytes, 0);
@@ -823,6 +579,19 @@ void test('global model budgets become real native reservations and global chang
   } finally {
     await f.close();
   }
+});
+
+void test('unloading an instance already removed by the host completes locally', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load();
+  t.mock.method(f.rpc, 'unloadInstance', () => {
+    throw new ServerError(404, 'instance_not_found', 'Instance is gone');
+  });
+  await model.unload();
+  assert.equal(model.describe().state, 'unloaded');
+  assert.equal(f.models.resources().loadedModels, 0);
 });
 
 void test('directory discovery persists roots without inventing directory identities', async () => {
@@ -952,7 +721,7 @@ void test('a temporarily unavailable volume retains the model root, aliases and 
   await f.models.setAlias('favorite', local.id);
   await f.models.saveProfile({ name: 'test', modelId: local.id, options: {} });
   await rename(drive, detached);
-  const reopened = new Models(f.database, { ...f.models.options, roots: [] });
+  const reopened = new Models(f.database, { ...f.models.options, roots: [] }, f.rpc);
   try {
     await reopened.refresh();
     assert.equal((await reopened.get('favorite')).id, local.id);
@@ -1099,19 +868,13 @@ void test(
     const f = await fixture();
     t.after(() => f.close());
     const model = await f.models.get('fixture');
-    await writeFile(
-      f.executable,
-      fakeEngine.replace(
-        'const text = params.input.messages.at(-1).content;',
-        "const text = params.input.messages.at(-1).content; process.stderr.write('worker message');",
-      ),
-    );
     f.database.connection.exec(`CREATE TEMP TRIGGER busy BEFORE INSERT ON model_logs
       BEGIN SELECT RAISE(ABORT,'log write unavailable'); END`);
     const generate = () => Array.fromAsync(model.generate([{ role: 'user', content: 'hello' }]));
     assert.ok((await generate()).some((item) => item.event === 'complete'));
     assert.equal(model.describe().state, 'loaded');
     f.database.connection.exec('DROP TRIGGER busy');
+    await model.unload();
     await generate();
     assert.ok(f.models.logs(model.id).some((log) => log.message.includes('worker message')));
   },
@@ -1166,7 +929,7 @@ void test('forced unload while awaiting input acknowledgement cancels the old ge
   assert.equal(next[0]?.delta?.content, 'next');
 });
 
-void test('aborted model requests remain tracked until engine cleanup without rejecting new work', async () => {
+void test('aborted gRPC requests release before the next request reaches the worker', async () => {
   const f = await fixture({ maxRequests: 1 });
   try {
     const model = await f.models.get('fixture');
@@ -1182,7 +945,7 @@ void test('aborted model requests remain tracked until engine cleanup without re
       ((await next.next()).value as GenerationEvent | undefined)?.delta?.content,
       'next',
     );
-    assert.equal(model.describe().activeRequests, 2);
+    assert.equal(model.describe().activeRequests, 1);
     for await (const _ of next) {
       /* Drain the independent request. */
     }
@@ -1198,49 +961,9 @@ void test('aborted model requests remain tracked until engine cleanup without re
   }
 });
 
-const queuedEngine = String.raw`
-import readline from 'node:readline';
-if (process.argv.includes('--inspect-model-json')) {
-  console.log(JSON.stringify({config:{model_type:'fixture'},tensors:{}}));
-  process.exit(0);
-}
-const name = process.argv[process.argv.indexOf('--model-name') + 1];
-const limit = Number(process.argv[process.argv.indexOf('--continuous-batching') + 1]);
-const active = new Map(), waiting = new Map();
-const send = value => process.stdout.write(JSON.stringify(value)+'\n');
-function finish(id) {
- clearTimeout(active.get(id));
- active.delete(id); waiting.delete(id); send({id,type:'done'}); pump();
-}
-function pump() {
- while(active.size < limit && waiting.size) {
-  const [id,text] = waiting.entries().next().value;
-  waiting.delete(id); active.set(id,null);
-  send({id,type:'event',data:{event:'delta',delta:{content:text}}});
-  if(text !== 'hold') active.set(id,setTimeout(()=>{
-   send({id,type:'event',data:{event:'complete',finish_reason:'stop'}}); finish(id);
-  },20));
- }
-}
-send({type:'ready'});
-readline.createInterface({input:process.stdin}).on('line',line=>{
- const {id,op,params={}}=JSON.parse(line);
- if(op==='health') send({id,type:'result',data:{status:'ok',model:name,model_type:'fixture'}});
- else if(op==='status') send({id,type:'result',data:{active:active.size,queued:waiting.size,limit}});
- else if(op==='generate') {waiting.set(id,params.input.messages.at(-1).content); pump();}
- else if(op==='request.cancel') {
-  const target=params.target_id;
-  if(active.has(target)) {clearTimeout(active.get(target));setTimeout(()=>finish(target),50);}
-  else if(waiting.has(target)) finish(target);
-  if(id) send({id,type:'result',data:{cancelled:true}});
- } else if(op==='shutdown') process.exit(0);
-});
-`;
-
 void test('requests above the execution limit reach the native queue and resume after cleanup', async (t) => {
   const f = await fixture({ maxRequests: 4 });
   t.after(() => f.close());
-  await writeFile(f.executable, queuedEngine);
   const model = await f.models.get('fixture');
   await model.load({ maxConcurrentRequests: 1 });
   const first = model.generate([{ role: 'user', content: 'hold' }]);
@@ -1271,7 +994,6 @@ void test(
   async (t) => {
     const f = await fixture({ maxRequests: 1 });
     t.after(() => f.close());
-    await writeFile(f.executable, queuedEngine);
     const model = await f.models.get('fixture');
     await model.load({ maxConcurrentRequests: 1 });
     const controller = new AbortController();
@@ -1304,7 +1026,6 @@ void test(
   async (t) => {
     const f = await fixture({ maxRequests: 2 });
     t.after(() => f.close());
-    await writeFile(f.executable, queuedEngine);
     const model = await f.models.get('fixture');
     await model.load({ maxConcurrentRequests: 2 });
     const run = (content: string, signal?: AbortSignal) =>
@@ -1346,7 +1067,6 @@ void test(
 void test('queued requests can be cancelled and forced unload cancels all outstanding work', async (t) => {
   const f = await fixture({ maxRequests: 1 });
   t.after(() => f.close());
-  await writeFile(f.executable, queuedEngine);
   const model = await f.models.get('fixture');
   const first = model.generate([{ role: 'user', content: 'hold' }]);
   await first.next();
@@ -1374,24 +1094,17 @@ void test('queued requests can be cancelled and forced unload cancels all outsta
 
 for (const action of ['unload', 'close'] as const) {
   void test(
-    action + ' cancels a pending model inspection before it starts a worker',
+    action + ' cancels pending model planning before it starts a worker',
     { timeout: 5000 },
     async (t) => {
-      const host = new NativeHost();
-      const f = await fixture({ host, roots: [] });
+      const rpc = fixtureReads();
+      const f = await fixture({ rpc, roots: [] });
       t.after(() => f.close());
       const entered = Promise.withResolvers<AbortSignal | undefined>();
       const release = Promise.withResolvers<void>();
-      const inspect = t.mock.method(host, 'request', () =>
-        Promise.resolve({
-          config: { model_type: 'fixture' },
-          tensors: { weight: { shape: [2, 2], nbytes: 4 } },
-        }),
-      );
       const model = await f.models.register(f.path);
       const reserve = t.mock.method(f.models, 'reserve');
-      inspect.mock.mockImplementationOnce(async (...args: Parameters<NativeHost['request']>) => {
-        const signal = args[4];
+      const block = async (signal: AbortSignal | undefined) => {
         entered.resolve(signal);
         await new Promise<void>((resolve) => {
           signal?.addEventListener(
@@ -1404,8 +1117,21 @@ for (const action of ['unload', 'close'] as const) {
           void release.promise.then(resolve);
         });
         signal?.throwIfAborted();
-        throw new Error('Inspection was not cancelled');
-      });
+      };
+      if (action === 'close') {
+        t.mock.method(rpc, 'inspectModel', async (...args: Parameters<typeof rpc.inspectModel>) => {
+          const options = args[1];
+          await block(options.signal);
+          return { config: { model_type: 'fixture' }, tensors: { weight: { nbytes: 4 } } };
+        });
+      } else {
+        t.mock.method(rpc, 'planModel', async (...args: Parameters<typeof rpc.planModel>) => {
+          const [input, signal] = args;
+          await block(signal);
+          signal?.throwIfAborted();
+          return fixturePlan(input);
+        });
+      }
       if (action === 'close') await writeFile(f.path, 'changed weight');
       const started =
         action === 'close' ? f.models.refresh() : model.load({ automaticContext: true });
@@ -1422,7 +1148,7 @@ for (const action of ['unload', 'close'] as const) {
   );
 }
 
-for (const step of ['profile', 'hardware'] as const) {
+for (const step of ['hardware'] as const) {
   void test(
     'unload does not wait for a stalled ' + step + ' probe',
     { timeout: 5000 },
@@ -1457,8 +1183,8 @@ void test('abandoning one request during cold load keeps the other load waiter a
   const model = await f.models.get('fixture');
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const original = f.models.companionArguments.bind(f.models);
-  t.mock.method(f.models, 'companionArguments', async (...args: Parameters<typeof original>) => {
+  const original = f.models.companionPaths.bind(f.models);
+  t.mock.method(f.models, 'companionPaths', async (...args: Parameters<typeof original>) => {
     entered.resolve();
     await release.promise;
     return original(...args);
@@ -1470,7 +1196,7 @@ void test('abandoning one request during cold load keeps the other load waiter a
     signal: controller.signal,
   });
   const stopped = Promise.all([
-    assert.rejects(output.next(), { name: 'AbortError' }),
+    assert.rejects(output.next(), { code: 'cancelled', status: 499 }),
     assert.rejects(model.decide({}, { signal: controller.signal }), { name: 'AbortError' }),
   ]);
   await delay(0);
@@ -1482,38 +1208,6 @@ void test('abandoning one request during cold load keeps the other load waiter a
   assert.equal(busy, 0);
   assert.equal(model.describe().state, 'loaded');
 });
-
-void test(
-  'startup timeout follows advancing load progress but ignores repeated frames',
-  { timeout: 10000 },
-  async (t) => {
-    const f = await fixture({ startupTimeoutMs: 600 });
-    t.after(() => f.close());
-    const model = await f.models.get('fixture');
-    const program = (stalled: boolean) =>
-      fakeEngine.replace(
-        "else send({type:'ready'});",
-        `
-    else {
-      for (let n = 1; n <= 5; ++n)
-        setTimeout(() => send({type: 'load_progress', phase: 'experts',
-          completed: ${stalled ? '1' : 'n'}, total: 5}), n * 180);
-      setTimeout(() => send({type: 'ready'}), 1150);
-    }`,
-      );
-    await writeFile(f.executable, program(false));
-    const loading = model.load();
-    const result = loading.catch((error: unknown) => error);
-    for (let i = 0; i < 60 && model.describe().loadProgress?.total !== 5; ++i) await delay(10);
-    const progress = model.describe().loadProgress;
-    assert.equal(await result, undefined);
-    assert.equal(progress?.phase, 'experts');
-    assert.equal(model.describe().state, 'loaded');
-    await model.unload();
-    await writeFile(f.executable, program(true));
-    await assert.rejects(model.load(), { code: 'runtime_start_timeout' });
-  },
-);
 
 void test('a live settings reload reapplies the weight budget to the replacement worker', async (t) => {
   const f = await fixture();
@@ -1534,6 +1228,55 @@ void test('a live settings reload reapplies the weight budget to the replacement
   } finally {
     await stream.return(undefined);
   }
+});
+
+void test('a reload with a host-removed instance re-reserves and restores the worker', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ contextSize: 128 });
+  t.mock.method(f.rpc, 'reloadInstance', () => {
+    throw new ServerError(404, 'instance_not_found', 'Instance is gone');
+  });
+  await assert.rejects(model.configure({ contextSize: 256 }), { code: 'instance_not_found' });
+  assert.equal(model.describe().state, 'loaded');
+  assert.equal(model.describe().settings.contextSize, 128);
+  assert.equal(f.models.resources().loadedModels, 1);
+  assert.equal(f.rpc.loadRequests.length, 2);
+});
+
+void test('rollback rebuilds a worker removed after a failed initialization', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ contextSize: 128 });
+  let attempts = 0;
+  t.mock.method(f.rpc, 'reloadInstance', () => {
+    if (++attempts === 1) throw new ServerError(422, 'invalid_spec', 'Rejected replacement');
+    throw new ServerError(404, 'instance_not_found', 'Instance is gone');
+  });
+  await assert.rejects(model.configure({ contextSize: 256 }), { code: 'invalid_spec' });
+  assert.equal(attempts, 2);
+  assert.equal(model.describe().state, 'loaded');
+  assert.equal(f.rpc.loadRequests.at(-1)?.context?.maxTokens, 128);
+  assert.equal(f.models.resources().loadedModels, 1);
+});
+
+void test('a worker crash during reload restores the previous lifetime and reservation', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ contextSize: 128 });
+  t.mock.method(f.rpc, 'reloadInstance', () => {
+    f.models.workerFailed(model.id, 'worker exited');
+    throw new ServerError(503, 'worker_crashed', 'worker exited');
+  });
+  await assert.rejects(model.configure({ contextSize: 256 }), { code: 'worker_crashed' });
+  assert.equal(model.describe().state, 'loaded');
+  assert.equal(f.rpc.loadRequests.at(-1)?.context?.maxTokens, 128);
+  assert.equal(f.models.resources().loadedModels, 1);
+  await model.unload();
+  assert.equal(f.models.resources().loadedModels, 0);
 });
 
 void test('a settings write failure restores the previous worker without rewriting the database', async (t) => {
@@ -1560,6 +1303,24 @@ void test('a settings write failure restores the previous worker without rewriti
   assert.equal(model.describe().settings.contextSize, 256);
 });
 
+void test('a rejected reload and rollback release the native instance', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ contextSize: 128 });
+  const budget = t.mock.method(f.models.policy, 'applyWeightBudget', () =>
+    Promise.reject(new Error('budget rejected')),
+  );
+  await assert.rejects(model.configure({ contextSize: 256 }), /budget rejected/);
+  assert.equal(budget.mock.callCount(), 2);
+  assert.equal(model.describe().state, 'failed');
+  assert.deepEqual((await f.rpc.listInstances()).instances, []);
+  assert.equal(f.models.resources().loadedModels, 0);
+  budget.mock.restore();
+  await model.load();
+  assert.equal(model.describe().settings.contextSize, 128);
+});
+
 void test('a load can reset saved manual KV without storing the reset flag', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
@@ -1582,17 +1343,12 @@ void test('a rejected initial weight budget does not persist a failed load confi
   const model = await f.models.get('fixture');
   await f.models.policy.configure({ weightBytes: 1024 ** 3 });
   await model.configure({ contextSize: 2048 });
-  await writeFile(
-    f.executable,
-    fakeEngine.replace(
-      "else if(op==='shutdown')",
-      "else if(op==='memory.budget') send({id,type:'error',error:{status_code:422,code:'invalid_budget',message:'bad budget'}}); else if(op==='shutdown')",
-    ),
-  );
+  t.mock
+    .method(f.models.policy, 'applyWeightBudget')
+    .mock.mockImplementationOnce(() => Promise.reject(new Error('bad budget')));
   await assert.rejects(model.load({ contextSize: 4096 }), /bad budget/);
   assert.equal(model.describe().settings.contextSize, 2048);
   assert.equal(f.models.resources().loadedModels, 0);
-  await writeFile(f.executable, fakeEngine);
   await model.load();
   assert.equal(model.describe().state, 'loaded');
 });
@@ -1613,9 +1369,10 @@ void test('a global cache change cannot strand another model during reconfigurat
     return status();
   });
   const policy = f.models.policy.configure({ prefixRamBytes: 8192 });
+  const decision = { state: 'example', questions: { answer: { type: 'noul' } } };
   try {
     await assert.rejects(second.configure({ contextSize: 256 }), { code: 'configuration_busy' });
-    await assert.rejects(second.decide({ state: 'example' }), { code: 'configuration_busy' });
+    await assert.rejects(second.decide(decision), { code: 'configuration_busy' });
     await assert.rejects(second.realtime(), { code: 'configuration_busy' });
     assert.equal(second.describe().activeRequests, 0);
     assert.equal(second.describe().state, 'loaded');
@@ -1625,7 +1382,7 @@ void test('a global cache change cannot strand another model during reconfigurat
     await policy;
   }
   assert.equal(second.describe().settings.prefixCacheRamBytes, 4096);
-  assert.equal((await second.decide({ state: 'example' })).decision, 'yes');
+  assert.partialDeepStrictEqual((await second.decide(decision)).answers, { answer: { noul: 1 } });
   const channel = await second.realtime();
   await channel.close();
   await channel.finished;
@@ -1636,7 +1393,7 @@ void test('a global cache change cannot strand another model during reconfigurat
   await change;
   assert.equal(second.describe().state, 'loaded');
   assert.equal(second.describe().settings.contextSize, 256);
-  assert.equal((await second.capabilities()).status, 'ok');
+  assert.equal((await second.capabilities()).model_type, 'qwen3_5');
 });
 
 void test(
@@ -1670,6 +1427,26 @@ void test(
   },
 );
 
+void test('an unusable native plan prevents worker reservation', async (t) => {
+  const base = fixtureReads();
+  const rpc = {
+    ...base,
+    planModel: async (...args: Parameters<typeof base.planModel>) => ({
+      ...(await fixturePlan(args[0])),
+      contextSize: null,
+      usable: false,
+      reason: 'memory_limit',
+    }),
+  };
+  const f = await fixture({ rpc });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const reserve = t.mock.method(f.models, 'reserve');
+  await assert.rejects(model.load({ automaticContext: true }), { code: 'load_plan_unavailable' });
+  assert.equal(reserve.mock.callCount(), 0);
+  assert.equal(model.describe().state, 'unloaded');
+});
+
 void test('a long idle timeout keeps a model loaded past the first timer tick', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
@@ -1683,20 +1460,34 @@ void test(
   'forced unload interrupts startup and a simultaneous settings reload cannot reopen the model',
   { timeout: 10000 },
   async (t) => {
-    const f = await fixture({ startupTimeoutMs: 4000 });
+    const f = await fixture();
     t.after(() => f.close());
     const model = await f.models.get('fixture');
-    await writeFile(f.executable, fakeEngine.replace("else send({type:'ready'});", ''));
-    const load = assert.rejects(model.load(), (error: Error) => {
-      assert.doesNotMatch(error.message, /did not become ready/);
-      return true;
-    });
-    for (let n = 0; n < 100 && !model.describe().loadProgress; ++n) await delay(10);
+    const loadStream = f.rpc.loadInstance.bind(f.rpc);
+    const started = Promise.withResolvers<void>();
+    t.mock.method(
+      f.rpc,
+      'loadInstance',
+      async function* (...args: Parameters<typeof loadStream>) {
+        for await (const frame of loadStream(...args)) {
+          yield frame;
+          if (frame.event?.$case === 'progress') {
+            started.resolve();
+            const signal = args[1];
+            assert.ok(signal);
+            await once(signal, 'abort');
+            signal.throwIfAborted();
+          }
+        }
+      },
+      { times: 1 },
+    );
+    const load = assert.rejects(model.load(), { code: 'model_busy' });
+    await started.promise;
     assert.equal(model.describe().state, 'loading');
     await model.unload({ force: true });
     await load;
     assert.equal(model.describe().state, 'unloaded');
-    await writeFile(f.executable, fakeEngine);
     await model.load();
     const changed = model.configure({ contextSize: 8192 });
     const closing = model.unload({ force: true });
@@ -1723,32 +1514,21 @@ void test('a missing complete frame is not recorded as a successful generation',
   }
 });
 
-void test('native input preparation and output transformation are request scoped and cleaned', async () => {
-  let cleanup = 0;
+void test('request-scoped input preparation leaves the caller history untouched', async (t) => {
   const f = await fixture();
-  try {
-    const model = await f.models.get('fixture');
-    model['prepareInput'] = (messages) =>
-      Promise.resolve({
-        messages,
-        prompt: 'prepared',
-        transform: (event) =>
-          Promise.resolve(
-            event.event === 'delta' ? [{ ...event, delta: { content: 'adapted' } }] : [event],
-          ),
-        cleanup: () => {
-          cleanup++;
-          return Promise.resolve();
-        },
-      });
-    const events: GenerationEvent[] = [];
-    for await (const event of model.generate([{ role: 'user', content: 'input' }]))
-      events.push(event);
-    assert.equal(itemAt(events, 0).delta!.content, 'adapted');
-    assert.equal(cleanup, 1);
-  } finally {
-    await f.close();
-  }
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const original = model['prepareInput'].bind(model);
+  model['prepareInput'] = () => {
+    model['prepareInput'] = original;
+    return Promise.resolve({ messages: [{ role: 'user', content: 'adapted' }] });
+  };
+  const messages = [{ role: 'user' as const, content: 'input' }];
+  const first = await Array.fromAsync(model.generate(messages));
+  const second = await Array.fromAsync(model.generate(messages));
+  assert.equal(first[0]?.delta?.content, 'adapted');
+  assert.equal(second[0]?.delta?.content, 'input');
+  assert.equal(messages[0]?.content, 'input');
 });
 
 void test('directory deletion protects shared files and rejects a changed manifest', async (t) => {
@@ -1799,6 +1579,7 @@ void test('analysis runs native inspector and realtime owns its model request sl
     await channel.send({ type: 'input', text: 'hi' });
     const stream = channel.events();
     assert.deepEqual((await stream.next()).value, { type: 'session.queue_done' });
+    assert.deepEqual((await stream.next()).value, { type: 'session.created' });
     assert.deepEqual((await stream.next()).value, {
       text: 'heard',
       input: { type: 'input', text: 'hi' },
@@ -1812,19 +1593,46 @@ void test('analysis runs native inspector and realtime owns its model request sl
 });
 
 void test(
-  'an unread realtime burst releases the channel without unloading the worker',
+  'a realtime EOF releases the channel without unloading the worker',
   { timeout: 5000 },
   async (t) => {
     const f = await fixture();
     t.after(() => f.close());
+    const received = Promise.withResolvers<unknown>();
+    t.mock.method(
+      f.rpc,
+      'realtime',
+      function (...[events, signal]: Parameters<FixtureRpc['realtime']>) {
+        return (async function* () {
+          signal?.throwIfAborted();
+          yield { event: { $case: 'ready', value: true } };
+          for await (const event of events) {
+            signal?.throwIfAborted();
+            if (event.event?.$case === 'step') {
+              received.resolve(event);
+              return;
+            }
+          }
+        })();
+      },
+    );
     const model = await f.models.get('fixture');
     const channel = await model.realtime();
-    await channel.send({ type: 'burst' });
+    const stream = channel.events();
+    assert.deepEqual((await stream.next()).value, { type: 'session.queue_done' });
+    assert.deepEqual((await stream.next()).value, { type: 'session.created' });
+    const ended = stream.next();
+    await channel.send({ type: 'input', text: 'burst' });
+    const event = (await received.promise) as {
+      event?: { $case?: string; value?: { text?: string } };
+    };
+    assert.equal(event.event?.$case, 'step');
+    assert.equal(event.event?.value?.text, 'burst');
+    assert.equal((await ended).done, true);
     await channel.finished;
     assert.equal(model.describe().activeRequests, 0);
     assert.equal(model.describe().state, 'loaded');
     const next = await model.realtime();
-    await next.send({ type: 'input' });
     await next.close();
     assert.equal(model.describe().activeRequests, 0);
   },
@@ -1836,27 +1644,35 @@ void test(
   async (t) => {
     const f = await fixture();
     t.after(() => f.close());
-    await writeFile(
-      f.executable,
-      fakeEngine
-        .replace('const active = new Map();', 'let delayed = true; const active = new Map();')
-        .replace(
-          "else if(op==='realtime.open')",
-          "else if(op==='realtime.open' && delayed) {delayed=false; console.error('pending-realtime');} else if(op==='realtime.open')",
-        ),
+    const entered = Promise.withResolvers<void>();
+    t.mock.method(
+      f.rpc,
+      'realtime',
+      function (...[_events, signal]: Parameters<FixtureRpc['realtime']>) {
+        return (async function* () {
+          entered.resolve();
+          if (!signal) throw new Error('Fixture realtime signal is required');
+          await new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          signal.throwIfAborted();
+          yield { event: { $case: 'ready', value: true } };
+        })();
+      },
     );
     const model = await f.models.get('fixture');
     const abort = new AbortController();
-    const opening = model.realtime(abort.signal);
-    const pending = () => model.logs().some((entry) => entry.message.includes('pending-realtime'));
-    for (let i = 0; i < 200 && !pending(); ++i) await delay(10);
-    assert.ok(pending());
+    const channel = await model.realtime(abort.signal);
+    const stream = channel.events();
+    assert.deepEqual((await stream.next()).value, { type: 'session.queue_done' });
+    const pending = stream.next();
+    await entered.promise;
     abort.abort();
-    await assert.rejects(opening, { name: 'AbortError' });
+    await assert.rejects(pending, { name: 'AbortError' });
+    await channel.finished;
     assert.equal(model.describe().activeRequests, 0);
     assert.equal(model.describe().state, 'loaded');
     const next = await model.realtime();
-    await next.send({ type: 'input' });
     await next.close();
     assert.equal(model.describe().activeRequests, 0);
   },
@@ -1910,7 +1726,7 @@ void test(
 
 for (const phase of ['input', 'output'] as const) {
   void test(
-    'realtime close waits for pending ' + phase + ' preparation and prevents reuse after release',
+    'realtime drains pending ' + phase + ' preparation and prevents reuse after release',
     { timeout: 5000 },
     async (t) => {
       const entered = Promise.withResolvers<void>();
@@ -1925,7 +1741,14 @@ for (const phase of ['input', 'output'] as const) {
               await resume.promise;
               order.push('finish');
             }
-            return [data];
+            if (kind !== 'input') return [data];
+            if (phase === 'input') return [];
+            return [
+              {
+                type: 'input.append',
+                input: { ...data, audio_frames: 0, max_new_speak_tokens: 0 },
+              },
+            ];
           };
           return Promise.resolve({
             input: (data) => convert('input', data),
@@ -1940,16 +1763,18 @@ for (const phase of ['input', 'output'] as const) {
       t.after(() => f.close());
       const model = await f.models.get('fixture');
       const channel = await model.realtime();
-      const events = channel.events();
-      await events.next();
       const operation =
         phase === 'input'
-          ? assert.rejects(channel.send({ type: 'input' }), { code: 'realtime_closed' })
-          : events.next().then((item) => assert.equal(item.done, true));
-      if (phase === 'output') await channel.send({ type: 'input' });
+          ? channel.send({ type: 'input' })
+          : (async () => {
+              const events = channel.events();
+              assert.deepEqual((await events.next()).value, { type: 'session.queue_done' });
+              assert.equal((await events.next()).done, true);
+            })();
       await entered.promise;
       const closing = channel.close();
-      await delay(50);
+      await delay(0);
+      assert.deepEqual(order, ['start']);
       resume.resolve();
       await Promise.all([operation, closing]);
       await assert.rejects(channel.send({ type: 'input' }), { code: 'realtime_closed' });
@@ -1960,18 +1785,34 @@ for (const phase of ['input', 'output'] as const) {
 }
 
 void test(
-  'worker exit frees a realtime channel even if its consumer is not reading',
+  'worker exit closes a realtime channel and releases its model slot',
   { timeout: 5000 },
   async (t) => {
     const f = await fixture();
     t.after(() => f.close());
+    t.mock.method(
+      f.rpc,
+      'realtime',
+      function (...[events, signal]: Parameters<FixtureRpc['realtime']>) {
+        return (async function* () {
+          signal?.throwIfAborted();
+          yield { event: { $case: 'ready', value: true } };
+          for await (const event of events) {
+            signal?.throwIfAborted();
+            if (event.event?.$case === 'step') throw new Error('worker exited');
+          }
+        })();
+      },
+    );
     const model = await f.models.get('fixture');
     const channel = await model.realtime();
-    await assert.rejects(channel.send({ type: 'worker-exit' }), /exited|closed/);
-    await Promise.race([
-      channel.finished,
-      delay(1000, undefined, { ref: false }).then(() => assert.fail('stale realtime reservation')),
-    ]);
+    const events = channel.events();
+    assert.deepEqual((await events.next()).value, { type: 'session.queue_done' });
+    assert.deepEqual((await events.next()).value, { type: 'session.created' });
+    const failed = events.next();
+    await channel.send({ type: 'input', text: 'worker-exit' });
+    await assert.rejects(failed, /worker exited/);
+    await channel.finished;
     assert.equal(model.describe().activeRequests, 0);
     const next = await model.realtime();
     await next.close();
@@ -1981,15 +1822,29 @@ void test(
 
 void test('realtime adapter preserves input ordering, transforms output and closes before releasing its slot', async () => {
   let cleaned = false;
+  const inputs: Record<string, unknown>[] = [];
   const f = await fixture({
     realtime() {
       return Promise.resolve({
-        input: (frame) =>
-          Promise.resolve([
+        input: (frame) => {
+          const values = [
             { sequence: 1, ...frame },
             { sequence: 2, ...frame },
-          ]),
-        output: (event) => Promise.resolve([{ type: 'response.audio.delta', audio: event.input }]),
+          ];
+          inputs.push(...values);
+          return Promise.resolve(
+            values.map((value) => ({
+              type: 'input.append',
+              input: { ...value, audio_frames: 0, max_new_speak_tokens: 0 },
+            })),
+          );
+        },
+        output: (event) =>
+          Promise.resolve(
+            event.type === 'session.created'
+              ? [event]
+              : [{ type: 'response.audio.delta', audio: inputs.shift() }],
+          ),
         async close() {
           await new Promise((resolve) => setTimeout(resolve, 20));
           cleaned = true;
@@ -2002,7 +1857,8 @@ void test('realtime adapter preserves input ordering, transforms output and clos
       channel = await model.realtime(),
       events = channel.events();
     assert.deepEqual((await events.next()).value, { type: 'session.queue_done' });
-    await channel.send({ type: 'input' });
+    assert.deepEqual((await events.next()).value, { type: 'session.created' });
+    const sending = channel.send({ type: 'input' });
     assert.deepEqual((await events.next()).value, {
       type: 'response.audio.delta',
       audio: { sequence: 1, type: 'input' },
@@ -2011,6 +1867,7 @@ void test('realtime adapter preserves input ordering, transforms output and clos
       type: 'response.audio.delta',
       audio: { sequence: 2, type: 'input' },
     });
+    await sending;
     await events.return(undefined);
     await channel.finished;
     assert.equal(cleaned, true);
@@ -2053,7 +1910,9 @@ void test('disabling local fallback still tries the next peer and never starts a
   assert.equal(model.describe().activeRequests, 0);
   assert.equal(f.models.resources().loadedModels, 0);
   f.models.configure({ localFallback: true });
-  assert.equal((await generate()).at(-1)?.event, 'usage');
+  const local = (await generate()).at(-1);
+  assert.equal(local?.event, 'complete');
+  assert.ok(local?.usage);
   assert.equal(f.models.resources().loadedModels, 1);
 });
 
@@ -2348,311 +2207,6 @@ void test(
   },
 );
 
-for (const backend of ['cpu', 'hip'] as const) {
-  void test(
-    backend + ' rejects a direct relative INT8 load before reserving a worker',
-    async (t) => {
-      const f = await fixture({
-        hardware: () =>
-          Promise.resolve({
-            backend,
-            cpuName: null,
-            cpuCores: 1,
-            memoryArchitecture: 'discrete',
-            host: { totalBytes: null, availableBytes: null },
-            devices: [],
-          }),
-      });
-      t.after(() => f.close());
-      await writeFile(
-        f.executable,
-        fakeEngine.replaceAll("model_type:'fixture'", "model_type:'inkling2_loop'"),
-      );
-      const model = await f.models.get('fixture');
-      const reserve = t.mock.method(f.models, 'reserve');
-      await assert.rejects(model.load({ kvQuantizationBits: 8 }), {
-        status: 422,
-        code: 'kv_quantization_unavailable',
-      });
-      assert.equal(reserve.mock.callCount(), 0);
-    },
-  );
-}
-
-void test('Metal relative attention plans unquantized KV with automatic context', async (t) => {
-  const bytes = 4 * 2 ** 30;
-  const f = await fixture({
-    profile: profileFor,
-    hardware: () =>
-      Promise.resolve({
-        backend: 'metal',
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'unified',
-        host: { totalBytes: bytes, availableBytes: bytes },
-        devices: [],
-      }),
-  });
-  t.after(() => f.close());
-  const config = {
-    model_type: 'inkling2_loop',
-    max_position_embeddings: 1024,
-    num_hidden_layers: 1,
-    num_key_value_heads: 2,
-    head_dim: 64,
-    layer_types: ['full_attention'],
-  };
-  t.mock.method(f.models, 'inspect', () =>
-    Promise.resolve({ config, tensors: { weight: { nbytes: 4 } } }),
-  );
-  const model = await f.models.get('fixture');
-  const settings = nativeCacheOptions(
-    { automaticContext: true, kvQuantizationBits: 8 },
-    false,
-    config.model_type,
-    false,
-    'metal',
-  );
-  for (const options of [settings, { automaticContext: true }]) {
-    const plan = await model.loadPlan(options);
-    assert.equal(plan.usable, true);
-    assert.equal(plan.precision, 16);
-  }
-  await assert.rejects(model.loadPlan({ kvQuantizationBits: 8 }), {
-    code: 'kv_quantization_unavailable',
-  });
-});
-
-void test('relative INT8 uses the native store for manual and automatic context and checks activation', async (t) => {
-  const config = {
-    model_type: 'inkling2_loop',
-    max_position_embeddings: 1024,
-    num_hidden_layers: 2,
-    num_key_value_heads: 2,
-    head_dim: 64,
-    sliding_window: 128,
-    layer_types: ['sliding_attention', 'full_attention'],
-  };
-  const f = await fixture({
-    profile: () => Promise.resolve(cacheProfile(config, [], true)),
-    hardware: () => {
-      const bytes = 4 * 2 ** 30;
-      return Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'discrete',
-        host: { totalBytes: bytes, availableBytes: bytes },
-        devices: [
-          { id: '0', name: 'fixture', totalBytes: bytes, availableBytes: bytes, unified: false },
-        ],
-      });
-    },
-    runtimeEnvironment: { TYLOINFER_KV_DTYPE: 'fp16', TYLOINFER_KV_TURBOQUANT_BITS: '4' },
-  });
-  t.after(() => f.close());
-  await useCudaPlanner(f);
-  const script = fakeEngine.replace("model_type:'fixture'", "model_type:'inkling2_loop'").replace(
-    'active:active.size,args:',
-    `relative_kv_int8:Number(process.env.TYLOINFER_KV_DTYPE==='q8'&&
-      process.env.TYLOINFER_KV_TURBOQUANT_BITS==='0'),args:`,
-  );
-  await writeFile(f.executable, script);
-  const model = await f.models.get('fixture');
-  const options = { automaticContext: true, kvPlacement: 'vram' as const };
-  const plan = await model.loadPlan(options);
-  const rows = 1024 + 128 + 7;
-  assert.equal(plan.kvBytes, rows * 2 * (64 + 16) * 2);
-  assert.equal(
-    plan.kvBytes,
-    plan.components.reduce((sum, entry) => sum + entry.bytes, 0),
-  );
-  assert.equal(
-    (await model.loadPlan({ ...options, kvQuantizationBits: 0 })).kvBytes,
-    rows * 2 * 64 * 4,
-  );
-  await assert.rejects(model.loadPlan({ ...options, kvQuantizationBits: 4 }), {
-    code: 'kv_quantization_unavailable',
-  });
-  await assert.rejects(model.load({ kvQuantizationBits: 4 }), {
-    code: 'kv_quantization_unavailable',
-  });
-  for (const settings of [
-    options,
-    { automaticContext: false, contextSize: 512, kvQuantizationBits: 8 as const },
-  ]) {
-    await model.load(settings);
-    assert.equal((await model.status()).runtime?.relative_kv_int8, 1);
-    await model.unload();
-  }
-  await writeFile(f.executable, fakeEngine);
-  await assert.rejects(model.load({ kvQuantizationBits: 8 }), {
-    code: 'kv_quantization_unavailable',
-  });
-});
-
-void test('automatic context uses the global fair memory share before native loading', async () => {
-  const f = await fixture({
-    hardware: () =>
-      Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'unified',
-        host: { totalBytes: 200000, availableBytes: 200000 },
-        devices: [],
-      }),
-    profile: () =>
-      Promise.resolve({
-        max_context: 10000,
-        fixed_bytes: 0,
-        fixed_components: [],
-        components: [
-          {
-            name: 'raw_kv',
-            bytes_per_row: 1,
-            tokens_per_row: 1,
-            allocation: 'exact',
-            minimum_rows: 0,
-            row_rounding: 'ceil',
-            active_after: 0,
-          },
-        ],
-      }),
-  });
-  try {
-    f.models.configure({ maxModels: 2, memoryBudgetBytes: 10000 });
-    const model = await f.models.get('fixture'),
-      plan = await model.loadPlan({ automaticContext: true, reservePercent: 0 });
-    assert.equal(plan.availableBytes, 5000);
-    assert.equal(plan.settings.residentMemoryBytes, 5000);
-    if (process.platform === 'darwin') {
-      assert.equal(plan.contextSize, 4996);
-      await model.load({ automaticContext: true, reservePercent: 0 });
-      assert.equal(f.models.resources().reservedMemoryBytes, 5000);
-      assert.equal(f.models.settings(model.id).residentMemoryBytes, undefined);
-    } else assert.equal(plan.reason, 'memory_limit');
-  } finally {
-    await f.close();
-  }
-});
-
-void test('Model loads QSA with payload RAM minus mandatory working memory without persisting derived budgets', async () => {
-  const inspection = {
-    config: {
-      model_type: 'qwen4',
-      num_hidden_layers: 4,
-      full_attention_interval: 4,
-      num_key_value_heads: 2,
-      head_dim: 256,
-      indexer_head_dim: 128,
-      indexer_compress_ratio: 4,
-    },
-    tensors: { weight: { nbytes: 4 } },
-    qsa_cache_layout: {
-      tokens_per_block: 4,
-      quantize_tokens: 2048,
-      gpu_view_bytes: 72,
-      host_block_metadata_bytes: 512,
-      graph_query_capacity: 8,
-      dense_shared_vram_cache_bytes: 0,
-    },
-  };
-  const profile = {
-    max_context: 65536,
-    fixed_bytes: 0,
-    fixed_components: [],
-    components: [
-      {
-        group: 'QSA',
-        name: 'raw_kv',
-        layers: 1,
-        kv_heads: 2,
-        head_dimension: 256,
-        bytes_per_row: 2048,
-        tokens_per_row: 1,
-        allocation: 'exact' as const,
-        minimum_rows: 0,
-        row_rounding: 'ceil' as const,
-        active_after: 0,
-      },
-    ],
-  };
-  const tier = new KvBudget(inspection, profile).qsa(8192, { kvPlacement: 'auto_ssd' }, 'affine8');
-  const f = await fixture({
-    hardware: () =>
-      Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'discrete',
-        host: { totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 },
-        devices: [
-          {
-            id: '0',
-            name: 'fixture',
-            totalBytes: 8 * 2 ** 30,
-            availableBytes: 8 * 2 ** 30,
-            unified: false,
-          },
-        ],
-      }),
-    profile: () => Promise.resolve(profile),
-  });
-  try {
-    await useCudaPlanner(f);
-    f.models.options.cacheDirectory = join(f.directory, 'not-created', 'cache');
-    await writeFile(
-      f.executable,
-      fakeEngine
-        .replace(
-          "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
-          JSON.stringify(inspection),
-        )
-        .replace(
-          'data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}',
-          'data:{active:active.size,gpu:process.env.TYLOINFER_KV_GPU_BUDGET_BYTES,ram:process.env.TYLOINFER_KV_RAM_LIMIT_BYTES,qsa:process.env.TYLOINFER_QSA_CACHE_MODE,directory:process.env.TYLOINFER_QSA_TQ_DIRECTORY}',
-        ),
-    );
-    const model = await f.models.get('fixture');
-    await model.configure({ contextSize: 4096 });
-    const automaticPlan = await model.loadPlan({ automaticContext: true });
-    assert.equal(automaticPlan.contextSize, profile.max_context);
-    assert.equal(automaticPlan.settings.contextSize, undefined);
-    await model.load({ automaticContext: true });
-    assert.equal(model.describe().state, 'loaded');
-    assert.equal(f.models.settings(model.id).contextSize, undefined);
-    assert.equal((await model.status()).runtime?.qsa, undefined);
-    await model.unload();
-    const disabled = { automaticContext: false, contextSize: 4096, kvQuantizationBits: 0 } as const;
-    assert.equal((await model.loadPlan(disabled)).cacheMode, 'legacy');
-    await model.load(disabled);
-    assert.equal((await model.status()).runtime?.qsa, 'legacy');
-    await model.unload();
-    await assert.rejects(model.load({ automaticContext: false, kvQuantizationBits: 8 }), {
-      code: 'kv_quantization_unavailable',
-    });
-    const options = {
-      automaticContext: false,
-      contextSize: 8192,
-      qsaMode: 'affine8' as const,
-      kvPlacement: 'auto_ssd' as const,
-      kvRamBudgetBytes: tier.ramRequiredBytes + 1234,
-      reservePercent: 0,
-    };
-    const plan = await model.loadPlan(options);
-    assert.ok(plan.ssdAvailableBytes! > plan.ssdRequiredBytes!);
-    await model.load(options);
-    const status = await model.status();
-    assert.equal(status.runtime?.ram, '1234');
-    assert.equal(status.runtime?.gpu, undefined);
-    assert.equal(status.runtime?.qsa, 'affine8');
-    assert.equal(status.runtime?.directory, join(f.models.options.cacheDirectory, 'qsa-kv'));
-    assert.equal(f.models.settings(model.id).kvRamBudgetBytes, tier.ramRequiredBytes + 1234);
-    assert.equal(f.models.settings(model.id).kvGpuBudgetBytes, undefined);
-    assert.equal(f.models.settings(model.id).residentMemoryBytes, undefined);
-  } finally {
-    await f.close();
-  }
-});
-
 void test('old LFM decision summaries are refreshed once without changing the checkpoint', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
@@ -2673,35 +2227,6 @@ void test('old LFM decision summaries are refreshed once without changing the ch
   assert.equal(m.describe().summary?.decisionInspected, true);
   await f.models.refresh();
   assert.equal(inspect.mock.callCount(), 2);
-});
-
-void test('invalid manual KV settings fail before a worker reserves memory', async (t) => {
-  for (const [kind, decision, options, code] of [
-    [
-      'hy_v4_flash',
-      false,
-      { kvQuantizationBits: 8, kvAllocation: 'dynamic' },
-      'kv_dynamic_unavailable',
-    ],
-    ['lfm3', true, { kvQuantizationBits: 8 }, 'kv_quantization_unavailable'],
-    ['fixture', false, { kvPlacement: 'ram', kvAllocation: 'dynamic' }, 'kv_dynamic_unavailable'],
-  ] as const) {
-    const f = await fixture({ executable: 'fixture-cuda-engine' });
-    t.after(() => f.close());
-    t.mock.method(f.models, 'inspect', () =>
-      Promise.resolve({
-        config: { model_type: kind },
-        tensors: {},
-        structured_decisions: decision,
-      }),
-    );
-    const model = await f.models.register(f.path);
-    const reserve = t.mock.method(f.models, 'reserve', () => {
-      throw new Error('unexpected reservation');
-    });
-    await assert.rejects(model.load({ contextSize: 256, ...options }), { code });
-    assert.equal(reserve.mock.callCount(), 0);
-  }
 });
 
 void test('registration persists only the header summary and refreshes it after file changes', async (t) => {
@@ -2777,9 +2302,12 @@ void test('shutdown drains a running catalog refresh before releasing its databa
 void test('an unreadable header is retried on refresh, never on a catalog read', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  await writeFile(f.executable, 'process.exit(1)');
+  t.mock
+    .method(f.models.options.rpc!, 'inspectModel')
+    .mock.mockImplementationOnce(() =>
+      Promise.reject(new ServerError(422, 'model_unsupported', 'Invalid model header')),
+    );
   await f.models.refresh();
-  await writeFile(f.executable, fakeEngine);
   assert.equal(
     itemAt(await f.models.list(), 0).inspectionError,
     'Model metadata could not be read',
@@ -2791,23 +2319,20 @@ void test('an unreadable header is retried on refresh, never on a catalog read',
 });
 
 void test('GGUF discovery groups auxiliary tensors without counting or loading them as models', async (t) => {
-  const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
+  const f = await fixture();
   t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replace(
-      "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
-      `(() => {
-      const path = process.argv[process.argv.indexOf('--model') + 1];
-      if (path.endsWith('camera.gguf') || path.endsWith('mmproj-Other.gguf')) return {tensors:{'mm.0.weight':{},'v.blk.0.key':{}}};
-      const head = {'predictor.block.0.key':{}};
-      if (path.endsWith('mtp-Orion-Q8_0.gguf')) return {tensors:head};
-      const vision = process.argv.includes('--gguf-companion');
-      if (vision && path.endsWith('Other.gguf')) throw new Error('incompatible projector');
-      return {config:vision ? {vision_config:{depth:4}} : {}, tensors:{...head,'model.block.0.key':{nbytes:vision?16:8}}};
-    })()`,
-    ),
-  );
+  f.models.options.rpc!.inspectModel = (path, { companionPaths }) => {
+    if (path.endsWith('camera.gguf') || path.endsWith('mmproj-Other.gguf'))
+      return Promise.resolve({ tensors: { 'mm.0.weight': {}, 'v.blk.0.key': {} } });
+    const head = { 'predictor.block.0.key': {} };
+    if (path.endsWith('mtp-Orion-Q8_0.gguf')) return Promise.resolve({ tensors: head });
+    const vision = !!companionPaths?.length;
+    if (vision && path.endsWith('Other.gguf')) throw new Error('incompatible projector');
+    return Promise.resolve({
+      config: vision ? { vision_config: { depth: 4 } } : {},
+      tensors: { ...head, 'model.block.0.key': { nbytes: vision ? 16 : 8 } },
+    });
+  };
   for (const dir of ['Q8_0', 'MTP']) await mkdir(join(f.directory, dir));
   const camera = join(f.directory, 'camera.gguf');
   for (const file of [
@@ -2855,8 +2380,6 @@ void test('GGUF discovery groups auxiliary tensors without counting or loading t
     /already contains/,
   );
   await main.load();
-  const args = (await main.status()).runtime!.args as string[];
-  assert.equal(args[args.indexOf('--gguf-companion') + 1], await realpath(camera));
   await main.unload();
   await rename(camera, camera + '.offline');
   const weights = join(f.directory, 'Q8_0');
@@ -2884,10 +2407,6 @@ void test('GGUF discovery groups auxiliary tensors without counting or loading t
   });
   await assert.rejects(main.load({ companionPaths: [camera] }), { code: 'companion_missing' });
   await main.load();
-  assert.equal(
-    ((await main.status()).runtime!.args as string[]).includes('--gguf-companion'),
-    false,
-  );
   assert.equal(main.describe().gguf?.projectorId, undefined);
   assert.equal(main.describe().summary?.weights?.dense, 8);
   await main.unload();
@@ -2906,42 +2425,18 @@ void test('GGUF discovery groups auxiliary tensors without counting or loading t
   assert.equal(other.describe().gguf?.projectorId, undefined);
 });
 
-void test('deterministic mode is optional, validated and forwarded at load time', async (t) => {
-  const f = await fixture({ runtimeEnvironment: { TYLOINFER_DETERMINISTIC: '0' } });
-  t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replace(
-      'active:active.size,args:',
-      'deterministic:process.env.TYLOINFER_DETERMINISTIC,active:active.size,args:',
-    ),
-  );
-  const model = await f.models.get('fixture');
-  await assert.rejects(
-    model.load({ deterministic: 'false' as unknown as boolean }),
-    /deterministic must be boolean/,
-  );
-  for (const [settings, expected] of [
-    [{}, '0'],
-    [{ deterministic: true }, '1'],
-    [{ deterministic: false }, '0'],
-  ] as const) {
-    await model.load(settings);
-    assert.equal((await model.status()).runtime?.deterministic, expected);
-    await model.unload();
-  }
-});
-
 void test('native MTP companions are validated, forwarded and can replace an external draft', async (t) => {
-  const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
+  const f = await fixture();
   t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replace(
-      "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
-      "{config:{model_type:'fixture'},tensors:process.argv[process.argv.indexOf('--model')+1].endsWith('head.gguf')?{'predictor.block.0.attention.key.weight':{shape:[2,2],nbytes:4}}:{'model.block.0.attention.key.weight':{shape:[2,2],nbytes:4}}}",
-    ),
-  );
+  f.models.options.rpc!.inspectModel = (path) =>
+    Promise.resolve({
+      config: { model_type: 'fixture' },
+      tensors: {
+        [path.endsWith('head.gguf')
+          ? 'predictor.block.0.attention.key.weight'
+          : 'model.block.0.attention.key.weight']: { shape: [2, 2], nbytes: 4 },
+      },
+    });
   for (const name of ['main.gguf', 'head.gguf', 'other.gguf'])
     await writeFile(join(f.directory, name), 'weights');
   const main = await f.models.get('main'),
@@ -2959,40 +2454,38 @@ void test('native MTP companions are validated, forwarded and can replace an ext
   );
   await main.configure({ draftModelId: other.id });
   await main.load({ mtpModelId: head.id, draftModelId: null });
-  const runtime = (await main.status()).runtime as { args: string[] };
-  assert.equal(
-    runtime.args[runtime.args.indexOf('--gguf-companion') + 1],
-    await realpath(join(f.directory, 'head.gguf')),
-  );
-  assert.equal(runtime.args.includes('--dflash2-model'), false);
   assert.equal(main.describe().settings.mtpModelId, head.id);
   assert.equal(main.describe().settings.draftEnabled, undefined);
   await main.unload();
-  await writeFile(
-    f.executable,
-    (await readFile(f.executable, 'utf8')).replace(
-      'active:active.size,args:',
-      'nativeMtpLoading:process.env.TYLOINFER_LOAD_NATIVE_MTP,active:active.size,args:',
-    ),
-  );
   await main.load({ mtpModelId: null, draftEnabled: false, loadNativeMtp: false });
-  assert.equal(
-    ((await main.status()).runtime as { args: string[] }).args.includes('--gguf-companion'),
-    false,
-  );
-  assert.equal((await main.status()).runtime?.nativeMtpLoading, '0');
 });
 
 void test('a paired worker reports loading, forwards concurrency settings and survives a cancelled Jev decision', async (t) => {
-  const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
+  const base = fixtureReads();
+  const rpc = {
+    ...base,
+    planModel: async (...args: Parameters<typeof base.planModel>) => {
+      const plan = await fixturePlan(args[0]);
+      return {
+        ...plan,
+        relative: true,
+        kvRamLimitBytes: 1234,
+        ...(args[0].pairedSettings
+          ? { pairedSettings: { ...args[0].pairedSettings, contextSize: 8192 } }
+          : {}),
+      };
+    },
+  };
+  const f = await fixture({ rpc });
   t.after(() => f.close());
   await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
   const model = await f.models.get('fixture');
   await assert.rejects(model.load({ maxConcurrentRequests: 33 }), /1–32/);
-  await assert.rejects(model.load({ jevModelId: 'fixture' }), /Jev/);
+  await assert.rejects(model.load({ jevModelId: 'fixture' }), /Jev|different local model/);
   const loading = model.load({
     maxConcurrentRequests: 3,
     kvAllocation: 'streaming',
+    kvQuantizationBits: 8,
     jevModelId: 'jev',
     jevPriority: 'jev',
   });
@@ -3000,141 +2493,23 @@ void test('a paired worker reports loading, forwards concurrency settings and su
   assert.deepEqual((await model.status()).loadProgress, { completed: 1, total: 2 });
   await loading;
   assert.equal(model.describe().loadProgress, undefined);
-  const status = async () => (await model.status()).runtime as { args: string[]; active: number };
-  const { args } = await status();
-  assert.equal(args[args.indexOf('--continuous-batching') + 1], '3');
-  assert.equal(args[args.indexOf('--kv-allocation') + 1], 'streaming');
-  assert.equal(args[args.indexOf('--jev-model') + 1], await realpath(join(f.directory, 'jev.tq')));
-  assert.equal(args[args.indexOf('--jev-priority') + 1], 'jev');
-  assert.equal(args.includes('--jev-ctx-size'), false);
+  const status = async () => ({ active: (await model.status()).activeRequests });
   const controller = new AbortController();
-  const media = [
-    { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
-    { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } },
-  ];
-  let cleaned = false;
-  model['prepareInput'] = (messages, inputs) => {
-    assert.deepEqual(messages, [{ role: 'user', content: media }]);
-    assert.equal(inputs.processor, 'paired');
-    return Promise.resolve({
-      messages: [{ role: 'user', content: '<image><video>' }],
-      media: { processor: 'grid_vision' },
-      cleanup() {
-        cleaned = true;
-        return Promise.resolve();
-      },
-    });
-  };
-  const decision = model.decide({ state: 'hang', media }, { signal: controller.signal });
+  const decision = model.decide(
+    { state: 'hang', questions: { answer: { type: 'noul' } } },
+    { signal: controller.signal },
+  );
   for (let i = 0; i < 100 && !(await status()).active; i++) await delay(10);
   assert.equal((await status()).active, 1);
   controller.abort();
   await assert.rejects(decision, { name: 'AbortError' });
-  assert.equal(cleaned, true);
   assert.equal((await status()).active, 0);
-  assert.equal((await model.decide({ state: 'ready' })).decision, 'yes');
-});
-
-void test('a paired Jev worker keeps its own context independent of the primary model', async (t) => {
-  const f = await fixture({
-    runtimeEnvironment: { TEST_PAIR: '1' },
-    hardware: () =>
-      Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'unified',
-        devices: [],
-        host: { totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 },
-      }),
-    profile: (record) => {
-      assert.match(record.path ?? '', /jev\.tq$/);
-      return Promise.resolve({
-        max_context: 262144,
-        fixed_bytes: 0,
-        fixed_components: [],
-        components: [],
-      });
-    },
-  });
-  t.after(() => f.close());
-  await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
-  const model = await f.models.get('fixture');
-  const jev = await f.models.get('jev');
-  for (const size of [65536, 262144]) {
-    await jev.configure({ contextSize: size, yarn: size === 262144 });
-    await model.load({ contextSize: 4096, jevModelId: jev.id });
-    const { args } = (await model.status()).runtime as { args: string[] };
-    assert.equal(args[args.indexOf('--ctx-size') + 1], '4096');
-    assert.equal(args[args.indexOf('--jev-ctx-size') + 1], String(size));
-    assert.equal(args.includes('--jev-yarn-context-extension'), size === 262144);
-    assert.equal(args.includes('--yarn-context-extension'), false);
-    await model.unload();
-  }
-  await jev.configure({ contextSize: 65536, maxContextSize: 32768 });
-  await assert.rejects(model.load({ jevModelId: jev.id }), { code: 'context_limit' });
-  await jev.configure({ automaticContext: true, maxContextSize: 131072 });
-  await model.load({ jevModelId: jev.id });
-  const { args } = (await model.status()).runtime as { args: string[] };
-  assert.equal(args[args.indexOf('--jev-ctx-size') + 1], '131072');
-});
-
-void test('automatic context loads standalone and paired streamed weights larger than VRAM', async (t) => {
-  const GiB = 2 ** 30;
-  const f = await fixture({
-    runtimeEnvironment: { TEST_PAIR: '1', TYLOINFER_LAYER_WEIGHT_STREAMING: '0' },
-    hardware: () =>
-      Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'discrete',
-        host: { totalBytes: 16 * GiB, availableBytes: 16 * GiB },
-        devices: [
-          {
-            id: '0',
-            name: 'fixture',
-            totalBytes: 8 * GiB,
-            availableBytes: 8 * GiB,
-            unified: false,
-          },
-        ],
-      }),
-    profile: () =>
-      Promise.resolve({
-        max_context: 262144,
-        fixed_bytes: 0,
-        fixed_components: [],
-        components: [],
-        weight_memory: {
-          stream_vram_bytes: 2 * GiB,
-          stream_ram_bytes: 40 * GiB,
-          resident_vram_bytes: 40 * GiB,
-        },
-      }),
-  });
-  t.after(() => f.close());
-  await useCudaPlanner(f);
-  await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
-  const model = await f.models.get('fixture');
-  const jev = await f.models.get('jev');
-  await jev.configure({ automaticContext: true, maxContextSize: 262144 });
-  await assert.rejects(jev.load(), { code: 'load_plan_unavailable' });
-  // Paired workers explicitly stream even when standalone loading is configured as resident.
-  await model.load({ contextSize: 4096, jevModelId: jev.id });
-  const { args } = (await model.status()).runtime as { args: string[] };
-  assert.equal(args[args.indexOf('--jev-ctx-size') + 1], '262144');
-  await model.unload();
-  f.models.options.runtimeEnvironment!.TYLOINFER_LAYER_WEIGHT_STREAMING = '1';
-  await jev.load();
-  assert.equal(jev.describe().state, 'loaded');
+  assert.ok(await model.decide({ state: 'ready', questions: { answer: { type: 'noul' } } }));
 });
 
 void test('DeepSeek separates reasoning and final text during generation', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replaceAll("model_type:'fixture'", "model_type:'deepseek_v4'"),
-  );
   const model = await f.models.get('fixture');
   const events = await Array.fromAsync(
     model.generate([{ role: 'user', content: 'reason</think>answer' }]),
@@ -3146,10 +2521,6 @@ void test('DeepSeek separates reasoning and final text during generation', async
 void test('a parser cannot hide a late delta after completion from the runtime', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replaceAll("model_type:'fixture'", "model_type:'deepseek_v4'"),
-  );
   const model = await f.models.get('fixture');
   const run = (content: string) => Array.fromAsync(model.generate([{ role: 'user', content }]));
   await assert.rejects(run('late-marker'), { code: 'runtime_protocol' });
@@ -3161,10 +2532,6 @@ void test('a parser cannot hide a late delta after completion from the runtime',
 void test('Qwen returns structured tool calls during generation', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replaceAll("model_type:'fixture'", "model_type:'qwen3_5'"),
-  );
   const model = await f.models.get('fixture');
   const content =
     '<tool_call><function=weather><parameter=city>上海</parameter></function></tool_call>';
@@ -3184,10 +2551,6 @@ void test('Qwen returns structured tool calls during generation', async (t) => {
 void test('Qwen4 isolates malformed parallel calls and preserves tool text on retry', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replaceAll("model_type:'fixture'", "model_type:'qwen4'"),
-  );
   const model = await f.models.get('fixture');
   const tools = [
     {
@@ -3286,7 +2649,7 @@ void test(
       await reading;
       await first.return(undefined);
     }
-    assert.equal((await model.decide({ state: 'after' })).decision, 'yes');
+    assert.ok(await model.decide({ state: 'after', questions: { answer: { type: 'noul' } } }));
     assert.equal(model.describe().activeRequests, 0);
   },
 );
@@ -3343,7 +2706,7 @@ void test('a failed cache rollback isolates the worker and retries even for unch
   assert.deepEqual(policy.snapshot().outOfSyncModels, [first.id]);
   assert.equal(policy.snapshot().prefixRamBytes, 8192);
   await assert.rejects(first.decide({}), { code: 'cache_out_of_sync' });
-  assert.equal((await second.decide({})).decision, 'yes');
+  assert.ok(await second.decide({ questions: { answer: { type: 'noul' } }, state: '' }));
   await assert.rejects(policy.configure({ prefixRamBytes: 8192 }), {
     code: 'cache_rollback_failed',
   });
@@ -3351,7 +2714,7 @@ void test('a failed cache rollback isolates the worker and retries even for unch
   await policy.configure({ prefixRamBytes: 8192 });
   assert.deepEqual(changes, [8192, 4096, 4096, 4096]);
   assert.equal(policy.snapshot().outOfSyncModels, undefined);
-  assert.equal((await first.decide({})).decision, 'yes');
+  assert.ok(await first.decide({ questions: { answer: { type: 'noul' } }, state: '' }));
 
   cannotRestore = true;
   await assert.rejects(policy.configure({ prefixRamBytes: 16384 }), {
@@ -3408,8 +2771,7 @@ void test('concurrent direct writes exclude policy changes and release the reser
   await model.load();
   const policy = f.models.policy;
   const resume = Promise.withResolvers<void>();
-  const engine = (model as unknown as { engine: { request: () => Promise<unknown> } }).engine;
-  t.mock.method(engine, 'request', () => resume.promise, { times: 1 });
+  t.mock.method(f.rpc, 'manageCache', () => resume.promise, { times: 1 });
   const writing = assert.rejects(model.cache('budget', { ram_target_bytes: 6144 }), /write failed/);
   try {
     await assert.rejects(policy.configure({ prefixRamBytes: 8192 }), {

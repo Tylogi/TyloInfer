@@ -641,9 +641,7 @@ mfq_tensor_backend::Tensor sample_top_k_top_p_cuda(
                 "sample_top_k_top_p: top_k must be in [1, min(V,1024)]");
     auto out = mfq_tensor_backend::empty({B}, logits.options().dtype(mfq_tensor_backend::kInt64));
 
-    const char* radix_env = std::getenv("TYLOINFER_SAMPLE_RADIX_TOPK");
-    const bool use_radix = B == 1 && top_k <= SAMPLE_RADIX_MAX_TOP_K &&
-        (radix_env == nullptr || radix_env[0] != '0');
+    const bool use_radix = B == 1 && top_k <= SAMPLE_RADIX_MAX_TOP_K;
     if (use_radix) {
         hipStream_t stream = mfq_current_cuda_stream();
         const int first_blocks = (V + SAMPLE_BD - 1) / SAMPLE_BD;

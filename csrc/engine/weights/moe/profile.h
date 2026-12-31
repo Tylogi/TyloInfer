@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::weights {
 
 // A profile belongs to one exact checkpoint entry, not every model in a folder.
 // Explicit CLI selection wins; absent sidecars preserve ordinary placement.
@@ -36,13 +36,7 @@ MoeCacheProfile load_moe_cache_profile(const std::string& path);
 void validate_moe_cache_profile(const MoeCacheProfile& profile, const std::unordered_map<int, int>& layer_experts);
 std::vector<MoeProfileCandidate> order_moe_profile_candidates(const MoeCacheProfile& profile, bool cold_to_hot);
 
-struct MoeCacheProfile;
-namespace source {
 class Source;
-}
-} // namespace tyloi
-
-namespace tyloi::weights {
 
 struct ExpertStartupProfile {
     int experts_per_layer = 0;
@@ -51,7 +45,7 @@ struct ExpertStartupProfile {
 };
 
 ExpertStartupProfile expert_startup_profile(const std::unordered_map<std::string, std::string>& metadata);
-ExpertStartupProfile expert_startup_profile(const source::Source& source);
+ExpertStartupProfile expert_startup_profile(const Source& source);
 
 std::span<const std::uint16_t> flash_next_expert_profile() noexcept;
 

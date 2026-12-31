@@ -15,7 +15,8 @@
 namespace tyloinfer::qsa {
 
 // Ordered by storage cost. Half-bit modes assign the extra bit to V.
-inline constexpr std::array<Precision, 6> precisions{{{2, 2}, {2, 3}, {3, 3}, {3, 4}, {4, 4}, {8, 8}}};
+inline constexpr std::array<tyloi::encoding::qsa::Precision, 6> precisions{
+    {{2, 2}, {2, 3}, {3, 3}, {3, 4}, {4, 4}, {8, 8}}};
 
 struct PrecisionPolicyConfig {
     std::uint64_t recent_tokens = 8192;

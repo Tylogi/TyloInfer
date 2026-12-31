@@ -9,10 +9,10 @@
 
 static std::atomic<uint64_t> g_moe_route_generation{1};
 
-static void copy_route_tensor(tyloi::cuda::Collectives& collectives, ::tyloi::DenseTensor& destination,
-                              const ::tyloi::DenseTensor& source, int device) {
+static void copy_route_tensor(tyloi::cuda::Collectives& collectives, tyloi::tensor::DenseTensor& destination,
+                              const tyloi::tensor::DenseTensor& source, int device) {
     if (!source.defined()) {
-        destination = ::tyloi::DenseTensor();
+        destination = tyloi::tensor::DenseTensor();
     } else if (source.is_cuda() && source.get_device() == device) {
         destination = source.contiguous();
     } else {
@@ -62,8 +62,8 @@ const MoeRoutePlan& moe_route_to_device(tyloi::cuda::Collectives& collectives, c
     return *replica;
 }
 
-MoeRoutePlan build_moe_route_plan(::tyloi::DenseTensor ids, int n_experts, bool prefill) {
-    if (!ids.is_cuda() || ids.scalar_type() != ::tyloi::kInt32 || ids.dim() != 2) {
+MoeRoutePlan build_moe_route_plan(tyloi::tensor::DenseTensor ids, int n_experts, bool prefill) {
+    if (!ids.is_cuda() || ids.scalar_type() != tyloi::tensor::kInt32 || ids.dim() != 2) {
         throw std::runtime_error("MoE ids must be CUDA int32 [tokens, routes]");
     }
     MoeRoutePlan result;

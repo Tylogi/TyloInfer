@@ -31,11 +31,13 @@ void test_down(const models::qwen4::Layer& layer) {
             const auto rows = shape[0], columns = shape[1];
             const int routes = 8, experts = rows == 71 ? 4 * routes : 16;
             auto tensor = quantized_residual_weight(experts * rows, columns, type, 27);
-            const auto& weight = *tensor.representation<GgmlQuantizedTensor>();
+            const auto& weight = *tensor.representation<tyloi::encoding::GgmlQuantizedTensor>();
             for (int tokens : {1, 2, 3, 4, 5, 7, 8, 9, 16, 32})
                 for (bool masked : {false, true})
                     try {
-                        auto ids_host = cuda::empty({tokens, routes}, TensorOptions{}.device(kCPU).dtype(kInt64));
+                        auto ids_host = cuda::empty(
+                            {tokens, routes},
+                            tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64));
                         for (int i = 0; i < tokens * routes; ++i)
                             ids_host.data_ptr<int64_t>()[i] =
                                 (i % routes + (rows == 71 ? routes : 3) * (i / routes)) % experts;
@@ -43,25 +45,25 @@ void test_down(const models::qwen4::Layer& layer) {
                             ids_host.data_ptr<int64_t>()[0] = -1;
                             ids_host.data_ptr<int64_t>()[1] = experts;
                         }
-                        auto ids = ids_host.to(kCUDA);
+                        auto ids = ids_host.to(tyloi::tensor::kCUDA);
                         auto host = cuda::empty({experts}, ids_host.options());
                         for (int i = 0; i < experts; ++i)
                             host.data_ptr<uint64_t>()[i] = masked && i % 3 == 0
                                                                ? 0
                                                                : reinterpret_cast<uint64_t>(weight.packed.data_ptr()) +
                                                                      std::uint64_t(i) * rows * weight.row_bytes;
-                        auto addresses = host.to(kCUDA);
+                        auto addresses = host.to(tyloi::tensor::kCUDA);
                         auto groups = cuda::empty({int64_t((tokens * routes + 1) * sizeof(cuda::RouteGroup))},
-                                                  ids.options().dtype(kUInt8));
+                                                  ids.options().dtype(tyloi::tensor::kUInt8));
                         const auto stream = mfq_current_cuda_stream();
                         cuda::prepare_route_groups(ids.data_ptr<int64_t>(), tokens * routes, tokens,
                                                    groups.data_ptr<cuda::RouteGroup>(), stream);
-                        auto source = random_values({tokens * routes, columns}, kFloat32, 83);
+                        auto source = random_values({tokens * routes, columns}, tyloi::tensor::kFloat32, 83);
                         auto input = cuda::empty({int64_t(tokens * routes * cuda::gguf::q8_row_bytes(columns))},
                                                  groups.options());
                         cuda::gguf::quantize_input(source.dense().data_ptr<float>(), tokens * routes, columns,
                                                    input.data_ptr(), stream);
-                        auto output = random_values({tokens, routes, rows}, kFloat32, 54).dense();
+                        auto output = random_values({tokens, routes, rows}, tyloi::tensor::kFloat32, 54).dense();
                         auto expected = output.clone();
                         auto single = output.clone();
                         const auto optimized = [&](int) {
@@ -109,7 +111,7 @@ void test_down(const models::qwen4::Layer& layer) {
                         bank->image.out = rows;
                         bank->source_id = 1;
                         bank->experts = experts;
-                        bank->target = Device(kCUDA, 0);
+                        bank->target = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
                         weights::ExpertRows route_rows{};
                         route_rows.tokens = tokens;
                         route_rows.routes = routes;
@@ -167,18 +169,18 @@ void test_gate_up(const models::qwen4::Layer& layer) {
     ops::ExpertSpec spec;
     layer.configure_experts(spec);
     require(spec.gate_up != nullptr, "expert optimization was not installed");
-    const auto options = TensorOptions{}.device(kCPU);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU);
     for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ4_XS})
         for (auto shape : {std::array<int, 2>{512, 2048}, {96, 256}, {37, 768}}) {
             const auto rows = shape[0], columns = shape[1];
             const int routes = 8, experts = rows == 96 ? 4 * routes : 16;
             auto wg = quantized_residual_weight(experts * rows, columns, type, 11);
             auto wu = quantized_residual_weight(experts * rows, columns, type, 37);
-            const auto& gate_weight = *wg.representation<GgmlQuantizedTensor>();
-            const auto& up_weight = *wu.representation<GgmlQuantizedTensor>();
+            const auto& gate_weight = *wg.representation<tyloi::encoding::GgmlQuantizedTensor>();
+            const auto& up_weight = *wu.representation<tyloi::encoding::GgmlQuantizedTensor>();
             for (int tokens : {1, 2, 3, 4, 5, 7, 8, 12, 16, 32})
                 for (bool masked : {false, true}) {
-                    auto ids_host = cuda::empty({tokens, routes}, options.dtype(kInt64));
+                    auto ids_host = cuda::empty({tokens, routes}, options.dtype(tyloi::tensor::kInt64));
                     for (int i = 0; i < tokens * routes; ++i)
                         ids_host.data_ptr<int64_t>()[i] =
                             (i % routes + (rows == 96 ? routes : 3) * (i / routes)) % experts;
@@ -186,8 +188,8 @@ void test_gate_up(const models::qwen4::Layer& layer) {
                         ids_host.data_ptr<int64_t>()[0] = -1;
                         ids_host.data_ptr<int64_t>()[1] = experts;
                     }
-                    auto ids = ids_host.to(kCUDA);
-                    auto ga_host = cuda::empty({experts}, options.dtype(kInt64));
+                    auto ids = ids_host.to(tyloi::tensor::kCUDA);
+                    auto ga_host = cuda::empty({experts}, options.dtype(tyloi::tensor::kInt64));
                     auto ua_host = cuda::empty_like(ga_host);
                     for (int i = 0; i < experts; ++i) {
                         ga_host.data_ptr<uint64_t>()[i] =
@@ -199,13 +201,13 @@ void test_gate_up(const models::qwen4::Layer& layer) {
                                                  : reinterpret_cast<uint64_t>(up_weight.packed.data_ptr()) +
                                                        i * rows * up_weight.row_bytes;
                     }
-                    auto ga = ga_host.to(kCUDA), ua = ua_host.to(kCUDA);
+                    auto ga = ga_host.to(tyloi::tensor::kCUDA), ua = ua_host.to(tyloi::tensor::kCUDA);
                     auto groups = cuda::empty({int64_t((tokens * routes + 1) * sizeof(cuda::RouteGroup))},
-                                              options.dtype(kUInt8).device(kCUDA));
+                                              options.dtype(tyloi::tensor::kUInt8).device(tyloi::tensor::kCUDA));
                     const auto stream = mfq_current_cuda_stream();
                     cuda::prepare_route_groups(ids.data_ptr<int64_t>(), tokens * routes, tokens,
                                                groups.data_ptr<cuda::RouteGroup>(), stream);
-                    auto source = random_values({tokens, columns}, kFloat32, 46);
+                    auto source = random_values({tokens, columns}, tyloi::tensor::kFloat32, 46);
                     auto input = cuda::empty({int64_t(tokens * cuda::gguf::q8_row_bytes(columns))}, groups.options());
                     cuda::gguf::quantize_input(source.dense().data_ptr<float>(), tokens, columns, input.data_ptr(),
                                                stream);
@@ -250,13 +252,15 @@ void test_gate_up(const models::qwen4::Layer& layer) {
                                     gate.data_ptr<float>(), up.data_ptr<float>(), nullptr, stream),
                                 "unaligned Gate/Up packet accepted vector loads");
                     }
-                    const auto same_projection = [&](const Tensor& actual, const Tensor& expected) {
+                    const auto same_projection = [&](const tyloi::tensor::Tensor& actual,
+                                                     const tyloi::tensor::Tensor& expected) {
                         if (type == GGML_TYPE_IQ4_XS)
                             same(actual, expected);
                         else
                             close_affine_projection(actual, expected);
                     };
-                    const auto same_hidden = [&](const Tensor& actual, const Tensor& expected) {
+                    const auto same_hidden = [&](const tyloi::tensor::Tensor& actual,
+                                                 const tyloi::tensor::Tensor& expected) {
                         if (type == GGML_TYPE_IQ4_XS)
                             same(actual, expected);
                         else
@@ -303,16 +307,16 @@ void test_gate_up(const models::qwen4::Layer& layer) {
                     same(up, single_up);
                     if (rows % 32 == 0)
                         same(hidden, single_hidden);
-                    auto make_bank = [&](const GgmlQuantizedTensor& image) {
+                    auto make_bank = [&](const tyloi::encoding::GgmlQuantizedTensor& image) {
                         auto bank = std::make_shared<GgmlExpertBank>();
                         bank->image = image;
                         bank->image.out = rows;
                         bank->source_id = 1;
                         bank->experts = experts;
-                        bank->target = Device(kCUDA, 0);
+                        bank->target = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
                         return bank;
                     };
-                    const Tensor gate_bank = make_bank(gate_weight), up_bank = make_bank(up_weight);
+                    const tyloi::tensor::Tensor gate_bank = make_bank(gate_weight), up_bank = make_bank(up_weight);
                     auto down_bank = make_bank(up_weight);
                     down_bank->image.neuron_len = rows;
                     down_bank->image.out = columns;
@@ -332,7 +336,7 @@ void test_gate_up(const models::qwen4::Layer& layer) {
                         require(!result.defined(), "unaligned hidden width did not select the generic implementation");
                     if (rows == 96 && !masked) {
                         cuda::DecodeWindow graph(stream);
-                        DenseTensor captured;
+                        tyloi::tensor::DenseTensor captured;
                         cuda::test::capture_test_window(
                             graph, [&] { captured = integrated(); }, [] {}, [&] { captured = {}; });
                         require(graph.valid(), "expert pair did not capture");

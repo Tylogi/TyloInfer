@@ -1,0 +1,10 @@
+{
+  "name": "tyloinfer",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "abseil",
+    "boringssl",
+    { "name": "grpc", "features": ["codegen"] },
+    "protobuf"
+  ]
+}

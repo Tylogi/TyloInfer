@@ -78,7 +78,7 @@ void warm_refill_replacements() {
 
 void warm_refill_variable_roles() {
     using Admission = tyloi::weights::RoutedAdmission;
-    const tyloi::Device device(tyloi::kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     Admission admission;
     const std::array<std::size_t, 3> previous_bytes{208, 720, 400}, previous_caps{256, 768, 512};
     const std::array<std::size_t, 3> bytes{192, 400, 224}, capacities{256, 512, 256};
@@ -116,7 +116,7 @@ void warm_refill_variable_roles() {
             const auto role = std::size_t(image.key >> 32) - 1;
             return Admission::Source{payloads[role]->data(), nullptr, payloads[role]};
         },
-        [](const Admission::Image&) { return tyloi::DenseTensor{}; },
+        [](const Admission::Image&) { return tensor::DenseTensor{}; },
         [](const Admission::Image&) { return Admission::Backup{}; },
         [&](std::span<const Admission::Change> published) { changes.assign(published.begin(), published.end()); },
         [&](std::span<const Admission::Change>) { changes.clear(); },
@@ -144,7 +144,7 @@ void warm_refill_variable_roles() {
 
 void return_workspace_variable_roles(tyloi::cuda::Executor& executor) {
     using namespace tyloi;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     constexpr std::array<std::size_t, 3> previous_bytes{208, 720, 400}, next_bytes{192, 400, 224};
     constexpr std::array<const char*, 3> names{"gate", "up", "down"};
     std::size_t capacity = 0;
@@ -183,7 +183,8 @@ void return_workspace_variable_roles(tyloi::cuda::Executor& executor) {
 
     const std::array request_rows{8};
     weights::PrefillRouteJournal prompt(request_rows);
-    const auto routes = cuda::full({request_rows[0], 1}, 1, TensorOptions{}.device(kCPU).dtype(kInt32));
+    const auto routes =
+        cuda::full({request_rows[0], 1}, 1, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
     cache->attach_prefill(prompt);
     try {
         cache->observe_routes(views, routes, 0, request_rows[0], true, 0, 1);

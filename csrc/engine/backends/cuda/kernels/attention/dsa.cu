@@ -228,14 +228,15 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
 
 } // namespace
 
-::tyloi::DenseTensor glm_interleaved_rope_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor positions,
-                                               ::tyloi::DenseTensor cos, ::tyloi::DenseTensor sin, int64_t rotary_dim) {
+tyloi::tensor::DenseTensor glm_interleaved_rope_cuda(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor positions,
+                                                     tyloi::tensor::DenseTensor cos, tyloi::tensor::DenseTensor sin,
+                                                     int64_t rotary_dim) {
     if (!(x.is_cuda() && x.is_contiguous() && x.dim() == 4))
         throw std::runtime_error("glm_interleaved_rope: x must be contiguous CUDA [B,H,T,D]");
-    if (!((x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32) && positions.is_cuda() &&
-          positions.is_contiguous() && positions.scalar_type() == ::tyloi::kInt64 && cos.is_cuda() && sin.is_cuda() &&
-          cos.is_contiguous() && sin.is_contiguous() && cos.scalar_type() == ::tyloi::kFloat32 &&
-          sin.scalar_type() == ::tyloi::kFloat32))
+    if (!((x.scalar_type() == tyloi::tensor::kFloat16 || x.scalar_type() == tyloi::tensor::kFloat32) &&
+          positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == tyloi::tensor::kInt64 &&
+          cos.is_cuda() && sin.is_cuda() && cos.is_contiguous() && sin.is_contiguous() &&
+          cos.scalar_type() == tyloi::tensor::kFloat32 && sin.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("glm_interleaved_rope: unsupported dtype or placement");
     if (!(x.size(3) % 2 == 0 && rotary_dim > 0 && rotary_dim <= x.size(3) && rotary_dim % 2 == 0 &&
           positions.numel() == x.size(2) && cos.dim() == 2 && sin.sizes() == cos.sizes() &&
@@ -245,7 +246,7 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
     const int pairs = static_cast<int>(x.numel() / 2);
     const int blocks = std::min(65535, (pairs + 255) / 256);
     auto stream = mfq_current_cuda_stream();
-    if (x.scalar_type() == ::tyloi::kFloat16) {
+    if (x.scalar_type() == tyloi::tensor::kFloat16) {
         glm_interleaved_rope_kernel<<<blocks, 256, 0, stream>>>(
             reinterpret_cast<const half*>(x.data_ptr<mfq_half>()), positions.data_ptr<int64_t>(), cos.data_ptr<float>(),
             sin.data_ptr<float>(), reinterpret_cast<half*>(out.data_ptr<mfq_half>()), static_cast<int>(x.size(0)),
@@ -264,17 +265,20 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
     return out;
 }
 
-::tyloi::DenseTensor dsv4_tail_rope_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor positions,
-                                         ::tyloi::DenseTensor cosine, ::tyloi::DenseTensor sine, int64_t rotary_dim) {
+tyloi::tensor::DenseTensor dsv4_tail_rope_cuda(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor positions,
+                                               tyloi::tensor::DenseTensor cosine, tyloi::tensor::DenseTensor sine,
+                                               int64_t rotary_dim) {
     if (!(x.is_cuda() && x.dim() == 4 && x.stride(3) == 1 && x.numel() > 0 &&
-          (x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32) &&
-          positions.device() == x.device() && positions.scalar_type() == ::tyloi::kInt64 && positions.is_contiguous() &&
+          (x.scalar_type() == tyloi::tensor::kFloat16 || x.scalar_type() == tyloi::tensor::kFloat32) &&
+          positions.device() == x.device() && positions.scalar_type() == tyloi::tensor::kInt64 &&
+          positions.is_contiguous() &&
           (positions.numel() == x.size(2) ||
            (positions.dim() == 2 && positions.size(0) == x.size(0) && positions.size(1) == x.size(2))) &&
-          cosine.device() == x.device() && sine.device() == x.device() && cosine.scalar_type() == ::tyloi::kFloat32 &&
-          sine.scalar_type() == ::tyloi::kFloat32 && cosine.is_contiguous() && sine.is_contiguous() &&
-          cosine.dim() == 2 && sine.sizes() == cosine.sizes() && x.size(3) % 2 == 0 && rotary_dim > 0 &&
-          rotary_dim <= x.size(3) && rotary_dim % 2 == 0 && cosine.size(1) >= rotary_dim / 2))
+          cosine.device() == x.device() && sine.device() == x.device() &&
+          cosine.scalar_type() == tyloi::tensor::kFloat32 && sine.scalar_type() == tyloi::tensor::kFloat32 &&
+          cosine.is_contiguous() && sine.is_contiguous() && cosine.dim() == 2 && sine.sizes() == cosine.sizes() &&
+          x.size(3) % 2 == 0 && rotary_dim > 0 && rotary_dim <= x.size(3) && rotary_dim % 2 == 0 &&
+          cosine.size(1) >= rotary_dim / 2))
         throw std::runtime_error("DeepSeek tail RoPE geometry or dtype mismatch");
     auto output = ::tyloi::cuda::empty(x.sizes(), x.options());
     const auto pairs = x.numel() / 2;
@@ -285,7 +289,7 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
         sine.data_ptr<float>(), reinterpret_cast<TYPE*>(output.data_ptr<PTR>()), pairs, int(x.size(1)),                \
         int(x.size(2)), int(x.size(3)), int(rotary_dim), int(cosine.size(1)), x.stride(0), x.stride(1), x.stride(2),   \
         positions.numel() != x.size(2))
-    if (x.scalar_type() == ::tyloi::kFloat16) {
+    if (x.scalar_type() == tyloi::tensor::kFloat16) {
         TYLOINFER_TAIL_ROPE(half, mfq_half);
     } else {
         TYLOINFER_TAIL_ROPE(float, float);
@@ -295,11 +299,12 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
     return output;
 }
 
-::tyloi::DenseTensor glm_dsa_indexer_layer_norm_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor weight,
-                                                     ::tyloi::DenseTensor bias, double eps) {
-    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == ::tyloi::kFloat16 && weight.is_cuda() &&
-          weight.is_contiguous() && weight.scalar_type() == ::tyloi::kFloat32 && bias.is_cuda() &&
-          bias.is_contiguous() && bias.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor glm_dsa_indexer_layer_norm_cuda(tyloi::tensor::DenseTensor x,
+                                                           tyloi::tensor::DenseTensor weight,
+                                                           tyloi::tensor::DenseTensor bias, double eps) {
+    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == tyloi::tensor::kFloat16 && weight.is_cuda() &&
+          weight.is_contiguous() && weight.scalar_type() == tyloi::tensor::kFloat32 && bias.is_cuda() &&
+          bias.is_contiguous() && bias.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("glm_indexer_layer_norm: tensors must be contiguous CUDA f16/f32/f32");
     if (!(x.dim() >= 1 && x.size(-1) == kIndexerDim && weight.numel() == kIndexerDim && bias.numel() == kIndexerDim))
         throw std::runtime_error("glm_indexer_layer_norm: shape mismatch");
@@ -316,11 +321,11 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
     return out;
 }
 
-::tyloi::DenseTensor glm_dsa_cache_write_cuda(::tyloi::DenseTensor cache, ::tyloi::DenseTensor values,
-                                              ::tyloi::DenseTensor positions) {
-    if (!(cache.is_cuda() && cache.is_contiguous() && cache.scalar_type() == ::tyloi::kFloat16 && values.is_cuda() &&
-          values.is_contiguous() && values.scalar_type() == ::tyloi::kFloat16 && positions.is_cuda() &&
-          positions.is_contiguous() && positions.scalar_type() == ::tyloi::kInt64))
+tyloi::tensor::DenseTensor glm_dsa_cache_write_cuda(tyloi::tensor::DenseTensor cache, tyloi::tensor::DenseTensor values,
+                                                    tyloi::tensor::DenseTensor positions) {
+    if (!(cache.is_cuda() && cache.is_contiguous() && cache.scalar_type() == tyloi::tensor::kFloat16 &&
+          values.is_cuda() && values.is_contiguous() && values.scalar_type() == tyloi::tensor::kFloat16 &&
+          positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("glm_cache_write: tensors must be contiguous CUDA f16/f16/i64");
     if (!(cache.dim() == 3 && values.dim() == 3 && cache.size(0) == values.size(0) && cache.size(2) == values.size(2) &&
           positions.numel() == values.size(1)))
@@ -337,12 +342,12 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
     return cache;
 }
 
-::tyloi::DenseTensor glm_dsa_indexer_scores_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                 ::tyloi::DenseTensor weights, int64_t query_offset,
-                                                 int64_t logical_k) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat16 && k.is_cuda() &&
-          k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16 && weights.is_cuda() && weights.is_contiguous() &&
-          weights.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor glm_dsa_indexer_scores_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                       tyloi::tensor::DenseTensor weights, int64_t query_offset,
+                                                       int64_t logical_k) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat16 && k.is_cuda() &&
+          k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16 && weights.is_cuda() &&
+          weights.is_contiguous() && weights.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("glm_indexer_scores: tensors must be contiguous CUDA f16/f16/f32");
     if (!(q.dim() == 4 && k.dim() == 3 && weights.dim() == 3 && q.size(2) == kIndexerHeads &&
           q.size(3) == kIndexerDim && k.size(0) == q.size(0) && k.size(2) == kIndexerDim &&
@@ -368,13 +373,14 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
     return out;
 }
 
-::tyloi::DenseTensor glm_dsa_indexer_scores_decode_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                        ::tyloi::DenseTensor weights, ::tyloi::DenseTensor seq_len,
-                                                        int64_t planned_k) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat16 && k.is_cuda() &&
-          k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16 && weights.is_cuda() && weights.is_contiguous() &&
-          weights.scalar_type() == ::tyloi::kFloat32 && seq_len.is_cuda() && seq_len.is_contiguous() &&
-          seq_len.scalar_type() == ::tyloi::kInt64))
+tyloi::tensor::DenseTensor glm_dsa_indexer_scores_decode_cuda(tyloi::tensor::DenseTensor q,
+                                                              tyloi::tensor::DenseTensor k,
+                                                              tyloi::tensor::DenseTensor weights,
+                                                              tyloi::tensor::DenseTensor seq_len, int64_t planned_k) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat16 && k.is_cuda() &&
+          k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16 && weights.is_cuda() &&
+          weights.is_contiguous() && weights.scalar_type() == tyloi::tensor::kFloat32 && seq_len.is_cuda() &&
+          seq_len.is_contiguous() && seq_len.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("glm_indexer_scores_decode: unsupported dtype or placement");
     if (!(q.dim() == 4 && q.size(1) == 1 && q.size(2) == kIndexerHeads && q.size(3) == kIndexerDim && k.dim() == 3 &&
           k.size(0) == q.size(0) && k.size(2) == kIndexerDim && weights.dim() == 3 && weights.size(0) == q.size(0) &&
@@ -396,13 +402,13 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
     return out;
 }
 
-::tyloi::DenseTensor attention_glm_mla_sparse_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor kv,
-                                                   ::tyloi::DenseTensor indices, ::tyloi::DenseTensor meta,
-                                                   double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32 && kv.is_cuda() &&
-          kv.is_contiguous() && kv.scalar_type() == ::tyloi::kFloat16 && indices.is_cuda() && indices.is_contiguous() &&
-          indices.scalar_type() == ::tyloi::kInt32 && meta.is_cuda() && meta.is_contiguous() &&
-          meta.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor attention_glm_mla_sparse_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor kv,
+                                                         tyloi::tensor::DenseTensor indices,
+                                                         tyloi::tensor::DenseTensor meta, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32 && kv.is_cuda() &&
+          kv.is_contiguous() && kv.scalar_type() == tyloi::tensor::kFloat16 && indices.is_cuda() &&
+          indices.is_contiguous() && indices.scalar_type() == tyloi::tensor::kInt32 && meta.is_cuda() &&
+          meta.is_contiguous() && meta.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("glm_sparse_mla: tensors must be contiguous CUDA f32/f16/i32/f32");
     if (!(q.dim() == 4 && q.size(1) == kMlaHeads && q.size(3) == kMlaDq && kv.dim() == 3 && kv.size(0) == q.size(0) &&
           kv.size(2) == kMlaDq && indices.dim() == 3 && indices.size(0) == q.size(0) && indices.size(1) == q.size(2) &&
@@ -420,7 +426,7 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
                                 static_cast<int>(indices.size(2)), kMlaDq, kMlaDv, false);
     if (!(static_cast<size_t>(meta.numel()) >= plan.workspace_bytes / sizeof(float)))
         throw std::runtime_error("glm_sparse_mla: meta workspace too small");
-    auto output = ::tyloi::cuda::empty({batch, tokens, kMlaHeads, kMlaDv}, q.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::empty({batch, tokens, kMlaHeads, kMlaDv}, q.options().dtype(tyloi::tensor::kFloat32));
     const int64_t strides[] = {q.stride(0), q.stride(1), q.stride(2), q.stride(3)};
     mma::launch(plan, q.data_ptr(), kv.data_ptr(), kv.data_ptr(), indices.data_ptr<int32_t>(), nullptr, nullptr,
                 nullptr, strides, false, true, false, 0, {}, static_cast<float>(scale), output.data_ptr<float>(),
@@ -428,34 +434,37 @@ __global__ void glm_indexer_scores_kernel(const half* __restrict__ q, const half
     return output;
 }
 
-::tyloi::DenseTensor attention_mla_latent_selected_cuda(const ::tyloi::DenseTensor& q, const ::tyloi::DenseTensor& kv,
-                                                        const ::tyloi::DenseTensor& indices,
-                                                        const ::tyloi::DenseTensor& sinks, double scale) {
+tyloi::tensor::DenseTensor attention_mla_latent_selected_cuda(const tyloi::tensor::DenseTensor& q,
+                                                              const tyloi::tensor::DenseTensor& kv,
+                                                              const tyloi::tensor::DenseTensor& indices,
+                                                              const tyloi::tensor::DenseTensor& sinks, double scale) {
     namespace mma = tyloi::cuda::sparse_mma_raw;
     TYLOINFER_RUNTIME_CHECK(
         q.is_cuda() && kv.is_cuda() && q.device() == kv.device() && q.dim() == 4 && q.size(0) > 0 &&
             q.size(0) <= INT_MAX && q.size(1) > 0 && q.size(1) <= INT_MAX && q.size(2) > 0 && q.size(2) <= INT_MAX &&
-            q.size(3) == kMlaDq && (q.scalar_type() == ::tyloi::kFloat32 || q.scalar_type() == ::tyloi::kFloat16) &&
-            kv.is_contiguous() && kv.scalar_type() == ::tyloi::kFloat16 && kv.dim() == 3 && kv.size(0) == q.size(0) &&
-            kv.size(1) > 0 && kv.size(1) <= INT_MAX && kv.size(2) == kMlaDq && indices.device() == q.device() &&
-            indices.dim() == 3 && indices.size(0) == q.size(0) && indices.size(1) == q.size(2) && std::isfinite(scale),
+            q.size(3) == kMlaDq &&
+            (q.scalar_type() == tyloi::tensor::kFloat32 || q.scalar_type() == tyloi::tensor::kFloat16) &&
+            kv.is_contiguous() && kv.scalar_type() == tyloi::tensor::kFloat16 && kv.dim() == 3 &&
+            kv.size(0) == q.size(0) && kv.size(1) > 0 && kv.size(1) <= INT_MAX && kv.size(2) == kMlaDq &&
+            indices.device() == q.device() && indices.dim() == 3 && indices.size(0) == q.size(0) &&
+            indices.size(1) == q.size(2) && std::isfinite(scale),
         "invalid latent MLA selected operands");
     TYLOINFER_RUNTIME_CHECK(!sinks.defined() ||
                                 (sinks.device() == q.device() && sinks.is_contiguous() &&
-                                 sinks.scalar_type() == ::tyloi::kFloat32 && sinks.numel() == q.size(1)),
+                                 sinks.scalar_type() == tyloi::tensor::kFloat32 && sinks.numel() == q.size(1)),
                             "invalid latent MLA sinks");
     const MfqCudaGuard guard(q.device());
     const auto tile = mma::selection_alignment(kMlaDq, kMlaDv, q.get_device());
     auto [safe, mask] = mfq_selected_attention::prepare_indices(indices, kv.size(1), tile);
     const auto plan = mma::plan(int(q.size(0)), int(q.size(2)), int(q.size(1)), 1, int(kv.size(1)), int(safe.size(2)),
                                 kMlaDq, kMlaDv, false);
-    auto output =
-        ::tyloi::cuda::empty({q.size(0), q.size(2), q.size(1), int64_t(kMlaDv)}, q.options().dtype(::tyloi::kFloat32));
-    auto workspace = ::tyloi::cuda::empty({int64_t(plan.workspace_bytes)}, q.options().dtype(::tyloi::kUInt8));
+    auto output = ::tyloi::cuda::empty({q.size(0), q.size(2), q.size(1), int64_t(kMlaDv)},
+                                       q.options().dtype(tyloi::tensor::kFloat32));
+    auto workspace = ::tyloi::cuda::empty({int64_t(plan.workspace_bytes)}, q.options().dtype(tyloi::tensor::kUInt8));
     const int64_t strides[] = {q.stride(0), q.stride(1), q.stride(2), q.stride(3)};
     mma::launch(plan, q.data_ptr(), kv.data_ptr(), kv.data_ptr(), safe.data_ptr<int32_t>(), mask.data_ptr(),
                 sinks.defined() ? sinks.data_ptr<float>() : nullptr, nullptr, strides,
-                q.scalar_type() == ::tyloi::kFloat16, q.is_contiguous(), false, 0, {}, float(scale),
+                q.scalar_type() == tyloi::tensor::kFloat16, q.is_contiguous(), false, 0, {}, float(scale),
                 output.data_ptr<float>(), workspace.data_ptr(), plan.workspace_bytes, false, mfq_current_cuda_stream());
     return output;
 }
@@ -489,13 +498,13 @@ __global__ void expand_mla_indices(const int32_t* groups, const int64_t* positio
 }
 } // namespace
 
-::tyloi::DenseTensor mla_group_token_indices_cuda(const ::tyloi::DenseTensor& groups,
-                                                  const ::tyloi::DenseTensor& positions, int64_t batch, int64_t tokens,
-                                                  int64_t group_size, int64_t window, int64_t cache_capacity,
-                                                  bool keep_tail) {
+tyloi::tensor::DenseTensor mla_group_token_indices_cuda(const tyloi::tensor::DenseTensor& groups,
+                                                        const tyloi::tensor::DenseTensor& positions, int64_t batch,
+                                                        int64_t tokens, int64_t group_size, int64_t window,
+                                                        int64_t cache_capacity, bool keep_tail) {
 
     TYLOINFER_RUNTIME_CHECK(batch > 0 && batch <= INT_MAX && tokens > 0 && tokens <= INT_MAX && positions.is_cuda() &&
-                                positions.is_contiguous() && positions.scalar_type() == ::tyloi::kInt64 &&
+                                positions.is_contiguous() && positions.scalar_type() == tyloi::tensor::kInt64 &&
                                 ((positions.dim() == 1 && positions.size(0) == tokens) ||
                                  (positions.dim() == 2 && positions.size(0) == batch && positions.size(1) == tokens)) &&
                                 group_size > 0 && group_size <= INT_MAX && window >= 0 && window <= INT_MAX &&
@@ -504,7 +513,7 @@ __global__ void expand_mla_indices(const int32_t* groups, const int64_t* positio
     int64_t selected = 0;
     if (groups.defined()) {
         TYLOINFER_RUNTIME_CHECK(groups.device() == positions.device() && groups.is_contiguous() &&
-                                    groups.scalar_type() == ::tyloi::kInt32 && groups.dim() == 3 &&
+                                    groups.scalar_type() == tyloi::tensor::kInt32 && groups.dim() == 3 &&
                                     groups.size(0) == batch && groups.size(1) == tokens && groups.size(2) > 0 &&
                                     groups.size(2) <= INT_MAX / group_size,
                                 "invalid latent MLA group selection");
@@ -515,7 +524,7 @@ __global__ void expand_mla_indices(const int32_t* groups, const int64_t* positio
                             "invalid latent MLA selection width or ring");
     const auto alignment = tyloi::cuda::sparse_mma_raw::selection_alignment(kMlaDq, kMlaDv, positions.get_device());
     const auto padded = (live + alignment - 1) / alignment * alignment;
-    auto indices = ::tyloi::cuda::empty({batch, tokens, padded}, positions.options().dtype(::tyloi::kInt32));
+    auto indices = ::tyloi::cuda::empty({batch, tokens, padded}, positions.options().dtype(tyloi::tensor::kInt32));
     constexpr int threads = 256;
     const int blocks = int(std::min<int64_t>((indices.numel() - 1) / threads + 1, 65535));
     expand_mla_indices<<<blocks, threads, 0, mfq_current_cuda_stream()>>>(

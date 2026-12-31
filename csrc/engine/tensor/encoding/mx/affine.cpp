@@ -5,7 +5,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace tyloi {
+namespace tyloi::encoding {
 namespace {
 std::uint64_t product(std::uint64_t left, std::uint64_t right) {
     if (left && right > std::numeric_limits<std::uint64_t>::max() / left)
@@ -32,4 +32,4 @@ void MlxAffineLayout::validate() {
     if (prefix_bytes > maximum - values_bytes || scales_bytes > (maximum - prefix_bytes - values_bytes) / 2)
         throw std::overflow_error("MLX affine tensor extent overflow");
 }
-} // namespace tyloi
+} // namespace tyloi::encoding

@@ -1,19 +1,15 @@
 #include "hip/hip_runtime.h"
-#include "../../runtime/execution_options.h"
 #include "hip_execution.h"
 
 #include "mfq_hip_quant_ops.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,243 +17,6 @@
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
-
-namespace {
-
-std::optional<std::string> environment(const char* name) {
-    const char* value = std::getenv(name);
-    if (value == nullptr || value[0] == '\0')
-        return std::nullopt;
-    return value;
-}
-
-bool environment_flag(const char* name, bool fallback) {
-    const auto value = environment(name);
-    if (!value)
-        return fallback;
-    int parsed = 0;
-    const auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), parsed);
-    if (error != std::errc{} || end != value->data() + value->size()) {
-        throw std::runtime_error(std::string("invalid ") + name);
-    }
-    return parsed != 0;
-}
-
-int environment_int(const char* name, int fallback, int minimum, int maximum) {
-    const auto value = environment(name);
-    if (!value)
-        return fallback;
-    int parsed = 0;
-    const auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), parsed);
-    if (error != std::errc{} || end != value->data() + value->size() || parsed < minimum || parsed > maximum) {
-        throw std::runtime_error(std::string("invalid ") + name);
-    }
-    return parsed;
-}
-
-std::size_t environment_size(const char* name, std::size_t fallback) {
-    const auto value = environment(name);
-    if (!value)
-        return fallback;
-    std::size_t parsed = 0;
-    const auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), parsed);
-    if (error != std::errc{} || end != value->data() + value->size()) {
-        throw std::runtime_error(std::string("invalid ") + name);
-    }
-    return parsed;
-}
-
-bool enabled_unless_disabled(const char* name) { return !environment_flag(name, false); }
-
-} // namespace
-
-namespace mfq::cuda::runtime_options {
-namespace {
-bool exact_one(const char* name, bool fallback = false) {
-    const auto* value = std::getenv(name);
-    return value ? std::string_view(value) == "1" : fallback;
-}
-bool first_nonzero(const char* name, bool fallback) {
-    const auto* value = std::getenv(name);
-    return value ? value[0] != '0' : fallback;
-}
-} // namespace
-bool resident_plan_overlap() {
-    const auto* value = std::getenv("TYLOINFER_MFE_RESIDENT_PLAN_OVERLAP");
-    return value && std::atoi(value) == 1;
-}
-std::optional<bool> rotary_fusion() {
-    const auto* value = std::getenv("TYLOINFER_ROTARY_FUSED");
-    return value ? std::optional<bool>(std::string_view(value) == "1") : std::nullopt;
-}
-bool mhc_timings() { return exact_one("TYLOINFER_TRACE_MHC_TIMINGS"); }
-bool layer_timings() {
-    const auto* value = std::getenv("TYLOINFER_TRACE_LAYER_TIMINGS");
-    return value && std::string_view(value) != "0";
-}
-bool router_lookahead() { return exact_one("TYLOINFER_MOE_ROUTER_LOOKAHEAD"); }
-std::size_t workspace_reserve_bytes() {
-    std::size_t reserve = std::size_t(4) * 1024 * 1024 * 1024;
-    if (const auto* value = std::getenv("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB")) {
-        char* end = nullptr;
-        const double gib = std::strtod(value, &end);
-        const long double bytes = static_cast<long double>(gib) * 1024 * 1024 * 1024;
-        if (end == value || *end || !std::isfinite(gib) || gib < 0 || bytes > std::numeric_limits<std::size_t>::max())
-            throw std::runtime_error("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB must be finite and non-negative");
-        reserve = static_cast<std::size_t>(bytes);
-    }
-    return reserve;
-}
-bool phased_transfer() { return exact_one("TYLOINFER_MOE_FFN_TRANSFER_PHASES", true); }
-bool mapped_copy_overlap() { return exact_one("TYLOINFER_MOE_MAPPED_COPY_OVERLAP"); }
-bool background_calibration() { return exact_one("TYLOINFER_MOE_CPU_BACKGROUND_CALIBRATION", true); }
-bool early_gate_up() { return first_nonzero("TYLOINFER_MFE_EARLY_GU", true); }
-bool parallel_gate_up() { return first_nonzero("TYLOINFER_MFE_PARALLEL_GU", true); }
-bool cpu_transfer_budget() { return first_nonzero("TYLOINFER_MOE_CPU_TRANSFER_BUDGET", true); }
-bool transfer_cache() { return first_nonzero("TYLOINFER_MOE_TRANSFER_CACHE", false); }
-bool mapped_copy() { return first_nonzero("TYLOINFER_MOE_MAPPED_COPY", false); }
-MoeDiagnostics moe_diagnostics() {
-    MoeDiagnostics result;
-    result.cpu_rows = exact_one("TYLOINFER_TRACE_CPU_ROWS");
-    result.cpu_rows_fail_alloc = exact_one("TYLOINFER_TRACE_CPU_ROWS_FAIL_ALLOC");
-    result.dma = exact_one("TYLOINFER_TRACE_MOE_DMA");
-    result.dma_fail_alloc = exact_one("TYLOINFER_TRACE_MOE_DMA_FAIL_ALLOC");
-    result.shared_cpu_cost = exact_one("TYLOINFER_MOE_SHARED_CPU_COST");
-    if (const auto* path = std::getenv("TYLOINFER_MOE_DISPATCH_RECORD"))
-        result.dispatch_record = path;
-    if (const auto* path = std::getenv("TYLOINFER_MOE_MISS_RECORD"))
-        result.miss_record = path;
-    if (const auto* path = std::getenv("TYLOINFER_MOE_DISPATCH_REPLAY"))
-        result.dispatch_replay = path;
-    return result;
-}
-} // namespace mfq::cuda::runtime_options
-
-CudaExecutionConfig load_cuda_execution_config() {
-    CudaExecutionConfig result;
-    result.profile_filter = environment("TYLOINFER_PROFILE_CUDA_FILTER").value_or("");
-    result.moe_route_stats_path = environment("TYLOINFER_MOE_ROUTE_STATS").value_or("");
-    result.moe_route_output_energy = environment_flag("TYLOINFER_MOE_ROUTE_OUTPUT_ENERGY", false);
-    result.report_cuda_memory = environment_flag("TYLOINFER_REPORT_CUDA_MEMORY", false);
-
-    const auto parallel_graph = environment("TYLOINFER_MODEL_PARALLEL_CUDA_GRAPH");
-    if (parallel_graph) {
-        result.model_parallel_cuda_graph = environment_flag("TYLOINFER_MODEL_PARALLEL_CUDA_GRAPH", true);
-        result.tensor_parallel_cuda_graph = result.model_parallel_cuda_graph;
-        result.expert_parallel_cuda_graph = result.model_parallel_cuda_graph;
-    } else {
-        result.tensor_parallel_cuda_graph = environment_flag("TYLOINFER_TP_CUDA_GRAPH", true);
-        result.expert_parallel_cuda_graph = environment_flag("TYLOINFER_EP_CUDA_GRAPH", true);
-    }
-    result.tensor_parallel_grouped_projections = environment_flag("TYLOINFER_TP_GROUPED_PROJECTIONS", true);
-    result.tensor_parallel_shared_linear_attention_input =
-        environment_flag("TYLOINFER_TP_SHARED_LINEAR_ATTENTION_INPUT", true);
-    result.tensor_parallel_mirror_linear_attention_scalars =
-        environment_flag("TYLOINFER_TP_MIRROR_LINEAR_ATTENTION_SCALARS", true);
-    result.tensor_parallel_mirror_qwen35_attention_kv =
-        environment_flag("TYLOINFER_TP_MIRROR_QWEN35_ATTENTION_KV", true);
-    result.model_parallel_reduce_to_primary = environment("TYLOINFER_MODEL_PARALLEL_REDUCE_TO_PRIMARY")
-                                                  ? environment_flag("TYLOINFER_MODEL_PARALLEL_REDUCE_TO_PRIMARY", true)
-                                                  : environment_flag("TYLOINFER_TP_REDUCE_TO_PRIMARY", true);
-    result.model_parallel_fp16_reduce = environment("TYLOINFER_MODEL_PARALLEL_FP16_REDUCE")
-                                            ? environment_flag("TYLOINFER_MODEL_PARALLEL_FP16_REDUCE", true)
-                                            : environment_flag("TYLOINFER_TP_FP16_REDUCE", true);
-    result.model_parallel_peer_first_launch = environment("TYLOINFER_MODEL_PARALLEL_PEER_FIRST_LAUNCH")
-                                                  ? environment_flag("TYLOINFER_MODEL_PARALLEL_PEER_FIRST_LAUNCH", true)
-                                                  : environment_flag("TYLOINFER_TP_PEER_FIRST_LAUNCH", true);
-
-    result.decode_branch_parallel = enabled_unless_disabled("TYLOINFER_DISABLE_DECODE_BRANCH_PARALLEL");
-    result.tensor_parallel_shard_native_float = environment_flag("TYLOINFER_TP_SHARD_NATIVE_FLOAT", false);
-    result.nvq_fusion = environment("TYLOINFER_DISABLE_NVQ_FUSION")
-                            ? enabled_unless_disabled("TYLOINFER_DISABLE_NVQ_FUSION")
-                            : enabled_unless_disabled("TYLOINFER_DISABLE_NIQ_FUSION");
-    result.nvq2_exec = environment("TYLOINFER_DISABLE_NVQ2_EXEC")
-                           ? enabled_unless_disabled("TYLOINFER_DISABLE_NVQ2_EXEC")
-                           : enabled_unless_disabled("TYLOINFER_DISABLE_NIQ2_EXEC");
-    result.nvq_extended_group_exec = environment_flag("TYLOINFER_NVQ_EXTENDED_GROUP_EXEC", false);
-    result.moe_nvq_heterogeneous = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_NVQ_HETERO");
-    result.moe_nvq_heterogeneous_decode = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_NVQ_HETERO_DECODE") &&
-                                          !environment_flag("TYLOINFER_NVQ_MOE_EXACT_REDUCTION", false) &&
-                                          !environment("TYLOINFER_NVQ_MOE_ROWS_PER_BLOCK") &&
-                                          !environment("TYLOINFER_NVQ_MOE_WARPS") &&
-                                          !environment("TYLOINFER_NVQ_MOE_SHARE_GROUP_STATE");
-    result.moe_nvq_active_decode = environment_flag("TYLOINFER_MOE_NVQ_ACTIVE_DECODE", false);
-    result.moe_prefill_mma = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_PREFILL_MMA");
-    result.moe_prefill_mma_min_tokens =
-        environment_int("TYLOINFER_MOE_PREFILL_MMA_MIN_TOKENS", 9, 9, std::numeric_limits<int>::max());
-    result.moe_small_heterogeneous = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_SMALL_HETERO");
-    result.moe_delayed_route_readback = environment_flag("TYLOINFER_MOE_DELAYED_ROUTE_READBACK", true);
-    result.moe_projection_bundle_prefetch = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_PROJECTION_BUNDLE_PREFETCH");
-    result.split_moe_activation_reuse = enabled_unless_disabled("TYLOINFER_DISABLE_SPLIT_MOE_ACTIVATION_REUSE");
-    result.moe_gpu_resident_dispatch = environment_flag("TYLOINFER_MOE_GPU_RESIDENT_DISPATCH", false);
-    result.moe_ffn_fused_activation = environment_flag("TYLOINFER_MOE_FFN_FUSED_ACTIVATION", true);
-    result.moe_two_stage_ffn = environment_flag("TYLOINFER_MOE_TWO_STAGE_FFN", false);
-    result.moe_swiglu_quant_fusion = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_SWIGLU_QUANT_FUSION");
-    result.moe_reduce_gate_fusion = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_REDUCE_GATE_FUSION");
-    result.ffn_geglu_fusion = enabled_unless_disabled("TYLOINFER_DISABLE_FFN_GEGLU_FUSION");
-    result.ffn_swiglu_fusion = enabled_unless_disabled("TYLOINFER_DISABLE_FFN_SWIGLU_FUSION");
-    result.important_neuron_branch_parallel = enabled_unless_disabled("TYLOINFER_DISABLE_IN_BRANCH_PARALLEL");
-    result.gemma4_fused_norms = environment_flag("TYLOINFER_GEMMA4_FUSED_NORMS", true);
-    result.dsv4_groupwise_output_a = environment_flag("TYLOINFER_DSV4_GROUPWISE_OUTPUT_A", true);
-    result.diagnostic_nint_group = enabled_unless_disabled("TYLOINFER_DIAGNOSTIC_DISABLE_NINT_GROUP");
-    result.diagnostic_fp32_residual = environment_flag("TYLOINFER_DIAGNOSTIC_FP32_RESIDUAL", false);
-    result.diagnostic_in_f32_down = environment_flag("TYLOINFER_DIAGNOSTIC_IN_F32_DOWN", false);
-    result.kv_cache_write_aten = environment_flag("TYLOINFER_KV_CACHE_WRITE_ATEN", false);
-    result.gdn_transposed_state = environment_flag("TYLOINFER_GDN_TRANSPOSED_STATE", true);
-    result.gdn_fused_output = environment_flag("TYLOINFER_GDN_FUSED_OUTPUT", true);
-    result.linear_conv_prefill_fused = environment_flag("TYLOINFER_LINEAR_CONV_PREFILL_FUSED", true);
-    result.minicpm_fused_bf16_rope = environment_flag("TYLOINFER_MINICPM_FUSED_BF16_ROPE", true);
-    result.minicpm_fused_qk_norm_rope_kv = environment_flag("TYLOINFER_MINICPM_FUSED_QK_NORM_ROPE_KV", true);
-    result.minicpm_fused_bf16_rmsnorm = environment_flag("TYLOINFER_MINICPM_FUSED_BF16_RMSNORM", true);
-    result.minicpm_fused_rope_kv = environment_flag("TYLOINFER_MINICPM_FUSED_ROPE_KV", true);
-    result.minicpm_bf16_flash128 = enabled_unless_disabled("TYLOINFER_DISABLE_MINICPM_BF16_FLASH128");
-    result.minicpm_flash128_specialized_casts =
-        enabled_unless_disabled("TYLOINFER_DISABLE_MINICPM_FLASH128_SPECIALIZED_CASTS");
-    result.minicpm_bf16_gqa_decode = environment_flag("TYLOINFER_MINICPM_BF16_GQA_DECODE", true);
-    result.minicpm_bf16_swiglu_fusion = enabled_unless_disabled("TYLOINFER_DISABLE_MINICPM_BF16_SWIGLU_FUSION");
-    result.minicpm_bf16_residual_acc = enabled_unless_disabled("TYLOINFER_DISABLE_MINICPM_BF16_RESIDUAL_ACC");
-    result.mma_attention = environment_flag("TYLOINFER_MMA_ATTENTION", true);
-    result.mma_attention_decode = environment_flag("TYLOINFER_MMA_ATTENTION_DECODE", true);
-    result.attention_decode_aten = environment_flag("TYLOINFER_ATTENTION_DECODE_ATEN", false);
-    result.attention_decode_split_k = environment_flag("TYLOINFER_ATTENTION_DECODE_SPLITK", true);
-    result.deepseek_v41_engram_cache_rows = environment_size("TYLOINFER_DEEPSEEK_V41_ENGRAM_CACHE_ROWS", 16'384);
-    result.moe_mapped_gather = environment_flag("TYLOINFER_MOE_MAPPED_GATHER", false);
-    result.moe_mapped_copy_blocks = environment_int("TYLOINFER_MOE_MAPPED_COPY_BLOCKS", 64, 4, 128);
-    result.moe_ssd_io_workers = environment_int("TYLOINFER_MOE_SSD_IO_WORKERS", 8, 1, 64);
-    result.moe_ssd_overlap = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_SSD_OVERLAP");
-    result.moe_ssd_ranges = enabled_unless_disabled("TYLOINFER_DISABLE_MOE_SSD_RANGES");
-    result.moe_host_cache_bytes = environment_size("TYLOINFER_MOE_HOST_CACHE_BYTES", 0);
-    result.moe_pipeline = environment_flag("TYLOINFER_MOE_PIPELINE", false);
-    result.moe_hybrid_cpu = environment_flag("TYLOINFER_MOE_HYBRID_CPU", false);
-    result.moe_preload_all = environment_flag("TYLOINFER_MOE_PRELOAD_ALL", false);
-    result.moe_assert_resident = environment_flag("TYLOINFER_MOE_ASSERT_RESIDENT", false);
-    result.moe_ram_pcie = environment_flag("TYLOINFER_MOE_RAM_PCIE", false);
-    result.moe_direct_ram = environment_flag("TYLOINFER_MOE_DIRECT_RAM", true);
-    result.moe_residency_adapt = environment_flag("TYLOINFER_MOE_RESIDENCY_ADAPT", true);
-    result.moe_residency_warm = environment_flag("TYLOINFER_MOE_RESIDENCY_WARM", true);
-    result.moe_residency_projection_heat = environment_flag("TYLOINFER_MOE_RESIDENCY_PROJECTION_HEAT", true);
-    result.moe_host_physical_bytes = environment_size("TYLOINFER_MOE_HOST_PHYSICAL_BYTES", 0);
-    result.gr_fused_projections = environment_flag("TYLOINFER_GR_FUSED_PROJECTIONS", true);
-    result.gr_fused_projection_activation = environment_flag("TYLOINFER_GR_FUSED_PROJECTION_ACTIVATION", true);
-    result.gr_fused_post_norm = environment_flag("TYLOINFER_GR_FUSED_POST_NORM", true);
-    result.gdn_fused_preparation = environment_flag("TYLOINFER_GDN_FUSED_PREPARATION", true);
-    result.gdn_fused_core = environment_flag("TYLOINFER_GDN_FUSED_CORE", true);
-    result.gr_prepared_dense_projection = environment_flag("TYLOINFER_GR_PREPARED_DENSE_PROJECTION", false);
-    result.gr_native_projection_input = environment_flag("TYLOINFER_GR_NATIVE_PROJECTION_INPUT", true);
-    result.gr_fixed_group_projection = environment_flag("TYLOINFER_GR_FIXED_GROUP_PROJECTION", true);
-    result.gr_compact_mix = environment_flag("TYLOINFER_GR_COMPACT_MIX", true);
-    result.gr_two_stage = environment_flag("TYLOINFER_GR_TWO_STAGE", true);
-    result.gr_two_stage_dense_injection = environment_flag("TYLOINFER_GR_TWO_STAGE_DENSE_INJECTION", true);
-    result.moe_nint_heterogeneous_decode = environment_flag("TYLOINFER_MOE_NINT_HETEROGENEOUS_DECODE", true);
-    if (const auto value = environment("TYLOINFER_MOE_RAM_PCIE_FRACTION")) {
-        std::size_t end = 0;
-        const auto fraction = std::stod(*value, &end);
-        if (end != value->size() || !std::isfinite(fraction) || fraction < 0 || fraction > 1)
-            throw std::invalid_argument("TYLOINFER_MOE_RAM_PCIE_FRACTION must be in [0,1]");
-        result.moe_ram_pcie_fraction = fraction;
-    }
-    return result;
-}
 
 void mfq_release_host_allocator_cache() noexcept {
 #if defined(__GLIBC__)
@@ -479,7 +238,7 @@ KlKvCacheCapacityScope::KlKvCacheCapacityScope(int64_t capacity, KlMmqState& cur
 
 KlKvCacheCapacityScope::~KlKvCacheCapacityScope() { state.kv_cache_capacity = previous_capacity; }
 
-CudaExecutionContext::CudaExecutionContext() : config(load_cuda_execution_config()) {
+CudaExecutionContext::CudaExecutionContext() : config{} {
     profiler.filter = config.profile_filter;
 }
 

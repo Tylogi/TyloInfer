@@ -255,13 +255,7 @@ CacheView view(const tb::Tensor& data,const tb::Tensor& chunks,const QuantizedKv
 }
 }
 
-KvQuantization cuda_kv_quantization() {
-    const char* text=std::getenv("TYLOINFER_KV_TURBOQUANT_BITS");if(!text||!*text)return {};
-    size_t consumed=0;double bits=std::stod(text,&consumed);
-    TYLOINFER_RUNTIME_CHECK(consumed==std::string(text).size()&&valid_bits(bits),"invalid TurboQuant KV bit width");return {bits};
-}
 int cuda_kv_packed_width(int d,int bits){TYLOINFER_RUNTIME_CHECK(bits>=2&&bits<=8,"invalid TurboQuant component bits");return 1+(rotation_width(d)*bits+31)/32;}
-std::string cuda_kv_quantization_tag(){auto q=cuda_kv_quantization();return q.enabled()?"-tq-k"+std::to_string(q.key_bits())+"v"+std::to_string(q.value_bits()):"";}
 tb::Tensor cuda_kv_encode(const tb::Tensor& source,int bits,bool value) {
     TYLOINFER_RUNTIME_CHECK(source.is_cuda()&&source.dim()>0,"TurboQuant requires a CUDA tensor");
     MfqCudaGuard guard(source.get_device());
@@ -375,12 +369,6 @@ tb::Tensor cuda_kv_attention(const tb::Tensor& query,const tb::Tensor& keys,cons
     int parts=1;
     while(parts<desired && parts<limit)parts*=2;
     while(parts>limit && parts>1)parts/=2;
-    if(const char* option=std::getenv("TYLOINFER_HIP_KV_PARTS")) {
-        size_t consumed=0;const int requested=std::stoi(option,&consumed);
-        TYLOINFER_RUNTIME_CHECK(consumed==std::string(option).size() && requested>=1 && requested<=256,
-            "HIP KV attention parts must be 1..256");
-        parts=requested;
-    }
     const int span=((slots+parts*8-1)/(parts*8))*8;
     auto partial=tb::empty({b,h,t,parts,w},q.options()),stats=tb::empty({b,h,t,parts,2},q.options());
     auto output=tb::empty({b,t,h,d},q.options());

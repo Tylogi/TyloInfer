@@ -8,7 +8,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace tyloi {
+namespace tyloi::encoding {
 namespace {
 
 constexpr std::size_t kRankStride = 256;
@@ -114,8 +114,8 @@ const std::uint8_t* NintRows::selectors(std::size_t offset, std::size_t size, st
 void NintRows::initialize() {
     Cursor cursor(nbytes_, read_);
     const auto raw_bits = cursor.scalar<std::uint8_t>();
-    adaptive_ = tyloi::nint_has_adaptive_storage(raw_bits);
-    bits_ = tyloi::nint_logical_bits(raw_bits);
+    adaptive_ = nint_has_adaptive_storage(raw_bits);
+    bits_ = nint_logical_bits(raw_bits);
     sub_bits_ = cursor.scalar<std::uint8_t>();
     group_size_ = cursor.scalar<std::int32_t>();
     const auto axis = cursor.scalar<std::int32_t>();
@@ -187,11 +187,11 @@ std::vector<std::uint8_t> NintRows::slice_rows_blob(std::int64_t begin, std::int
     return std::move(plan.bytes);
 }
 
-detail::PackedRowRead NintRows::prepare_rows_blob(std::int64_t begin, std::int64_t end) const {
+PackedRowRead NintRows::prepare_rows_blob(std::int64_t begin, std::int64_t end) const {
     if (begin < 0 || end <= begin || end > rows_)
         throw std::out_of_range("NINT contiguous row range");
     const auto count = static_cast<std::uint32_t>(end - begin);
-    detail::PackedRowRead plan;
+    PackedRowRead plan;
     auto& result = plan.bytes;
     result.reserve(row_range_nbytes(begin, end));
     const auto scalar = [&](auto value) {
@@ -211,7 +211,7 @@ detail::PackedRowRead NintRows::prepare_rows_blob(std::int64_t begin, std::int64
     for (auto base : {neuron_scale_offset_, neuron_min_offset_})
         plan.append(base, std::uint64_t(begin) * 16, std::uint64_t(count) * 16);
     const auto selected_bits = [&](const std::uint8_t* selectors, int bits) {
-        detail::append_packed_range(
+        append_packed_range(
             result,
             [&](std::size_t offset, std::uint8_t* out, std::size_t size) {
                 std::memcpy(out, selectors + offset, size);
@@ -474,4 +474,4 @@ void NintRowBatch::copy_row(std::size_t row, NintRowBatch& output) const {
     result.descriptors_.insert(result.descriptors_.end(), d + 3, d + 6);
     output.append_batch(result);
 }
-} // namespace tyloi
+} // namespace tyloi::encoding

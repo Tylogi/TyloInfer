@@ -1,3 +1,4 @@
+import { fixtureReads } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Optimizations } from '../../inference/models/optimizations.ts';
+import { Optimizations } from '../../shared/inference/models/optimizations.ts';
 
 void test('optimization updates verify release assets and preserve disabled packages on success and failure', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-optimization-'));
@@ -14,13 +15,11 @@ void test('optimization updates verify release assets and preserve disabled pack
   const packages = new Optimizations(
     {
       roots: [],
-      executable: process.execPath,
-      runtimeArguments: [
-        '-e',
-        'console.log(JSON.stringify({backend:"cuda",abi:1,cuda_runtime_major:12}))',
-        '--',
-      ],
-      runtimeEnvironment: { TYLOINFER_PLUGIN_DIR: root },
+      executable: join(root, 'tyloi-host'),
+      rpc: {
+        ...fixtureReads(),
+        getHardware: () => Promise.resolve({ backend: 'cuda', pluginAbi: 1, cudaRuntimeMajor: 12 }),
+      },
     },
     () => busy,
   );
@@ -30,7 +29,7 @@ void test('optimization updates verify release assets and preserve disabled pack
   });
 
   const library = 'tyloinfer-opt-qwen4' + (process.platform === 'win32' ? '.dll' : '.so');
-  const destination = join(root, 'cuda', 'qwen4', library);
+  const destination = join(root, 'plugins', 'cuda', 'qwen4', library);
   const item = {
     schema: 1,
     id: 'qwen4',
@@ -41,7 +40,7 @@ void test('optimization updates verify release assets and preserve disabled pack
     cuda_runtime_major: 12,
     platform: process.platform === 'win32' ? 'Windows' : 'Linux',
     architecture: process.arch === 'arm64' ? 'aarch64' : 'x86_64',
-    files: [library, 'LICENSE'].map((name) => ({
+    files: [library, 'LICENSE', 'NOTICE'].map((name) => ({
       name,
       size: name.length,
       sha256: createHash('sha256').update(name).digest('hex'),
@@ -102,7 +101,7 @@ void test('optimization updates verify release assets and preserve disabled pack
   const current = (await packages.list(false)).data[0];
   assert.equal(current?.installed_version, '2');
   assert.equal(current?.enabled, false);
-  const extra = join(root, 'cuda', 'qwen4', 'notes.txt');
+  const extra = join(root, 'plugins', 'cuda', 'qwen4', 'notes.txt');
   await writeFile(extra, 'user file');
   itemAt(item.files, 0).sha256 = createHash('sha256').update(library).digest('hex');
   await packages.list(true);

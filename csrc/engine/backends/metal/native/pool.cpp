@@ -31,7 +31,7 @@ struct Pool::Impl {
     std::size_t limit, chunk_bytes, capacity = 0, generation = 0;
 
     Impl(std::size_t requested, std::size_t maximum_entry, std::size_t reserve) : limit(requested / page * page) {
-        auto* device = mlx::core::metal::device(Device::gpu).mtl_device();
+        auto* device = mlx::core::metal::device(tensor::Device::gpu).mtl_device();
         const auto maximum_buffer = std::size_t(device->maxBufferLength()) / page * page;
         if (!limit || !maximum_entry || maximum_entry > maximum_buffer)
             throw std::invalid_argument("streamed weight pool cannot hold its expert geometry");
@@ -122,7 +122,7 @@ struct Pool::Impl {
 
 std::size_t Pool::capacity_for(std::size_t bytes, std::size_t maximum_entry, std::size_t entries) {
     const auto page = std::size_t(getpagesize());
-    auto* device = mlx::core::metal::device(Device::gpu).mtl_device();
+    auto* device = mlx::core::metal::device(tensor::Device::gpu).mtl_device();
     const auto maximum_buffer = std::size_t(device->maxBufferLength()) / page * page;
     if (!bytes || !entries || !maximum_entry || maximum_entry % page || maximum_entry > maximum_buffer)
         throw std::invalid_argument("streamed weight pool cannot hold its expert geometry");

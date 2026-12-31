@@ -318,7 +318,7 @@ __global__ void attention_output(const float* partial, const float* stats, const
     if (lane < d)
         out[((int64_t(batch) * tokens + token) * heads + head) * d + lane] = x * signs[lane] * rsqrtf(float(w));
 }
-CacheView view(const ::tyloi::DenseTensor& data, const ::tyloi::DenseTensor& chunks, const QuantizedKvPages& pages,
+CacheView view(const tensor::DenseTensor& data, const tensor::DenseTensor& chunks, const QuantizedKvPages& pages,
                int packed) {
     CacheView result{};
     result.packed = packed;
@@ -330,7 +330,7 @@ CacheView view(const ::tyloi::DenseTensor& data, const ::tyloi::DenseTensor& chu
         result.chunk_pages = pages.pages_per_chunk;
         result.heads = pages.heads;
     } else {
-        if (!(data.is_cuda() && data.dim() == 4 && data.scalar_type() == ::tyloi::kInt32 && data.size(3) == packed &&
+        if (!(data.is_cuda() && data.dim() == 4 && data.scalar_type() == tensor::kInt32 && data.size(3) == packed &&
               data.stride(3) == 1))
             throw std::runtime_error("invalid packed KV layout");
         result.data = reinterpret_cast<const uint32_t*>(data.data_ptr());
@@ -347,15 +347,15 @@ int cuda_kv_packed_width(int d, int bits) {
         throw std::runtime_error("invalid TurboQuant component bits");
     return 1 + (rotation_width(d) * bits + 31) / 32;
 }
-::tyloi::DenseTensor cuda_kv_encode(const ::tyloi::DenseTensor& source, int bits, bool value) {
+tensor::DenseTensor cuda_kv_encode(const tensor::DenseTensor& source, int bits, bool value) {
     if (!(source.is_cuda() && source.dim() > 0))
         throw std::runtime_error("TurboQuant requires a CUDA tensor");
     MfqCudaGuard guard(source.get_device());
     const int d = int(source.size(-1)), w = rotation_width(d), p = cuda_kv_packed_width(d, bits);
-    auto input = source.to(::tyloi::kFloat32).contiguous();
+    auto input = source.to(tensor::kFloat32).contiguous();
     auto shape = source.sizes().vec();
     shape.back() = p;
-    auto output = ::tyloi::cuda::empty(shape, source.options().dtype(::tyloi::kInt32));
+    auto output = ::tyloi::cuda::empty(shape, source.options().dtype(tensor::kInt32));
     const auto rows = input.numel() / d;
     if (!(rows <= std::numeric_limits<int>::max()))
         throw std::runtime_error("TurboQuant encode grid overflow");
@@ -367,16 +367,16 @@ int cuda_kv_packed_width(int d, int bits) {
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output;
 }
-::tyloi::DenseTensor cuda_kv_decode(const ::tyloi::DenseTensor& source, int d, int bits, bool value,
-                                    ::tyloi::ScalarType dtype) {
+tensor::DenseTensor cuda_kv_decode(const tensor::DenseTensor& source, int d, int bits, bool value,
+                                   tensor::ScalarType dtype) {
     const int w = rotation_width(d), p = cuda_kv_packed_width(d, bits);
-    if (!(source.is_cuda() && source.dim() > 0 && source.scalar_type() == ::tyloi::kInt32 && source.size(-1) == p))
+    if (!(source.is_cuda() && source.dim() > 0 && source.scalar_type() == tensor::kInt32 && source.size(-1) == p))
         throw std::runtime_error("invalid packed TurboQuant tensor");
     MfqCudaGuard guard(source.get_device());
     auto input = source.contiguous();
     auto shape = source.sizes().vec();
     shape.back() = d;
-    auto output = ::tyloi::cuda::empty(shape, source.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::empty(shape, source.options().dtype(tensor::kFloat32));
     const auto rows = source.numel() / p;
     if (!(rows <= std::numeric_limits<int>::max()))
         throw std::runtime_error("TurboQuant decode grid overflow");
@@ -388,17 +388,17 @@ int cuda_kv_packed_width(int d, int bits) {
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output.to(dtype);
 }
-DenseTensor cuda_kv_decode_paged(const QuantizedKvPages& pages, int batch, int length, int d, int bits, bool value,
-                                 ScalarType dtype) {
+tensor::DenseTensor cuda_kv_decode_paged(const QuantizedKvPages& pages, int batch, int length, int d, int bits,
+                                         bool value, tensor::ScalarType dtype) {
     const int w = rotation_width(d), packed = cuda_kv_packed_width(d, bits);
     if (!(pages.enabled() && pages.pages_per_chunk > 0 && pages.heads > 0 && batch > 0 && length > 0 &&
-          pages.table.is_cuda() && pages.table.scalar_type() == kInt32 && pages.table.dim() == 2 &&
+          pages.table.is_cuda() && pages.table.scalar_type() == tensor::kInt32 && pages.table.dim() == 2 &&
           pages.table.is_contiguous() && pages.table.size(0) >= batch &&
           int64_t(length) <= pages.table.size(1) * pages.page_size && pages.keys.is_cuda() && pages.values.is_cuda() &&
-          pages.keys.scalar_type() == kInt64 && pages.values.scalar_type() == kInt64 && pages.keys.is_contiguous() &&
-          pages.values.is_contiguous() && pages.keys.device() == pages.table.device() &&
+          pages.keys.scalar_type() == tensor::kInt64 && pages.values.scalar_type() == tensor::kInt64 &&
+          pages.keys.is_contiguous() && pages.values.is_contiguous() && pages.keys.device() == pages.table.device() &&
           pages.values.device() == pages.table.device() && pages.keys.numel() == pages.values.numel() &&
-          pages.keys.numel() > 0 && (dtype == kFloat16 || dtype == kFloat32)))
+          pages.keys.numel() > 0 && (dtype == tensor::kFloat16 || dtype == tensor::kFloat32)))
         throw std::runtime_error("invalid paged TurboQuant decode geometry");
     const int64_t rows = int64_t(batch) * pages.heads * length;
     if (rows > std::numeric_limits<int>::max())
@@ -407,7 +407,7 @@ DenseTensor cuda_kv_decode_paged(const QuantizedKvPages& pages, int batch, int l
     auto result = ::tyloi::cuda::empty({batch, pages.heads, length, d}, pages.table.options().dtype(dtype));
     const auto table = kv_quantization_tables(w, bits, value, pages.table.device());
     const auto cache = view({}, value ? pages.values : pages.keys, pages, packed);
-    if (dtype == kFloat16)
+    if (dtype == tensor::kFloat16)
         decode_paged_kernel<<<unsigned(rows), w, 0, mfq_get_current_cuda_stream()>>>(
             cache, reinterpret_cast<__half*>(result.data_ptr()), table.centers.data_ptr<float>(),
             table.signs.data_ptr<float>(), d, w, bits, length);
@@ -418,8 +418,8 @@ DenseTensor cuda_kv_decode_paged(const QuantizedKvPages& pages, int batch, int l
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return result;
 }
-DenseTensor cuda_kv_encode_latent(const DenseTensor& source, int latent, int rotary, int bits) {
-    if (!source.is_cuda() || source.dim() < 2 || source.scalar_type() != kFloat16 || !source.is_contiguous() ||
+tensor::DenseTensor cuda_kv_encode_latent(const tensor::DenseTensor& source, int latent, int rotary, int bits) {
+    if (!source.is_cuda() || source.dim() < 2 || source.scalar_type() != tensor::kFloat16 || !source.is_contiguous() ||
         source.size(-1) != int64_t(latent) + rotary)
         throw std::invalid_argument("invalid latent KV input");
     const auto latent_words = cuda_kv_packed_width(latent, bits);
@@ -431,7 +431,7 @@ DenseTensor cuda_kv_encode_latent(const DenseTensor& source, int latent, int rot
     MfqCudaGuard guard(source.get_device());
     auto shape = source.sizes().vec();
     shape.back() = packed;
-    auto output = cuda::empty(shape, source.options().dtype(kInt32));
+    auto output = cuda::empty(shape, source.options().dtype(tensor::kInt32));
     const auto launch = [&](int dim, int words, int input_offset, int output_offset) {
         const int rotation = rotation_width(dim);
         const auto table = kv_quantization_tables(rotation, bits, false, source.device());
@@ -447,11 +447,11 @@ DenseTensor cuda_kv_encode_latent(const DenseTensor& source, int latent, int rot
     return output;
 }
 
-DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rotary, int bits,
-                                  const DenseTensor& lengths) {
+tensor::DenseTensor cuda_kv_decode_latent(const tensor::DenseTensor& source, int latent, int rotary, int bits,
+                                          const tensor::DenseTensor& lengths) {
     const auto latent_words = cuda_kv_packed_width(latent, bits);
     const auto packed = latent_words + cuda_kv_packed_width(rotary, bits);
-    if (!source.is_cuda() || source.dim() < 2 || source.scalar_type() != kInt32 || !source.is_contiguous() ||
+    if (!source.is_cuda() || source.dim() < 2 || source.scalar_type() != tensor::kInt32 || !source.is_contiguous() ||
         source.size(-1) != packed)
         throw std::invalid_argument("invalid packed latent KV input");
     const auto rows = source.numel() / packed;
@@ -459,14 +459,14 @@ DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rot
         throw std::overflow_error("latent KV decode grid overflow");
     const bool bounded = lengths.defined();
     if (bounded && (source.dim() != 3 || source.size(1) > std::numeric_limits<int>::max() ||
-                    lengths.device() != source.device() || lengths.scalar_type() != kInt32 ||
+                    lengths.device() != source.device() || lengths.scalar_type() != tensor::kInt32 ||
                     !lengths.is_contiguous() || lengths.dim() != 1 || lengths.size(0) != source.size(0)))
         throw std::invalid_argument("invalid latent KV row lengths");
     MfqCudaGuard guard(source.get_device());
     const auto width = latent + rotary;
     auto shape = source.sizes().vec();
     shape.back() = width;
-    auto output = cuda::empty(shape, source.options().dtype(kFloat16));
+    auto output = cuda::empty(shape, source.options().dtype(tensor::kFloat16));
     const auto launch = [&](int dim, int input_offset, int output_offset) {
         const int rotation = rotation_width(dim);
         const auto table = kv_quantization_tables(rotation, bits, false, source.device());
@@ -482,12 +482,12 @@ DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rot
     }
     return output;
 }
-void cuda_kv_write_paged(const QuantizedKvPages& pages, const ::tyloi::DenseTensor& keys,
-                         const ::tyloi::DenseTensor& values, const ::tyloi::DenseTensor& positions) {
-    if (!(pages.enabled() && keys.dim() == 4 && values.dim() == 4 && keys.scalar_type() == ::tyloi::kInt32 &&
-          values.scalar_type() == ::tyloi::kInt32))
+void cuda_kv_write_paged(const QuantizedKvPages& pages, const tensor::DenseTensor& keys,
+                         const tensor::DenseTensor& values, const tensor::DenseTensor& positions) {
+    if (!(pages.enabled() && keys.dim() == 4 && values.dim() == 4 && keys.scalar_type() == tensor::kInt32 &&
+          values.scalar_type() == tensor::kInt32))
         throw std::runtime_error("invalid paged TurboQuant write");
-    auto pos = positions.to(::tyloi::kInt64).contiguous();
+    auto pos = positions.to(tensor::kInt64).contiguous();
     MfqCudaGuard guard(keys.get_device());
     for (auto pair : {std::pair{keys, pages.keys}, std::pair{values, pages.values}}) {
         auto source = pair.first.contiguous();
@@ -499,23 +499,23 @@ void cuda_kv_write_paged(const QuantizedKvPages& pages, const ::tyloi::DenseTens
     }
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
-::tyloi::DenseTensor cuda_kv_attention(const ::tyloi::DenseTensor& query, const ::tyloi::DenseTensor& keys,
-                                       const ::tyloi::DenseTensor& values, tyloi::state::KvQuantization quant,
-                                       const ::tyloi::DenseTensor& selected, const ::tyloi::DenseTensor& positions,
-                                       int64_t offset, const QuantizedKvPages& pages, int64_t capacity,
-                                       const ::tyloi::DenseTensor& lengths, const ::tyloi::DenseTensor& mask,
-                                       double scale, HotKvView hot) {
+tensor::DenseTensor cuda_kv_attention(const tensor::DenseTensor& query, const tensor::DenseTensor& keys,
+                                      const tensor::DenseTensor& values, tyloi::state::KvQuantization quant,
+                                      const tensor::DenseTensor& selected, const tensor::DenseTensor& positions,
+                                      int64_t offset, const QuantizedKvPages& pages, int64_t capacity,
+                                      const tensor::DenseTensor& lengths, const tensor::DenseTensor& mask, double scale,
+                                      HotKvView hot) {
     if (!(quant.enabled() && valid_bits(quant.bits) && query.is_cuda() && query.dim() == 4))
         throw std::runtime_error("invalid TurboQuant attention");
     MfqCudaGuard guard(query.get_device());
     const int b = int(query.size(0)), h = int(query.size(1)), t = int(query.size(2)), d = int(query.size(3)),
               w = rotation_width(d);
     if (pages.enabled()) {
-        if (!(pages.table.is_cuda() && pages.table.scalar_type() == ::tyloi::kInt32 && pages.table.dim() == 2 &&
+        if (!(pages.table.is_cuda() && pages.table.scalar_type() == tensor::kInt32 && pages.table.dim() == 2 &&
               pages.table.size(0) >= b && pages.table.is_contiguous() && pages.pages_per_chunk > 0))
             throw std::runtime_error("invalid TurboQuant page table");
-        if (!(pages.keys.is_cuda() && pages.values.is_cuda() && pages.keys.scalar_type() == ::tyloi::kInt64 &&
-              pages.values.scalar_type() == ::tyloi::kInt64 && pages.keys.is_contiguous() &&
+        if (!(pages.keys.is_cuda() && pages.values.is_cuda() && pages.keys.scalar_type() == tensor::kInt64 &&
+              pages.values.scalar_type() == tensor::kInt64 && pages.keys.is_contiguous() &&
               pages.values.is_contiguous() && pages.keys.numel() == pages.values.numel()))
             throw std::runtime_error("invalid TurboQuant page pointers");
     } else {
@@ -549,11 +549,11 @@ void cuda_kv_write_paged(const QuantizedKvPages& pages, const ::tyloi::DenseTens
         if (!(mask.dim() == 2 && mask.size(0) == b && mask.size(1) >= capacity))
             throw std::runtime_error("invalid TurboQuant attention mask");
     }
-    auto q = query.to(::tyloi::kFloat32).contiguous();
-    auto ids = selected.defined() ? selected.to(::tyloi::kInt32).contiguous() : ::tyloi::DenseTensor{};
-    auto pos = positions.defined() ? positions.to(::tyloi::kInt64).contiguous() : ::tyloi::DenseTensor{};
-    auto len = lengths.defined() ? lengths.to(::tyloi::kInt64).contiguous() : ::tyloi::DenseTensor{};
-    auto valid = mask.defined() ? mask.to(::tyloi::kFloat32).contiguous() : ::tyloi::DenseTensor{};
+    auto q = query.to(tensor::kFloat32).contiguous();
+    auto ids = selected.defined() ? selected.to(tensor::kInt32).contiguous() : tensor::DenseTensor{};
+    auto pos = positions.defined() ? positions.to(tensor::kInt64).contiguous() : tensor::DenseTensor{};
+    auto len = lengths.defined() ? lengths.to(tensor::kInt64).contiguous() : tensor::DenseTensor{};
+    auto valid = mask.defined() ? mask.to(tensor::kFloat32).contiguous() : tensor::DenseTensor{};
     const auto kt = kv_quantization_tables(w, quant.key_bits(), false, query.device()),
                vt = kv_quantization_tables(w, quant.value_bits(), true, query.device());
     auto kv = view(keys, pages.keys, pages, cuda_kv_packed_width(d, quant.key_bits()));

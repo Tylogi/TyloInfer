@@ -38,26 +38,26 @@ std::unique_ptr<Block> load_block(const tyloi::weights::Loader& weights, std::in
         result->engram = Engram::load(weights, config, static_cast<int>(layer), engram_cache_rows);
         tables.engram_prefetch.push_back(result->engram.get());
     }
-    result->attention_norm = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "attention.norm.weight").dense().to(::tyloi::kFloat32).contiguous());
-    result->mlp_norm = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "mlp.norm.weight").dense().to(::tyloi::kFloat32).contiguous());
+    result->attention_norm = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "attention.norm.weight").dense().to(tensor::kFloat32).contiguous());
+    result->mlp_norm = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "mlp.norm.weight").dense().to(tensor::kFloat32).contiguous());
     result->query_a_norm = weights.tensor(prefix + "attention.query_a_norm.weight");
     result->key_value_norm = weights.tensor(prefix + "attention.key_value_norm.weight");
-    result->sinks = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "attention.sink").dense().to(::tyloi::kFloat32).contiguous());
-    result->attention_mhc_function = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "attention.mhc.pre.function").dense().to(::tyloi::kFloat32).contiguous());
-    result->attention_mhc_scale = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "attention.mhc.pre.scale").dense().to(::tyloi::kFloat32).contiguous());
-    result->attention_mhc_base = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "attention.mhc.pre.base").dense().to(::tyloi::kFloat32).contiguous());
-    result->mlp_mhc_function = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "mlp.mhc.pre.function").dense().to(::tyloi::kFloat32).contiguous());
-    result->mlp_mhc_scale = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "mlp.mhc.pre.scale").dense().to(::tyloi::kFloat32).contiguous());
-    result->mlp_mhc_base = std::make_shared<DenseTensor>(
-        weights.tensor(prefix + "mlp.mhc.pre.base").dense().to(::tyloi::kFloat32).contiguous());
+    result->sinks = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "attention.sink").dense().to(tensor::kFloat32).contiguous());
+    result->attention_mhc_function = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "attention.mhc.pre.function").dense().to(tensor::kFloat32).contiguous());
+    result->attention_mhc_scale = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "attention.mhc.pre.scale").dense().to(tensor::kFloat32).contiguous());
+    result->attention_mhc_base = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "attention.mhc.pre.base").dense().to(tensor::kFloat32).contiguous());
+    result->mlp_mhc_function = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "mlp.mhc.pre.function").dense().to(tensor::kFloat32).contiguous());
+    result->mlp_mhc_scale = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "mlp.mhc.pre.scale").dense().to(tensor::kFloat32).contiguous());
+    result->mlp_mhc_base = std::make_shared<tensor::DenseTensor>(
+        weights.tensor(prefix + "mlp.mhc.pre.base").dense().to(tensor::kFloat32).contiguous());
     result->query_a = weights.weight(prefix + "attention.query_a.weight");
     result->query_b = weights.weight(prefix + "attention.query_b.weight");
     result->key_value = weights.weight(prefix + "attention.key_value.weight");
@@ -78,14 +78,14 @@ std::unique_ptr<Block> load_block(const tyloi::weights::Loader& weights, std::in
     }
     result->mlp = load_moe_at(weights, config, prefix + "mlp.", layer, config.top_k);
     if (weights.has(prefix + "mlp.router.vision_bias")) {
-        result->vision_router_bias = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "mlp.router.vision_bias").dense().to(::tyloi::kFloat32).contiguous());
+        result->vision_router_bias = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "mlp.router.vision_bias").dense().to(tensor::kFloat32).contiguous());
         if (!(result->vision_router_bias.dim() == 1 && result->vision_router_bias.size(0) == config.n_experts))
             throw std::runtime_error("DeepSeek-V4.1 vision router bias shape mismatch");
     }
     result->rope = ::tyloi::ops::tail_rope_table(
         config.max_position_embeddings, config.rope_theta, result->ratio,
-        ::tyloi::Device(::tyloi::kCUDA, weights.placement.target.index), config.compress_rope_theta,
+        tensor::Device(tensor::kCUDA, weights.placement.target.index), config.compress_rope_theta,
         config.rope_scaling.original_max_position_embeddings, config.rope_scaling.factor, config.rope_scaling.beta_fast,
         config.rope_scaling.beta_slow);
 
@@ -130,7 +130,7 @@ std::unique_ptr<Block> load_block(const tyloi::weights::Loader& weights, std::in
     return result;
 }
 
-DenseTensor finalize_hidden(const SharedState& state, const DenseTensor& hidden) {
+tensor::DenseTensor finalize_hidden(const SharedState& state, const tensor::DenseTensor& hidden) {
     return tyloi::ops::measure("model.deepseek_v41.final_collapse",
                                [&]() { return state.final_collapse(hidden, state.config.n_layers); });
 }
@@ -171,7 +171,7 @@ tyloi::models::Info Model::info() const {
             true};
 }
 
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     return {graph.architecture,
             graph.has_component("text"),
             bool(vision),
@@ -207,7 +207,7 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 }
 
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>& tokens,
-                                                            const MfqMultimodalInput& media,
+                                                            const engine::MultimodalInput& media,
                                                             tyloi::models::State& value) const {
     auto* state = dynamic_cast<State*>(&value);
     if (!state || !state->belongs_to(*this))
@@ -217,35 +217,35 @@ tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<st
     return vision->prepare(*this, state->images, tokens, media);
 }
 
-::tyloi::Tensor Model::embedding(const tyloi::Tensor& ids, int) const {
-    return std::make_shared<DenseTensor>(embed_tokens(device_ids(ids.dense())));
+tensor::Tensor Model::embedding(const tensor::Tensor& ids, int) const {
+    return std::make_shared<tensor::DenseTensor>(embed_tokens(device_ids(ids.dense())));
 }
 
-::tyloi::Tensor Model::normalize(const tyloi::Tensor& hidden, std::int64_t, std::int64_t) const {
-    return std::make_shared<DenseTensor>(hidden.dense());
+tensor::Tensor Model::normalize(const tensor::Tensor& hidden, std::int64_t, std::int64_t) const {
+    return std::make_shared<tensor::DenseTensor>(hidden.dense());
 }
 
-::tyloi::Tensor Model::softcap(const tyloi::Tensor& logits) const {
-    return std::make_shared<DenseTensor>(logits.dense());
+tensor::Tensor Model::softcap(const tensor::Tensor& logits) const {
+    return std::make_shared<tensor::DenseTensor>(logits.dense());
 }
 
-::tyloi::Tensor Model::logits(const tyloi::Tensor& hidden, bool, tyloi::models::LogitPrecision precision) const {
+tensor::Tensor Model::logits(const tensor::Tensor& hidden, bool, tyloi::models::LogitPrecision precision) const {
     auto projection_input = precision == tyloi::models::LogitPrecision::model
-                                ? tyloi::ops::contiguous(tyloi::ops::cast(hidden, tyloi::kFloat16))
+                                ? tyloi::ops::contiguous(tyloi::ops::cast(hidden, tensor::kFloat16))
                                 : hidden;
     return tyloi::ops::measure("model.lm_head", [&] { return tyloi::ops::project(projection_input, lm_head); });
 }
 
 bool Model::supports_speculation() const { return !blocks.empty(); }
 
-bool Model::prefetch_token_rows(State& state, const ::tyloi::Tensor& input_ids) const {
+bool Model::prefetch_token_rows(State& state, const tensor::Tensor& input_ids) const {
     const auto& ids = input_ids.dense();
     auto& shared = *state.shared;
     const auto cache_pos = state.cache_pos;
     if (shared.batch != 1 || !shared.engram_hash || tables.engram_prefetch.empty())
         return false;
     if (!ids.is_cpu() || ids.dim() != 2 || ids.size(0) != 1 || ids.size(1) <= 0 ||
-        ids.size(1) > std::numeric_limits<int>::max() || ids.scalar_type() != ::tyloi::kInt64 || !ids.is_contiguous())
+        ids.size(1) > std::numeric_limits<int>::max() || ids.scalar_type() != tensor::kInt64 || !ids.is_contiguous())
         throw std::invalid_argument("Engram prefetch needs contiguous host token IDs");
     const auto hashes = shared.engram_hash->preview(ids.data_ptr<int64_t>(), 1, int(ids.size(1)), cache_pos);
     for (const auto* memory : tables.engram_prefetch)
@@ -253,22 +253,22 @@ bool Model::prefetch_token_rows(State& state, const ::tyloi::Tensor& input_ids) 
     return true;
 }
 
-::tyloi::DenseTensor Model::normalize_hidden(::tyloi::DenseTensor hidden, const ::tyloi::Tensor& output_norm,
-                                             std::int64_t batch, std::int64_t tokens) const {
+tensor::DenseTensor Model::normalize_hidden(tensor::DenseTensor hidden, const tensor::Tensor& output_norm,
+                                            std::int64_t batch, std::int64_t tokens) const {
     return tyloi::ops::measure("model.output_norm", [&]() {
-        return qwen_rms_norm(hidden.reshape({batch * tokens, metadata.hidden_size}).to(::tyloi::kFloat32), output_norm,
+        return qwen_rms_norm(hidden.reshape({batch * tokens, metadata.hidden_size}).to(tensor::kFloat32), output_norm,
                              metadata.rms_norm_eps, metadata.norm_weight_offset)
             .reshape({batch, tokens, metadata.hidden_size});
     });
 }
 
-::tyloi::DenseTensor Model::prepare_hidden(::tyloi::DenseTensor hidden, std::int64_t batch, std::int64_t tokens) const {
+tensor::DenseTensor Model::prepare_hidden(tensor::DenseTensor hidden, std::int64_t batch, std::int64_t tokens) const {
     const auto width = hidden.size(-1);
-    return hidden.to(::tyloi::kFloat16).unsqueeze(2).expand({batch, tokens, metadata.hc_mult, width}).contiguous();
+    return hidden.to(tensor::kFloat16).unsqueeze(2).expand({batch, tokens, metadata.hc_mult, width}).contiguous();
 }
 
-::tyloi::DenseTensor Model::finalize_hidden(State& state, ::tyloi::DenseTensor hidden, std::int64_t batch,
-                                            std::int64_t tokens) const {
+tensor::DenseTensor Model::finalize_hidden(State& state, tensor::DenseTensor hidden, std::int64_t batch,
+                                           std::int64_t tokens) const {
     auto collapsed = deepseek_v41_runtime::finalize_hidden(*state.shared, hidden);
     return normalize_hidden(std::move(collapsed), output_norm, batch, tokens);
 }
@@ -283,8 +283,8 @@ void Model::validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cac
 // The decode forward, ported from the retired generic causal loop. The block
 // records own the layer math; this owns geometry, speculation bookkeeping and
 // device placement of the walked tensors.
-::tyloi::Tensor Model::forward(tyloi::models::Input input, tyloi::models::State& state_value,
-                               const tyloi::models::ForwardOptions&) const {
+tensor::Tensor Model::forward(tyloi::models::Input input, tyloi::models::State& state_value,
+                              const tyloi::models::ForwardOptions&) const {
     auto& state = static_cast<State&>(state_value);
     if (input.suffix) {
         if (!(state.speculative_start >= 0 && state.speculative_confirmed == 0 && !state.speculative_suffix_forward))
@@ -300,7 +300,7 @@ void Model::validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cac
     } suffix_scope{state, input.suffix};
     if (input.suffix)
         state.speculative_suffix_forward = true;
-    const auto primary = ::tyloi::Device(::tyloi::kCUDA, primary_device);
+    const auto primary = tensor::Device(tensor::kCUDA, primary_device);
     if (!(input.ids && input.ids.defined()))
         throw std::runtime_error("token ids are required");
     auto ids = device_ids(input.ids.dense());
@@ -341,13 +341,13 @@ void Model::validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cac
         state.set_image_mask(std::move(input.image_mask));
     }
     auto positions = ::tyloi::cuda::arange(state.cache_pos, state.cache_pos + T,
-                                           ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64));
+                                           tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64));
     if (state.decode_position_delta != 0)
         positions = positions + state.decode_position_delta;
-    DenseTensor host_ids, cpu_positions;
+    tensor::DenseTensor host_ids, cpu_positions;
     if (needs_host_tokens) {
-        host_ids = ids.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
-        cpu_positions = positions.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
+        host_ids = ids.to(tensor::kCPU, tensor::kInt64).contiguous();
+        cpu_positions = positions.to(tensor::kCPU, tensor::kInt64).contiguous();
     }
     auto hidden = prepare_hidden(std::move(embeddings), B, T);
     struct ForwardScratch {
@@ -363,26 +363,26 @@ void Model::validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cac
     } scratch{*state.shared};
     state.begin_forward(input.raw_hidden != nullptr);
     if (input.trace)
-        input.trace->push_back(std::make_shared<DenseTensor>(hidden.to(::tyloi::kFloat32).clone()));
+        input.trace->push_back(std::make_shared<tensor::DenseTensor>(hidden.to(tensor::kFloat32).clone()));
     const auto trace_layer = [&] {
         if (!input.trace)
             return;
-        input.trace->push_back(
-            std::make_shared<DenseTensor>(tyloi::ops::copy(hidden, primary).dense().to(::tyloi::kFloat32).clone()));
+        input.trace->push_back(std::make_shared<tensor::DenseTensor>(
+            tyloi::ops::copy(hidden, primary).dense().to(tensor::kFloat32).clone()));
     };
     for (auto& block : blocks) {
         MfqCudaGuard guard(block->cuda_device);
         auto local_ids = block->cpu_offloaded
                              ? host_ids
-                             : tyloi::ops::copy(ids, ::tyloi::Device(::tyloi::kCUDA, block->cuda_device)).dense();
+                             : tyloi::ops::copy(ids, tensor::Device(tensor::kCUDA, block->cuda_device)).dense();
         auto local_pos = block->cpu_offloaded
                              ? cpu_positions
-                             : tyloi::ops::copy(positions, ::tyloi::Device(::tyloi::kCUDA, block->cuda_device)).dense();
+                             : tyloi::ops::copy(positions, tensor::Device(tensor::kCUDA, block->cuda_device)).dense();
         block->set_token_ids(*state.shared, local_ids);
         if (block->cpu_offloaded)
-            hidden = hidden.to(::tyloi::kCPU).contiguous();
+            hidden = hidden.to(tensor::kCPU).contiguous();
         else
-            hidden = tyloi::ops::copy(hidden, ::tyloi::Device(::tyloi::kCUDA, block->cuda_device)).dense();
+            hidden = tyloi::ops::copy(hidden, tensor::Device(tensor::kCUDA, block->cuda_device)).dense();
         hidden = block->forward(*state.shared, std::move(hidden), local_pos, state.cache_pos, mfq_nullopt, mfq_nullopt,
                                 confirmed);
         trace_layer();
@@ -392,19 +392,19 @@ void Model::validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cac
     auto finalized = finalize_hidden(state, std::move(hidden), B, T);
     if (input.raw_hidden)
         *input.raw_hidden = state.shared->dspark_target_hidden();
-    return std::make_shared<DenseTensor>(std::move(finalized));
+    return std::make_shared<tensor::DenseTensor>(std::move(finalized));
 }
 
 namespace {
 
 using namespace tyloi::models;
 
-::tyloi::Tensor decode_rows(const Model& model, std::span<State* const> states, const DenseTensor& device_ids,
-                            const DenseTensor& host_ids) {
+tensor::Tensor decode_rows(const Model& model, std::span<State* const> states, const tensor::DenseTensor& device_ids,
+                           const tensor::DenseTensor& host_ids) {
     const auto count = device_ids.size(0);
     const auto primary = device_ids.device();
-    const auto position_options = TensorOptions{}.device(primary).dtype(kInt64);
-    std::vector<DenseTensor> positions;
+    const auto position_options = tensor::TensorOptions{}.device(primary).dtype(tensor::kInt64);
+    std::vector<tensor::DenseTensor> positions;
     positions.reserve(states.size());
     for (auto* state : states) {
         state->begin_forward(false);
@@ -414,8 +414,8 @@ using namespace tyloi::models;
     auto hidden = model.prepare_hidden(model.embed_tokens(device_ids), count, 1);
     for (auto& owned : model.blocks) {
         auto& block = *owned;
-        std::vector<DenseTensor> previous_pre;
-        std::vector<DenseTensor> lanes;
+        std::vector<tensor::DenseTensor> previous_pre;
+        std::vector<tensor::DenseTensor> lanes;
         previous_pre.reserve(states.size());
         lanes.reserve(states.size());
         for (std::size_t row = 0; row < states.size(); ++row) {
@@ -466,7 +466,7 @@ using namespace tyloi::models;
         for (std::size_t row = 0; row < states.size(); ++row)
             states[row]->shared->previous_pre = ffn_mix.next_pre.narrow(0, row, 1);
     }
-    std::vector<DenseTensor> final;
+    std::vector<tensor::DenseTensor> final;
     final.reserve(states.size());
     for (std::size_t row = 0; row < states.size(); ++row)
         final.push_back(deepseek_v41_runtime::finalize_hidden(*states[row]->shared, hidden.narrow(0, row, 1)));
@@ -483,14 +483,14 @@ class ContinuousBatch final : public Batch {
 
         State* target() noexcept override { return &request; }
         std::int64_t position() const override { return request.position(); }
-        std::vector<::tyloi::Tensor> storage() const override { return request.storage(); }
+        std::vector<tensor::Tensor> storage() const override { return request.storage(); }
         std::size_t resident_bytes() const override {
-            std::vector<std::shared_ptr<TensorStorage>> handles;
+            std::vector<std::shared_ptr<tensor::TensorStorage>> handles;
             for (const auto& tensor : storage()) {
                 const auto backing = tensor.backings();
                 handles.insert(handles.end(), backing.begin(), backing.end());
             }
-            return backing_bytes(handles);
+            return tensor::backing_bytes(handles);
         }
         BatchGrowth initial_growth_bytes() const override { return request.reset_growth(1); }
         void initialize() override { request.reset(1); }
@@ -512,7 +512,7 @@ class ContinuousBatch final : public Batch {
   public:
     ContinuousBatch(const Model& model, BatchConfig config)
         : model_(model), config_(std::move(config)),
-          shape_(::tyloi::cuda::zeros({1, 1}, TensorOptions{}.device(kCPU).dtype(kInt64))) {}
+          shape_(::tyloi::cuda::zeros({1, 1}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64))) {}
 
     bool supports_sessions() const noexcept override { return true; }
     std::size_t prefill_row_bytes() const override { return model_.info().prefill_row_bytes; }
@@ -523,7 +523,7 @@ class ContinuousBatch final : public Batch {
     }
 
     StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> rows,
-                                               std::vector<::tyloi::Tensor> ids) override {
+                                               std::vector<tensor::Tensor> ids) override {
         if (rows.empty() || rows.size() != ids.size())
             throw std::invalid_argument("invalid DeepSeek-V4.1 batch prompts");
         std::vector<Decoded> results;
@@ -533,7 +533,7 @@ class ContinuousBatch final : public Batch {
             Input input{.ids = std::move(ids[row])};
             const auto tokens = input.shape().second;
             PrefillOptions policy{.tokens = tokens, .compute = tokens};
-            ::tyloi::Tensor hidden;
+            tensor::Tensor hidden;
             if (model_.prefill_plan(state, policy).layered) {
                 auto run = model_.prefill(std::move(input), state, config_.forward, policy);
                 while (auto step = run.next()) {
@@ -557,8 +557,7 @@ class ContinuousBatch final : public Batch {
         co_yield std::move(results);
     }
 
-    ::tyloi::Tensor decode(std::span<const BatchRow> rows, ::tyloi::Tensor ids,
-                           const ::tyloi::Tensor& host_ids) override {
+    tensor::Tensor decode(std::span<const BatchRow> rows, tensor::Tensor ids, const tensor::Tensor& host_ids) override {
         const auto [count, tokens] = Input{.ids = ids}.shape();
         std::vector<State*> states;
         for (const auto& row : rows)
@@ -571,7 +570,7 @@ class ContinuousBatch final : public Batch {
                 states.push_back(&state);
             }
         if (states.size() != static_cast<std::size_t>(count) || tokens != 1 || !host_ids ||
-            host_ids.device().type != kCPU || host_ids.dense().sizes() != ids.dense().sizes())
+            host_ids.device().type != tensor::kCPU || host_ids.dense().sizes() != ids.dense().sizes())
             throw std::invalid_argument("invalid DeepSeek-V4.1 decode batch geometry");
         if (states.size() == 1) {
             auto hidden = model_.forward(Input{.ids = std::move(ids)}, *states.front(), config_.forward);
@@ -581,8 +580,8 @@ class ContinuousBatch final : public Batch {
     }
 
     StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow>, bool) override { co_return; }
-    StepSequence<std::optional<::tyloi::Tensor>> capture(std::span<const BatchRow>, const ::tyloi::Tensor&, bool,
-                                                         const Plan&) override {
+    StepSequence<std::optional<tensor::Tensor>> capture(std::span<const BatchRow>, const tensor::Tensor&, bool,
+                                                        const Plan&) override {
         co_return;
     }
     void clear() override {}
@@ -591,7 +590,7 @@ class ContinuousBatch final : public Batch {
   private:
     const Model& model_;
     BatchConfig config_;
-    DenseTensor shape_;
+    tensor::DenseTensor shape_;
 };
 
 } // namespace

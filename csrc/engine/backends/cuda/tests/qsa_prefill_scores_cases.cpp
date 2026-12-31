@@ -4,7 +4,6 @@
 #include "execution_fixture.h"
 #include "attention_runtime_fixture.h"
 #include "attention_window_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
@@ -36,21 +35,22 @@ void qsa_live_pool_write_case() {
     for (int rows : {1, 2, 6, 32})
         for (int pool : {4, 8})
             for (int width : {32, 128, 256})
-                for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32})
+                for (auto dtype : {tensor::kFloat16, tensor::kFloat32})
                     for (int axes : {1, 3}) {
                         constexpr int capacity = 1057;
                         auto index = data({1, capacity, width + 8}, 13, .4f).to(dtype).narrow(2, 0, width);
-                        auto weight = data({width}, 19, .1f).to(tyloi::kFloat32);
-                        auto cp = tb::zeros({rows}, index.options().dtype(tyloi::kInt64));
+                        auto weight = data({width}, 19, .1f).to(tensor::kFloat32);
+                        auto cp = tb::zeros({rows}, index.options().dtype(tensor::kInt64));
                         auto positions = tb::zeros({axes, 1, rows},
-                                                   index.options().dtype(axes == 1 ? tyloi::kInt64 : tyloi::kInt32));
+                                                   index.options().dtype(axes == 1 ? tensor::kInt64 : tensor::kInt32));
                         const int dim = std::min(width, 64), pairs = dim / 2;
                         RotaryEmbedding rotary(dim, capacity + 256, 10000.,
                                                axes == 3 ? std::vector<int64_t>{pairs / 2, pairs / 4, pairs / 4}
                                                          : std::vector<int64_t>{},
                                                axes == 3, true);
-                        DenseTensor outputs[2] = {tb::zeros({1, (capacity + pool - 1) / pool, width}, index.options()),
-                                                  tb::zeros({1, (capacity + pool - 1) / pool, width}, index.options())};
+                        tensor::DenseTensor outputs[2] = {
+                            tb::zeros({1, (capacity + pool - 1) / pool, width}, index.options()),
+                            tb::zeros({1, (capacity + pool - 1) / pool, width}, index.options())};
                         Graph graphs[2];
                         const auto compute = [&](int mode) {
                             if (mode) {
@@ -81,11 +81,11 @@ void qsa_live_pool_write_case() {
                                 for (int axis = 0; axis < axes; ++axis)
                                     pos[axis * rows + row] = cache[row] + axis * 31 - 7;
                             }
-                            cp.copy_(tb::tensor(cache).to(tyloi::kCUDA));
+                            cp.copy_(tb::tensor(cache).to(tensor::kCUDA));
                             positions.copy_(tb::tensor(pos)
                                                 .reshape(positions.sizes())
                                                 .to(positions.scalar_type())
-                                                .to(tyloi::kCUDA));
+                                                .to(tensor::kCUDA));
                             outputs[0].zero_();
                             outputs[1].zero_();
                             graphs[0].replay();
@@ -102,20 +102,20 @@ void qsa_live_pool_case() {
     for (int rows : {1, 6})
         for (int pool : {4, 8})
             for (int width : {32, 128})
-                for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32})
+                for (auto dtype : {tensor::kFloat16, tensor::kFloat32})
                     for (int axes : {1, 3}) {
                         constexpr int capacity = 1057;
                         auto index = data({1, capacity, width}, 13, .4f).to(dtype);
-                        auto weight = data({width}, 19, .1f).to(tyloi::kFloat32);
-                        auto cp = tb::zeros({rows}, index.options().dtype(tyloi::kInt64));
+                        auto weight = data({width}, 19, .1f).to(tensor::kFloat32);
+                        auto cp = tb::zeros({rows}, index.options().dtype(tensor::kInt64));
                         auto positions = tb::zeros({axes, 1, rows},
-                                                   index.options().dtype(axes == 1 ? tyloi::kInt64 : tyloi::kInt32));
+                                                   index.options().dtype(axes == 1 ? tensor::kInt64 : tensor::kInt32));
                         const int dim = std::min(width, 64), pairs = dim / 2;
                         RotaryEmbedding rotary(dim, capacity + 256, 10000.,
                                                axes == 3 ? std::vector<int64_t>{pairs / 2, pairs / 4, pairs / 4}
                                                          : std::vector<int64_t>{},
                                                axes == 3, true);
-                        DenseTensor averages[2], blocks[2], block_pos[2], outputs[2];
+                        tensor::DenseTensor averages[2], blocks[2], block_pos[2], outputs[2];
                         Graph graphs[2];
                         const auto compute = [&](int mode) {
                             if (mode) {
@@ -126,12 +126,12 @@ void qsa_live_pool_case() {
                                 outputs[mode] =
                                     rotary.forward_normalized(p[0].unsqueeze(2), weight, p[2], 1e-6).squeeze(1);
                             } else {
-                                blocks[mode] = (cp / pool).to(tyloi::kInt64);
+                                blocks[mode] = (cp / pool).to(tensor::kInt64);
                                 auto selected = (blocks[mode].unsqueeze(-1) * pool + tb::arange(pool, cp.options()))
                                                     .clamp(0, capacity - 1);
                                 averages[mode] = index.index_select(1, selected.reshape({-1}))
                                                      .reshape({1, rows, pool, width})
-                                                     .to(tyloi::kFloat32)
+                                                     .to(tensor::kFloat32)
                                                      .mean(2)
                                                      .to(dtype);
                                 block_pos[mode] = blocks[mode] * pool + (positions - cp);
@@ -160,18 +160,18 @@ void qsa_live_pool_case() {
                                 for (int axis = 0; axis < axes; ++axis)
                                     pos[axis * rows + row] = cache[row] + axis * 31 - 7;
                             }
-                            cp.copy_(tb::tensor(cache).to(tyloi::kCUDA));
+                            cp.copy_(tb::tensor(cache).to(tensor::kCUDA));
                             positions.copy_(tb::tensor(pos)
                                                 .reshape(positions.sizes())
                                                 .to(positions.scalar_type())
-                                                .to(tyloi::kCUDA));
+                                                .to(tensor::kCUDA));
                             graphs[0].replay();
                             graphs[1].replay();
                             equal(averages[1], averages[0], "QSA live pooled mean", 0, 0);
                             equal(blocks[1], blocks[0], "QSA live block IDs", 0, 0);
                             equal(block_pos[1], block_pos[0], "QSA live block positions", 0, 0);
                             equal(outputs[1], outputs[0], "QSA live pool norm/rope",
-                                  dtype == tyloi::kFloat16 ? 2e-3f : 2e-6f, 2e-6f);
+                                  dtype == tensor::kFloat16 ? 2e-3f : 2e-6f, 2e-6f);
                             ++cases;
                         }
                     }
@@ -179,32 +179,17 @@ void qsa_live_pool_case() {
 }
 
 void qsa_live_topk_tile_case() {
-    struct Setting {
-        std::string old;
-        Setting() {
-            if (const auto* p = tyloi::cuda::env_lookup("TYLOINFER_QSA_TOPK_LIVE_TILE"))
-                old = p;
-        }
-        static void set(const char* value) {
-            if (*value)
-                tyloi::cuda::env_set("TYLOINFER_QSA_TOPK_LIVE_TILE", value);
-            else
-                tyloi::cuda::env_clear("TYLOINFER_QSA_TOPK_LIVE_TILE");
-        }
-        ~Setting() { set(old.c_str()); }
-    } setting;
     const auto stream = mfq_current_cuda_stream();
     int cases = 0;
     for (int pools : {2048, 32768})
         for (int rows : {1, 6})
             for (int count : {128, 512, 1024}) {
                 auto scores =
-                    tb::zeros({1, rows, pools}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32));
-                auto positions = tb::zeros({rows}, scores.options().dtype(tyloi::kInt64));
-                DenseTensor outputs[2];
+                    tb::zeros({1, rows, pools}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kFloat32));
+                auto positions = tb::zeros({rows}, scores.options().dtype(tensor::kInt64));
+                tensor::DenseTensor outputs[2];
                 Graph graphs[2];
                 for (int mode = 0; mode < 2; ++mode) {
-                    Setting::set(mode ? "1" : "0");
                     const auto compute = [&] {
                         outputs[mode] = mfq_qwen4_exp::live_topk_blocks(scores, positions, 4, count);
                     };
@@ -224,13 +209,13 @@ void qsa_live_topk_tile_case() {
                         values[i] = pattern == 0   ? 0.f
                                     : pattern == 1 ? float((i * 17) % 7)
                                                    : std::sin(float(i) * .319f);
-                    scores.copy_(tb::tensor(values).reshape(scores.sizes()).to(tyloi::kCUDA));
+                    scores.copy_(tb::tensor(values).reshape(scores.sizes()).to(tensor::kCUDA));
                     for (int live : {0, 127, 128, 511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097,
                                      8193, 32768}) {
                         std::vector<int64_t> pos(rows);
                         for (int row = 0; row < rows; ++row)
                             pos[row] = int64_t(std::min(pools, live + row)) * 4 - 1;
-                        positions.copy_(tb::tensor(pos).to(tyloi::kCUDA));
+                        positions.copy_(tb::tensor(pos).to(tensor::kCUDA));
                         graphs[0].replay();
                         graphs[1].replay();
                         auto a = outputs[0].cpu().contiguous(), b = outputs[1].cpu().contiguous();
@@ -248,25 +233,11 @@ void qsa_live_scores_case() {
     ::qsa_compact_pool_test::check();
     qsa_live_pool_case();
     qsa_live_topk_tile_case();
-    struct Setting {
-        std::string old;
-        Setting() {
-            if (const auto* p = tyloi::cuda::env_lookup("TYLOINFER_QSA_LIVE_SCORES"))
-                old = p;
-        }
-        static void set(const char* value) {
-            if (*value)
-                tyloi::cuda::env_set("TYLOINFER_QSA_LIVE_SCORES", value);
-            else
-                tyloi::cuda::env_clear("TYLOINFER_QSA_LIVE_SCORES");
-        }
-        ~Setting() { set(old.c_str()); }
-    } setting;
     int cases = 0;
     for (int rows : {1, 4, 8})
         for (int pools : {2048, 32768})
             for (int width : {32, 128})
-                for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32}) {
+                for (auto dtype : {tensor::kFloat16, tensor::kFloat32}) {
                     constexpr int heads = 8, pool = 4;
                     auto make = [](int64_t count, int salt) {
                         std::vector<float> values(count);
@@ -279,16 +250,14 @@ void qsa_live_scores_case() {
                             hash ^= hash >> 16;
                             values[i] = (float(hash & 65535u) / 32768.f - 1.f) * .13f;
                         }
-                        return tb::tensor(values).to(tyloi::kCUDA);
+                        return tb::tensor(values).to(tensor::kCUDA);
                     };
                     auto query =
                         make(rows * heads * width, 17).reshape({1, heads, rows, width}).to(dtype).permute({0, 2, 1, 3});
-                    auto pooled = make(pools * width, 31).reshape({1, pools, width}).to(tyloi::kFloat16);
+                    auto pooled = make(pools * width, 31).reshape({1, pools, width}).to(tensor::kFloat16);
                     for (int64_t start : {int64_t(0), int64_t(4093), int64_t(pools * pool - rows)}) {
-                        auto positions = tb::arange(start, start + rows, pooled.options().dtype(tyloi::kInt64));
-                        Setting::set("0");
+                        auto positions = tb::arange(start, start + rows, pooled.options().dtype(tensor::kInt64));
                         auto expected = mfq_qwen4_exp::live_block_scores(query, pooled, positions, pool);
-                        Setting::set("1");
                         auto actual = mfq_qwen4_exp::live_block_scores(query, pooled, positions, pool);
                         equal(actual, expected, "live QSA scores and visibility", 2e-6f, 2e-5f);
                         auto old_indices = std::get<1>(tb::topk(expected, 128, -1, true, true)).cpu().contiguous();

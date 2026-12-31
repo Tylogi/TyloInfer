@@ -2,16 +2,16 @@
 struct PredictorGraphs {
     struct Cell {
         explicit Cell(cudaStream_t stream) : window(stream) {}
-        Tensor ids, hidden, positions, cache_positions, pool_positions, greedy_host, compact_host, greedy;
+        tyloi::tensor::Tensor ids, hidden, positions, cache_positions, pool_positions, greedy_host, compact_host, greedy;
         MtpStep output;
         DecodeWindow window;
     };
     struct BatchCell {
-        struct Row { Tensor ids, hidden, positions, cache_positions; };
+        struct Row { tyloi::tensor::Tensor ids, hidden, positions, cache_positions; };
         explicit BatchCell(cudaStream_t stream) : window(stream) {}
         std::vector<PredictorState*> requests;
         std::vector<int> pending;
-        Tensor ids, hidden;
+        tyloi::tensor::Tensor ids, hidden;
         std::vector<Row> rows;
         MtpStep output;
         DecodeWindow window;
@@ -22,8 +22,8 @@ struct PredictorGraphs {
 
     StreamHandle stream;
     std::shared_ptr<GraphPoolLease> pool;
-    std::map<std::tuple<int64_t, ScalarType, MtpStepMode, int>, std::unique_ptr<Cell>> cells;
-    DenseTensor history;
+    std::map<std::tuple<int64_t, tyloi::tensor::ScalarType, MtpStepMode, int>, std::unique_ptr<Cell>> cells;
+    tyloi::tensor::DenseTensor history;
     int64_t capacity = 0;
     std::map<std::vector<int64_t>, std::shared_ptr<BatchOwner::Binding>> batches;
     BatchOwner participation;
@@ -53,8 +53,6 @@ struct PredictorGraphs {
 
     std::size_t history_growth(const PredictorState& state, int64_t tokens) const {
         const auto required = state.position() + tokens, maximum = state.owner.config.maximum;
-        if (!cuda::options::position_buffer("TYLOINFER_MTP_POSITION_BUFFER").value_or(true))
-            return std::size_t(required) * 3 * sizeof(int32_t);
         if (history.defined() && history.data_ptr() == state.positions[0].dense().data_ptr() &&
             required <= history.size(-1)) return 0;
         const auto doubled = required > maximum / 2 ? maximum : required * 2;
@@ -62,12 +60,12 @@ struct PredictorGraphs {
     }
 
     template<class Buffers>
-    Tensor positions(const PredictorState& state, const Buffers& cell) {
+    tyloi::tensor::Tensor positions(const PredictorState& state, const Buffers& cell) {
         return append_decode_positions(state.positions[0].dense(), cell.positions.dense(),
-            history, state.owner.config.maximum, "TYLOINFER_MTP_POSITION_BUFFER");
+            history, state.owner.config.maximum);
     }
 
-    static void advance(PredictorState& state, Tensor positions, int64_t tokens, int64_t attention_rows = -1) {
+    static void advance(PredictorState& state, tyloi::tensor::Tensor positions, int64_t tokens, int64_t attention_rows = -1) {
         state.owner.layers.front()->qsa->advance_graph(*state.layer_states.front()->qsa, tokens, attention_rows);
         state.positions[0] = std::move(positions);
         state.lengths[0] += tokens;
@@ -77,11 +75,11 @@ struct PredictorGraphs {
 namespace {
 
 bool predictor_graph_enabled() {
-    return cuda::options::mtp_predictor_graph().value_or(true) && mfq_cuda_graph_capture_supported();
+    return mfq_cuda_graph_capture_supported();
 }
 
-std::vector<Tensor> predictor_graph_storage(const Predictor& model, PredictorState& state) {
-    std::vector<Tensor> owners;
+std::vector<tyloi::tensor::Tensor> predictor_graph_storage(const Predictor& model, PredictorState& state) {
+    std::vector<tyloi::tensor::Tensor> owners;
     const auto& attention = *model.layers.front()->qsa;
     for (auto* tensor : attention.graph_state(*state.layer_states.front()->qsa)) owners.push_back(*tensor);
     return owners;
@@ -95,7 +93,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
     if (!request || !request->belongs_to(*this) || target.predictor() != this ||
         !config.experts || !device.is_cuda() || options.trace || options.primary != device.index || !predictor_graph_enabled() ||
         request->batch != 1 || request->position() <= 0 || layers.size() != 1 ||
-        !row.ids || row.ids.device() != device || row.ids.scalar_type() != kInt64 ||
+        !row.ids || row.ids.device() != device || row.ids.scalar_type() != tyloi::tensor::kInt64 ||
         row.ids.dim() != 2 || row.ids.size(0) != 1 || row.ids.size(1) < 1 || row.ids.size(1) > 8 ||
         !row.hidden || row.hidden.device() != device || row.hidden.is_encoded() || row.hidden.dim() != 3 ||
         row.hidden.size(0) != 1 || row.hidden.size(1) != row.ids.size(1) || row.hidden.size(2) != hidden_norm.numel())
@@ -107,10 +105,9 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
             !expert_graph_requirements(block.ffn, device, mode == MtpStepMode::tail ? 1 : tokens)))
         co_return;
     if (mode == MtpStepMode::tail && tokens == 1) mode = MtpStepMode::full;
-    const auto* history_chain = cuda::env_lookup("TYLOINFER_MTP_HISTORY_CHAIN");
-    if (mode == MtpStepMode::tail && ((history_chain && history_chain[0] == '0') || cuda::Executor::current().kv_offload()))
+    if (mode == MtpStepMode::tail && cuda::Executor::current().kv_offload())
         co_return;
-    if (row.positions && (!row.positions.representation<DenseTensor>() || row.positions.is_encoded() ||
+    if (row.positions && (!row.positions.representation<tyloi::tensor::DenseTensor>() || row.positions.is_encoded() ||
         (!row.positions.device().is_cpu() && !row.positions.device().is_cuda()))) co_return;
     validate_positions(row.positions, 1, tokens);
 
@@ -125,7 +122,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
     if (graphs && graphs->stream.stream() != stream.stream()) request->release_graphs();
     if (!graphs) graphs = std::make_shared<PredictorGraphs>(stream);
     graph.admit(tokens, graphs->capacity, true);
-    std::vector<std::pair<Device, std::size_t>> pinned_growth;
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> pinned_growth;
     auto growth = graph.growth(&pinned_growth);
     add_growth(growth, device, graphs->history_growth(*request, tokens));
     if (row.positions) add_growth(growth, device, position_growth(row.positions, 1, tokens));
@@ -138,7 +135,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
         graphs->batches.clear();
         graphs->cells.clear();
         if (const auto bytes = qsa.graph_exit_growth_bytes(cache)) {
-            std::vector<std::pair<Device, std::size_t>> growth{{device, bytes}};
+            std::vector<std::pair<tyloi::tensor::Device, std::size_t>> growth{{device, bytes}};
             co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
             qsa.leave_graph(cache);
         }
@@ -146,7 +143,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
     }
     graphs->capacity = graph.rows().front().capacity;
     if (const auto bytes = qsa.managed_memory(cache) ? 0 : qsa.graph_growth_bytes(cache, graphs->capacity)) {
-        std::vector<std::pair<Device, std::size_t>> growth{{device, bytes}};
+        std::vector<std::pair<tyloi::tensor::Device, std::size_t>> growth{{device, bytes}};
         co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
     }
     graph.prepare(0, request->positions[0]);
@@ -162,7 +159,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
     const bool compact = readout && row.compact_sampling && config.vocab >= 64;
     if (capture) {
         co_yield GraphPhase::ready;
-        std::vector<std::pair<Device, std::size_t>> pinned;
+        std::vector<std::pair<tyloi::tensor::Device, std::size_t>> pinned;
         auto fixed = DecodeWindow::fixed_growth(device, false, readout, 0, &pinned);
         graph.add_indexer_capture_growth(fixed, pinned);
         const auto live = std::ranges::find_if(graphs->cells, [](const auto& entry) {
@@ -180,7 +177,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
         add_growth(fixed, device, row.hidden.nbytes());
         add_growth(fixed, device, std::size_t(tokens) * (2 * sizeof(int64_t) + (pool_positions ? 6 : 3) * sizeof(int32_t)));
         if (readout) {
-            add_growth(fixed, Device(kCPU), 65 * sizeof(int64_t));
+            add_growth(fixed, tyloi::tensor::Device(tyloi::tensor::kCPU), 65 * sizeof(int64_t));
             add_graph_pinned_growth(&pinned, device, 65 * sizeof(int64_t));
         }
         co_yield GraphRequest{GraphPhase::before_discovery, nullptr, std::move(fixed), false, std::move(pinned)};
@@ -188,14 +185,14 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
         auto cell = std::make_unique<PredictorGraphs::Cell>(stream.stream());
         if (shared_window) cell->window.share_pool(*shared_window);
         cell->window.reserve_routed_upload(experts.peak_images, device);
-        const auto integer = TensorOptions().device(device).dtype(kInt64);
+        const auto integer = tyloi::tensor::TensorOptions().device(device).dtype(tyloi::tensor::kInt64);
         cell->ids = cell->window.buffer({1, tokens}, integer);
         cell->hidden = cell->window.buffer({1, tokens, row.hidden.size(2)}, row.hidden.options());
-        cell->positions = cell->window.buffer({3, 1, tokens}, integer.dtype(kInt32));
+        cell->positions = cell->window.buffer({3, 1, tokens}, integer.dtype(tyloi::tensor::kInt32));
         cell->cache_positions = cell->window.buffer({tokens}, integer);
-        if (pool_positions) cell->pool_positions = cell->window.buffer({3, 1, tokens}, integer.dtype(kInt32));
+        if (pool_positions) cell->pool_positions = cell->window.buffer({3, 1, tokens}, integer.dtype(tyloi::tensor::kInt32));
         if (readout) {
-            auto packet = cuda::empty({65}, integer.device(kCPU).pinned_memory(true));
+            auto packet = cuda::empty({65}, integer.device(tyloi::tensor::kCPU).pinned_memory(true));
             cell->compact_host = packet.narrow(0, 0, 64).reshape({1, 64});
             cell->greedy_host = packet.narrow(0, 64, 1);
         }
@@ -215,7 +212,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
             auto mix = block.attention_gr.pre(input);
             const auto prefix = mode == MtpStepMode::tail ? tokens - 1 : 0;
             const auto pool_rows = [&](int64_t begin, int64_t end) {
-                return cell.pool_positions ? ::tyloi::ops::slice(cell.pool_positions, 2, begin, end) : Tensor{};
+                return cell.pool_positions ? ::tyloi::ops::slice(cell.pool_positions, 2, begin, end) : tyloi::tensor::Tensor{};
             };
             auto attention = qsa.forward_graph(cache, mix.mixed, cell.positions,
                 cell.cache_positions, {}, true, !readout, query_tail, pool_rows(0, tokens));
@@ -270,7 +267,7 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
             !row.hidden || row.hidden.is_encoded() || row.hidden.device() != device ||
             row.hidden.dim() != 3 || row.hidden.size(0) != 1 || row.hidden.size(1) <= 0 ||
             row.hidden.size(2) != hidden_norm.numel() || row.hidden.scalar_type() != rows.front().hidden.scalar_type() ||
-            !row.ids || row.ids.is_encoded() || row.ids.device() != device || row.ids.scalar_type() != kInt64 ||
+            !row.ids || row.ids.is_encoded() || row.ids.device() != device || row.ids.scalar_type() != tyloi::tensor::kInt64 ||
             row.ids.dim() != 2 || row.ids.size(0) != 1 || row.ids.size(1) != row.hidden.size(1) ||
             row.ids.size(1) > config.maximum - state->position())
             co_return;
@@ -300,13 +297,13 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
         co_yield GraphPhase::ready;
         for (auto& owner : owners) { owner->participation.clear(); owner->batches.clear(); owner->cells.clear(); }
     }
-    std::vector<std::pair<Device, std::size_t>> pinned;
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> pinned;
     auto growth = attention.growth(&pinned);
     for (std::size_t row = 0; row < rows.size(); ++row)
         add_growth(growth, device, owners[row]->history_growth(*requests[row], widths[row]));
     if (!growth.empty()) co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth), false, std::move(pinned)};
     attention.materialize();
-    std::vector<Tensor> storage;
+    std::vector<tyloi::tensor::Tensor> storage;
     std::vector<int> pending;
     for (std::size_t row = 0; row < rows.size(); ++row) {
         attention.prepare(row, requests[row]->positions.front());
@@ -328,7 +325,7 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
         auto& owner = *owners.front();
         auto fresh = owner.participation.make_serial_variant(stream.stream());
         auto& cell = *fresh->resource;
-        std::vector<std::pair<Device, std::size_t>> fixed_pinned;
+        std::vector<std::pair<tyloi::tensor::Device, std::size_t>> fixed_pinned;
         auto fixed = DecodeWindow::fixed_growth(device, false, false, 0, &fixed_pinned);
         attention.add_indexer_capture_growth(fixed, fixed_pinned);
         add_routed_graph_growth(fixed, device, experts, cell.window.routed_upload_growth(experts.peak_images), &fixed_pinned);
@@ -340,12 +337,12 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
         cell.pending = pending;
         cell.window.set_profile_geometry("predictor_batch", static_cast<int>(count));
         cell.window.reserve_routed_upload(experts.peak_images, device);
-        const auto integer = TensorOptions().device(device).dtype(kInt64);
+        const auto integer = tyloi::tensor::TensorOptions().device(device).dtype(tyloi::tensor::kInt64);
         cell.ids = cell.window.buffer({tokens.batch(), tokens.width()}, integer);
         cell.hidden = cell.window.buffer({tokens.batch(), tokens.width(), rows.front().hidden.size(2)}, rows.front().hidden.options());
         for (int64_t row = 0; row < count; ++row)
             cell.rows.push_back({tokens.row(cell.ids.dense(), row), tokens.row(cell.hidden.dense(), row),
-                cell.window.buffer({3, 1, widths[row]}, integer.dtype(kInt32)), cell.window.buffer({widths[row]}, integer)});
+                cell.window.buffer({3, 1, widths[row]}, integer.dtype(tyloi::tensor::kInt32)), cell.window.buffer({widths[row]}, integer)});
         for (auto& participant : owners) participant->participation.bind(fresh);
         binding = std::move(fresh);
     }
@@ -376,9 +373,9 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
                 attention_rows.push_back({cache, ::tyloi::ops::slice(positions, 0, prefix, widths[row]),
                     ::tyloi::ops::slice(lane.cache_positions, 0, prefix, widths[row])});
             }
-            const auto tails = [&](const Tensor& value) -> Tensor {
+            const auto tails = [&](const tyloi::tensor::Tensor& value) -> tyloi::tensor::Tensor {
                 if (tokens.tokens() == count) return value;
-                std::vector<Tensor> selected;
+                std::vector<tyloi::tensor::Tensor> selected;
                 selected.reserve(rows.size());
                 for (std::size_t row = 0; row < rows.size(); ++row)
                     selected.push_back(tokens.row(value.dense(), row).narrow(1, widths[row] - 1, 1));
@@ -386,7 +383,7 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
             };
             auto input = fuse(split ? tails(cell.hidden) : cell.hidden, embed(split ? tails(cell.ids) : cell.ids));
             auto mix = block.attention_gr.pre(input);
-            const auto output_rows = [&](const Tensor& value) { return split ? value : tails(value); };
+            const auto output_rows = [&](const tyloi::tensor::Tensor& value) { return split ? value : tails(value); };
             auto attended = qsa.project_output(output_rows(qsa.forward_independent_graph(mix.mixed, attention_rows)));
             auto residual = block.attention_gr.post(attended, output_rows(mix.residual), output_rows(mix.gate));
             auto ffn = block.ffn_gr.pre(residual);
@@ -398,10 +395,8 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
         auto recording = record_forward(cell.window, cell.output, forward, [] {});
         while (auto step = recording.next()) if (step.graph) co_yield *step.graph;
         cell.window.retain(attention.storage(), storage);
-        if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
-            std::fprintf(stderr, "native_mtp_predictor_batch_graph actual_match=1 rows=%lld\n", static_cast<long long>(count));
     }
-    std::vector<Tensor> positions;
+    std::vector<tyloi::tensor::Tensor> positions;
     for (std::size_t row = 0; row < rows.size(); ++row)
         positions.push_back(owners[row]->positions(*requests[row], cell.rows[row]));
     cell.window.run();
@@ -422,8 +417,8 @@ StepSequence<MtpDraft> Predictor::greedy_draft(const CausalModel& target, MtpRow
     auto* request = row.state ? dynamic_cast<PredictorState*>(row.state) : nullptr;
     if (!request || !request->belongs_to(*this) || target.predictor() != this || options.trace ||
         !device.is_cuda() || !predictor_graph_enabled() || row.positions || request->batch != 1 ||
-        depth < 2 || depth > engine::mtp::kMaximumReportedDraftDepth || !request->graphs ||
-        !row.ids || row.ids.device() != device || row.ids.scalar_type() != kInt64 || row.ids.dim() != 2 ||
+        depth < 2 || depth > memory::kMaximumReportedDraftDepth || !request->graphs ||
+        !row.ids || row.ids.device() != device || row.ids.scalar_type() != tyloi::tensor::kInt64 || row.ids.dim() != 2 ||
         row.ids.size(0) != 1 || row.ids.size(1) < 1 || !row.hidden || row.hidden.device() != device ||
         row.hidden.dim() != 3 || row.hidden.size(0) != 1 || row.hidden.size(1) != row.ids.size(1) ||
         row.hidden.size(2) != hidden_norm.numel()) co_return;
@@ -438,7 +433,7 @@ StepSequence<MtpDraft> Predictor::greedy_draft(const CausalModel& target, MtpRow
     ::tyloi::ops::Qsa::Graph graph({{{{&qsa, &cache}}, start, config.maximum, 0}}, false);
     const bool pending = !graph.eligible();
     if (pending && !graph.eligible(true)) co_return;
-    std::array<PredictorGraphs::Cell*, engine::mtp::kMaximumReportedDraftDepth> chain{};
+    std::array<PredictorGraphs::Cell*, memory::kMaximumReportedDraftDepth> chain{};
     auto type = row.hidden.scalar_type();
     for (int index = 0; index < depth; ++index) {
         const auto width = index == 0 ? tokens : 1;
@@ -452,8 +447,8 @@ StepSequence<MtpDraft> Predictor::greedy_draft(const CausalModel& target, MtpRow
         type = chain[index]->output.chain_hidden.scalar_type();
     }
 
-    std::vector<std::pair<Device, std::size_t>> growth;
-    std::vector<std::pair<Device, std::size_t>> pinned_growth;
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> growth;
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> pinned_growth;
     if (!pending) {
         graph.admit(written, graphs.capacity, true);
         growth = graph.growth(&pinned_growth);
@@ -476,7 +471,7 @@ StepSequence<MtpDraft> Predictor::greedy_draft(const CausalModel& target, MtpRow
             ::tyloi::ops::Qsa::Graph step({{.layers={{&qsa, &cache}}, .position=request->position(),
                 .maximum=config.maximum, .attention_rows=1}}, false);
             step.admit(width, graphs.capacity, true);
-            std::vector<std::pair<Device, std::size_t>> pinned;
+            std::vector<std::pair<tyloi::tensor::Device, std::size_t>> pinned;
             if (auto bytes = step.growth(&pinned); !bytes.empty())
                 co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(bytes), false, std::move(pinned)};
             step.materialize();

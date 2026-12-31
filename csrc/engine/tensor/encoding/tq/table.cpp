@@ -6,7 +6,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace tyloi {
+namespace tyloi::encoding {
 std::vector<std::uint8_t> join_rows(const std::vector<std::vector<std::uint8_t>>& blobs) {
     if (blobs.empty())
         throw std::invalid_argument("empty TQ row selection");
@@ -241,4 +241,4 @@ std::size_t TqTable::row_image_bytes_bound() const {
     return (bytes + 7) & ~std::size_t(7);
 }
 
-} // namespace tyloi
+} // namespace tyloi::encoding

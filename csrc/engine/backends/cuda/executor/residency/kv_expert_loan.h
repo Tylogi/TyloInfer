@@ -28,7 +28,7 @@ namespace tyloi::cuda {
 // KV growth is prepared before a window or at its ordered KV service boundary.
 class KvExpertLoan {
     struct Entry;
-    using SpeculativeMask = std::bitset<tyloi::engine::RouteHistory::max_speculative_rows>;
+    using SpeculativeMask = std::bitset<tyloi::weights::RouteHistory::max_speculative_rows>;
     struct ProjectionLayout {
         std::array<std::size_t, 8> bytes{}, offsets{};
         int fields = 0;
@@ -87,7 +87,7 @@ class KvExpertLoan {
         std::lock_guard<std::mutex> lock(mutex_);
         return speculative_stats_;
     }
-    std::size_t add(::tyloi::DenseTensor owner, int64_t capacity, std::size_t row_bytes, bool prefix, int64_t ratio = 1,
+    std::size_t add(tensor::DenseTensor owner, int64_t capacity, std::size_t row_bytes, bool prefix, int64_t ratio = 1,
                     bool manual = false, bool external = false);
     // Called at a completed request/window boundary. Revoke published expert
     // addresses and drain their uploads before returning this allocation.
@@ -145,7 +145,7 @@ class KvExpertLoan {
     void speculative_packet_locked(const std::array<int64_t, 3>& sources, const int32_t* ids, int rows, int routes,
                                    int experts, int row_offset, int row_total);
     struct Region {
-        ::tyloi::DenseTensor owner;
+        tensor::DenseTensor owner;
         int64_t capacity = 0, ratio = 1, manual_live = -1;
         std::size_t row_bytes = 0, begin = 0, end = 0, largest_free = 0;
         bool prefix = false, external = false;

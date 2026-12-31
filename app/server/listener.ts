@@ -1,8 +1,8 @@
-import { DEFAULT_STUDIO_PORT, clientOriginForListener } from '../contracts/rules/network.ts';
+import { DEFAULT_STUDIO_PORT, clientOriginForListener } from '../shared/contracts/rules/network.ts';
 import { Api } from './api/server.ts';
 import { Sessions } from './sessions/sessions.ts';
-import type { InferenceService } from '../inference/service.ts';
-import { ServerError } from '../inference/errors.ts';
+import type { InferenceService } from '../shared/inference/service.ts';
+import { ServerError } from '../shared/inference/errors.ts';
 
 /** Exposes the host's existing models through the same API as Studio. */
 export class HttpListener {

@@ -48,7 +48,7 @@ const std::vector<MoeResidencyRanker::Pair>& RoutedAdmission::rank_swaps(std::sp
         }
         const auto resident = std::ranges::count_if(images, &Image::resident);
         const bool hot = std::size_t(resident) == images.size();
-        if (!hot && (resident || candidate.heat < engine::expert_min_admission_heat))
+        if (!hot && (resident || candidate.heat < weights::expert_min_admission_heat))
             continue;
         // Encoded images share paid slots across layers when their capacities fit.
         RankedCandidate entry{{0, images.size(), 0, 0, 0}, i, hot ? 1 : 0};
@@ -78,7 +78,7 @@ const std::vector<MoeResidencyRanker::Pair>& RoutedAdmission::rank_swaps(std::sp
         }
         const auto gain = source.heat - target.heat;
         const bool compatible = gain >= exchange_margin(source, target);
-        if (diagnostic && !compatible && gain >= engine::expert_replacement_margin)
+        if (diagnostic && !compatible && gain >= weights::expert_replacement_margin)
             ++diagnostic->copy_margin_pair_rejections;
         return compatible;
     };

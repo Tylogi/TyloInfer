@@ -1,7 +1,6 @@
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"
 #include "ggml.h"
 #include <mlx/backend/metal/utils.h>
@@ -23,20 +22,21 @@ namespace mx = mlx::core;
 using namespace tyloi;
 using ops::Gdn;
 constexpr int nk = 2, nv = 4, width = 128, channels = (2 * nk + nv) * width;
-const Device device{DeviceType::metal};
+const tyloi::tensor::Device device{tyloi::tensor::DeviceType::metal};
 
 void require(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);
 }
-Tensor data(mx::Shape shape, float phase, mx::Dtype dtype = mx::float32, float scale = .1f) {
+tyloi::tensor::Tensor data(mx::Shape shape, float phase, mx::Dtype dtype = mx::float32, float scale = .1f) {
     const auto count = std::accumulate(shape.begin(), shape.end(), std::size_t{1}, std::multiplies<>());
     std::vector<float> values(count);
     for (std::size_t i = 0; i < count; ++i)
         values[i] = scale * std::sin(float(i) * .071f + phase);
     return metal::tensor(mx::astype(mx::array(values.data(), shape), dtype));
 }
-void compare(const Tensor& actual, const Tensor& expected, const char* message, float tolerance = 2e-3f) {
+void compare(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected, const char* message,
+             float tolerance = 2e-3f) {
     auto a = mx::contiguous(mx::astype(metal::as_array(actual), mx::float32));
     auto b = mx::contiguous(mx::astype(metal::as_array(expected), mx::float32));
     require(a.shape() == b.shape(), "GDN bridge shape mismatch");
@@ -46,9 +46,9 @@ void compare(const Tensor& actual, const Tensor& expected, const char* message, 
             std::abs(a.data<float>()[i] - b.data<float>()[i]) > tolerance * (1 + std::abs(b.data<float>()[i])))
             throw std::runtime_error(message);
 }
-Tensor doubled(const Tensor& value) { return ops::cat(std::array{value, value}, 0); }
-Tensor first(const Tensor& value) { return ops::slice(value, 0, 0, 1); }
-std::vector<Tensor> projections(int tokens, mx::Dtype dtype, float phase) {
+tyloi::tensor::Tensor doubled(const tyloi::tensor::Tensor& value) { return ops::cat(std::array{value, value}, 0); }
+tyloi::tensor::Tensor first(const tyloi::tensor::Tensor& value) { return ops::slice(value, 0, 0, 1); }
+std::vector<tyloi::tensor::Tensor> projections(int tokens, mx::Dtype dtype, float phase) {
     return {data({1, tokens, channels}, phase, dtype), data({1, tokens, nv * width}, phase + 1, dtype),
             data({1, tokens, nv}, phase + 2, dtype), data({1, tokens, nv}, phase + 3, dtype)};
 }
@@ -108,7 +108,7 @@ void gdn(mx::Dtype dtype, bool tiled) {
         auto input = data({1, tokens, 16}, .1f, dtype);
         auto projected = projections(tokens, dtype, .2f);
         auto actual = state(), reference = state(true);
-        std::vector<Tensor> combined;
+        std::vector<tyloi::tensor::Tensor> combined;
         for (const auto& value : projected)
             combined.push_back(doubled(value));
         auto expected = mixer.forward_chunk(reference, doubled(input), true, combined, false);
@@ -127,7 +127,7 @@ void gdn(mx::Dtype dtype, bool tiled) {
     auto output = mixer.forward_batch(rows, false);
     for (std::size_t row = 0; row < rows.size(); ++row) {
         auto reference = state(true);
-        std::vector<Tensor> combined;
+        std::vector<tyloi::tensor::Tensor> combined;
         for (const auto& value : rows[row].projections)
             combined.push_back(doubled(value));
         auto expected = mixer.forward_chunk(reference, doubled(rows[row].input), true, combined, false);
@@ -147,7 +147,7 @@ void gdn(mx::Dtype dtype, bool tiled) {
 }
 void linear(bool transposed) {
     const auto parameters = weights(false);
-    std::array<Tensor, 3> conv, recurrent, workspace;
+    std::array<tyloi::tensor::Tensor, 3> conv, recurrent, workspace;
     std::vector<state::RecurrentView> views;
     for (int row = 0; row < 3; ++row) {
         conv[row] = data({1, 3, channels}, float(row));
@@ -157,7 +157,7 @@ void linear(bool transposed) {
     auto prepared = ops::prepare_linear_decode_rows(views, nk, nv, width, 4);
     require(bool(prepared), "Metal linear decode did not prepare independent rows");
     for (int tokens : {1, 5}) {
-        std::vector<Tensor> qkv, z, alpha, beta, initial_conv, initial_state;
+        std::vector<tyloi::tensor::Tensor> qkv, z, alpha, beta, initial_conv, initial_state;
         for (int row = 0; row < 3; ++row) {
             auto p = projections(tokens, mx::bfloat16, float(row));
             qkv.push_back(p[0]);
@@ -247,15 +247,15 @@ void trees(mx::Dtype dtype, bool tiled) {
             rows.push_back({&states[lane], data({1, int(p.size()), 16}, float(lane), dtype),
                             projections(int(p.size()), dtype, float(lane)), p});
         }
-        std::vector<Tensor> packed;
+        std::vector<tyloi::tensor::Tensor> packed;
         if (lanes > 1 && lanes != 2 && lanes != 7)
             for (int field = 0; field < 4; ++field) {
-                std::vector<Tensor> parts;
+                std::vector<tyloi::tensor::Tensor> parts;
                 for (const auto& row : rows)
                     parts.push_back(row.projections[field]);
                 packed.push_back(ops::cat(parts, 1));
             }
-        Tensor packed_output;
+        tyloi::tensor::Tensor packed_output;
         auto output = mixer.forward_tree_batch(rows, false, packed, &packed_output);
         compare(packed_output, ops::cat(output, 1), "packed GDN tree output lost request rows");
         for (int lane = 0; lane < lanes; ++lane) {
@@ -269,9 +269,9 @@ void trees(mx::Dtype dtype, bool tiled) {
                     path.push_back(node);
                 std::reverse(path.begin(), path.end());
                 auto reference = state(true);
-                Tensor expected;
+                tyloi::tensor::Tensor expected;
                 for (int node : path) {
-                    std::vector<Tensor> p;
+                    std::vector<tyloi::tensor::Tensor> p;
                     for (const auto& value : row.projections)
                         p.push_back(doubled(ops::slice(value, 1, node, node + 1)));
                     expected = mixer.forward_chunk(reference, doubled(ops::slice(row.input, 1, node, node + 1)), true,
@@ -287,7 +287,7 @@ void trees(mx::Dtype dtype, bool tiled) {
                 path.push_back(node);
             std::reverse(path.begin(), path.end());
             for (int node : path) {
-                std::vector<Tensor> p;
+                std::vector<tyloi::tensor::Tensor> p;
                 for (const auto& value : row.projections)
                     p.push_back(doubled(ops::slice(value, 1, node, node + 1)));
                 mixer.forward_chunk(reference, doubled(ops::slice(row.input, 1, node, node + 1)), true, p, false);
@@ -310,7 +310,7 @@ void trees(mx::Dtype dtype, bool tiled) {
     require(rejected, "forward tree parent was accepted");
 }
 void shared_graph(metal::Executor& executor) {
-    std::vector<Tensor> results;
+    std::vector<tyloi::tensor::Tensor> results;
     {
         auto source = mx::arange(4096, mx::float32);
         metal::eval(source);
@@ -343,7 +343,7 @@ void q8_projections() {
     }
     auto full = mx::reshape(mx::astype(mx::cos(mx::arange(33 * (hidden + 2), mx::float32) * .0791f), mx::bfloat16),
                             {1, 33, hidden + 2});
-    const bool supported = metal::metal_apple_gpu_core_count() >= 32 && !metal::mlx_metal_nax_disabled() &&
+    const bool supported = metal::metal_apple_gpu_core_count() >= 32 &&
                            mx::metal::device(mx::Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10);
     for (int rows : {4, 5, 15, 16, 17, 24, 32, 33}) {
         auto x = mx::slice(full, {0, 0, 1}, {1, rows, hidden + 1});

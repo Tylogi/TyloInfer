@@ -1,8 +1,8 @@
-import { isRecord, record } from '../../contracts/api/protocol.ts';
+import { isRecord, record } from '../../shared/contracts/api/protocol.ts';
 import { randomUUID } from 'node:crypto';
-import { ToolCallBatch, toolValue } from '../../inference/model-output.ts';
-import type { GenerationEvent, Message, Usage } from '../../inference/types.ts';
-import type { Models } from '../../inference/models/models.ts';
+import { ToolCallBatch, toolValue } from '../../shared/inference/model-output.ts';
+import type { GenerationEvent, Message, Usage } from '../../shared/inference/types.ts';
+import type { Models } from '../../shared/inference/models/models.ts';
 import type { BeginGeneration } from '../sessions/types.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { HttpRequest } from './http.ts';
@@ -15,7 +15,7 @@ import {
   string,
   systemOne,
 } from './validation.ts';
-import { errorMessage, ServerError } from '../../inference/errors.ts';
+import { errorMessage, ServerError } from '../../shared/inference/errors.ts';
 
 // A routed worker can attach arbitrary metadata. Expose only inference counters.
 function publicMetrics(metrics?: Record<string, unknown>) {

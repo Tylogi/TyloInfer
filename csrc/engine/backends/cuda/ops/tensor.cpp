@@ -5,7 +5,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/native/collectives.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/ops/ops.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/activation.h"
@@ -18,19 +17,19 @@
 
 namespace tyloi::cuda::ops {
 
-tyloi::DenseTensor where(tyloi::DenseTensor condition, tyloi::DenseTensor yes, tyloi::DenseTensor no) {
+tensor::DenseTensor where(tensor::DenseTensor condition, tensor::DenseTensor yes, tensor::DenseTensor no) {
     std::optional<MfqCudaGuard> guard;
     if (yes.device().is_cuda())
         guard.emplace(yes.device().index);
     return ::tyloi::cuda::where(condition, yes, no);
 }
 
-tyloi::DenseTensor sharded_embedding(std::span<const Tensor> shards, tyloi::DenseTensor ids,
-                                     std::span<const std::int64_t> used, std::int64_t rows) {
+tensor::DenseTensor sharded_embedding(std::span<const tensor::Tensor> shards, tensor::DenseTensor ids,
+                                      std::span<const std::int64_t> used, std::int64_t rows) {
     std::optional<MfqCudaGuard> guard;
     if (ids.device().is_cuda())
         guard.emplace(ids.device().index);
-    DenseTensor result;
+    tensor::DenseTensor result;
     for (const auto shard : used) {
         if (shard < 0 || static_cast<std::size_t>(shard) >= shards.size())
             throw std::out_of_range("embedding shard index out of range");
@@ -46,31 +45,32 @@ tyloi::DenseTensor sharded_embedding(std::span<const Tensor> shards, tyloi::Dens
     return result;
 }
 
-std::vector<float> floats(const tyloi::DenseTensor& input) {
+std::vector<float> floats(const tensor::DenseTensor& input) {
     std::optional<MfqCudaGuard> guard;
     if (input.device().is_cuda())
         guard.emplace(input.device().index);
-    auto host = input.to(kCPU, kFloat32).contiguous();
+    auto host = input.to(tensor::kCPU, tensor::kFloat32).contiguous();
     const auto* data = host.data_ptr<float>();
     return {data, data + host.numel()};
 }
 
-std::vector<std::int64_t> integers(const tyloi::DenseTensor& input) {
+std::vector<std::int64_t> integers(const tensor::DenseTensor& input) {
     std::optional<MfqCudaGuard> guard;
     if (input.device().is_cuda())
         guard.emplace(input.device().index);
-    auto host = input.to(kCPU, kInt64).contiguous();
+    auto host = input.to(tensor::kCPU, tensor::kInt64).contiguous();
     const auto* data = host.data_ptr<std::int64_t>();
     return {data, data + host.numel()};
 }
 
-void decode_commit(tyloi::DenseTensor next, tyloi::DenseTensor generated, tyloi::DenseTensor step,
-                   tyloi::DenseTensor input, tyloi::DenseTensor position, tyloi::DenseTensor length) {
+void decode_commit(tensor::DenseTensor next, tensor::DenseTensor generated, tensor::DenseTensor step,
+                   tensor::DenseTensor input, tensor::DenseTensor position, tensor::DenseTensor length) {
     MfqCudaGuard guard(next.device().index);
     decode_graph_commit_cuda(next, generated, step, input, position, length);
 }
-template <typename Value> static tyloi::DenseTensor tensor_values(std::span<const Value> values, Device target) {
-    const auto options = TensorOptions().dtype(::tyloi::cuda::scalar_type_for<Value>()).device(target);
+template <typename Value>
+static tensor::DenseTensor tensor_values(std::span<const Value> values, tensor::Device target) {
+    const auto options = tensor::TensorOptions().dtype(::tyloi::cuda::scalar_type_for<Value>()).device(target);
     if (target.is_cuda() && values.size_bytes() <= inline_tensor_bytes) {
         auto result = ::tyloi::cuda::empty({static_cast<std::int64_t>(values.size())}, options);
         copy_inline_values(result, std::as_bytes(values));
@@ -78,26 +78,34 @@ template <typename Value> static tyloi::DenseTensor tensor_values(std::span<cons
     }
     return ::tyloi::cuda::tensor(values, options);
 }
-tyloi::DenseTensor tensor(std::span<const float> values, Device target) { return tensor_values(values, target); }
-tyloi::DenseTensor tensor(std::span<const std::int32_t> values, Device target) { return tensor_values(values, target); }
-tyloi::DenseTensor tensor(std::span<const std::int64_t> values, Device target) { return tensor_values(values, target); }
-tyloi::DenseTensor tensor(std::span<const std::uint8_t> values, Device target) { return tensor_values(values, target); }
-tyloi::DenseTensor from_blob(void* data, std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::DenseTensor tensor(std::span<const float> values, tensor::Device target) {
+    return tensor_values(values, target);
+}
+tensor::DenseTensor tensor(std::span<const std::int32_t> values, tensor::Device target) {
+    return tensor_values(values, target);
+}
+tensor::DenseTensor tensor(std::span<const std::int64_t> values, tensor::Device target) {
+    return tensor_values(values, target);
+}
+tensor::DenseTensor tensor(std::span<const std::uint8_t> values, tensor::Device target) {
+    return tensor_values(values, target);
+}
+tensor::DenseTensor from_blob(void* data, std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
     return ::tyloi::cuda::from_blob(data, shape, options);
 }
-tyloi::DenseTensor gelu(tyloi::DenseTensor input, bool approximate) {
+tensor::DenseTensor gelu(tensor::DenseTensor input, bool approximate) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::gelu(input, approximate ? "tanh" : "none");
 }
-tyloi::DenseTensor silu(tyloi::DenseTensor input) {
+tensor::DenseTensor silu(tensor::DenseTensor input) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::silu(input);
 }
-tyloi::DenseTensor relu_squared(tyloi::DenseTensor input) {
+tensor::DenseTensor relu_squared(tensor::DenseTensor input) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
@@ -105,7 +113,7 @@ tyloi::DenseTensor relu_squared(tyloi::DenseTensor input) {
         return ::tyloi::cuda::relu(input).square();
     return relu_squared_cuda(::tyloi::cuda::contiguous(input));
 }
-tyloi::DenseTensor softcap(tyloi::DenseTensor input, double cap) {
+tensor::DenseTensor softcap(tensor::DenseTensor input, double cap) {
     if (!(cap > 0.0))
         return input;
     std::optional<MfqCudaGuard> guard;
@@ -114,23 +122,23 @@ tyloi::DenseTensor softcap(tyloi::DenseTensor input, double cap) {
     auto scaled = ::tyloi::cuda::scalar_binary_cuda(input, cap, 3);
     return ::tyloi::cuda::scalar_binary_cuda(::tyloi::cuda::tanh(scaled), cap, 2);
 }
-tyloi::DenseTensor scale(tyloi::DenseTensor input, double factor) {
+tensor::DenseTensor scale(tensor::DenseTensor input, double factor) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::scalar_binary_cuda(input, factor, 2);
 }
-tyloi::DenseTensor divide(tyloi::DenseTensor input, double divisor) {
+tensor::DenseTensor divide(tensor::DenseTensor input, double divisor) {
     std::optional<MfqCudaGuard> guard;
     if (input.device().is_cuda())
         guard.emplace(input.device().index);
     return input / divisor;
 }
-tyloi::DenseTensor copy(tyloi::DenseTensor input, Device target) {
+tensor::DenseTensor copy(tensor::DenseTensor input, tensor::Device target) {
     return target.is_cuda() ? Executor::current().collectives().copy(input, target.index)
                             : ::tyloi::cuda::copy(input, target);
 }
-void copy_into(tyloi::DenseTensor destination, tyloi::DenseTensor source, bool non_blocking) {
+void copy_into(tensor::DenseTensor destination, tensor::DenseTensor source, bool non_blocking) {
     std::optional<MfqCudaGuard> guard;
     if (destination.device().is_cuda())
         guard.emplace(destination.device().index);
@@ -139,86 +147,88 @@ void copy_into(tyloi::DenseTensor destination, tyloi::DenseTensor source, bool n
     RecurrentCopyBatch::flush_current();
     ::tyloi::cuda::copy_into(destination, source, non_blocking);
 }
-tyloi::DenseTensor cast(tyloi::DenseTensor input, ScalarType type) { return ::tyloi::cuda::cast(input, type); }
-tyloi::DenseTensor cast(tyloi::DenseTensor input, ScalarType type, Device target) {
+tensor::DenseTensor cast(tensor::DenseTensor input, tensor::ScalarType type) {
+    return ::tyloi::cuda::cast(input, type);
+}
+tensor::DenseTensor cast(tensor::DenseTensor input, tensor::ScalarType type, tensor::Device target) {
     return ::tyloi::cuda::cast(input, type, target);
 }
-tyloi::DenseTensor contiguous(tyloi::DenseTensor input) { return ::tyloi::cuda::contiguous(input); }
-tyloi::DenseTensor clone(tyloi::DenseTensor input) { return ::tyloi::cuda::clone(input); }
-tyloi::DenseTensor cat(std::span<const tyloi::DenseTensor> inputs, std::int64_t dim) {
+tensor::DenseTensor contiguous(tensor::DenseTensor input) { return ::tyloi::cuda::contiguous(input); }
+tensor::DenseTensor clone(tensor::DenseTensor input) { return ::tyloi::cuda::clone(input); }
+tensor::DenseTensor cat(std::span<const tensor::DenseTensor> inputs, std::int64_t dim) {
     std::optional<MfqCudaGuard> guard;
     if (inputs.front().device().is_cuda())
         guard.emplace(inputs.front().device().index);
     return ::tyloi::cuda::cat(inputs, dim);
 }
-tyloi::DenseTensor zeros(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::DenseTensor zeros(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
     std::optional<MfqCudaGuard> guard;
     if (options.target_device().is_cuda())
         guard.emplace(options.target_device().index);
     return ::tyloi::cuda::zeros(shape, options);
 }
-tyloi::DenseTensor index_select(tyloi::DenseTensor input, std::int64_t dim, tyloi::DenseTensor indices) {
+tensor::DenseTensor index_select(tensor::DenseTensor input, std::int64_t dim, tensor::DenseTensor indices) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::index_select_cuda(input, dim, indices);
 }
-tyloi::DenseTensor sum(tyloi::DenseTensor input, std::int64_t dim, bool keepdim) {
+tensor::DenseTensor sum(tensor::DenseTensor input, std::int64_t dim, bool keepdim) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::sum(input, dim, keepdim);
 }
-void index_copy(tyloi::DenseTensor input, std::int64_t dim, tyloi::DenseTensor indices, tyloi::DenseTensor source) {
+void index_copy(tensor::DenseTensor input, std::int64_t dim, tensor::DenseTensor indices, tensor::DenseTensor source) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     ::tyloi::cuda::index_copy_cuda(input, dim, indices, source);
 }
-tyloi::DenseTensor arange(std::int64_t first, std::int64_t last, Device device) {
+tensor::DenseTensor arange(std::int64_t first, std::int64_t last, tensor::Device device) {
     std::optional<MfqCudaGuard> guard;
     if (device.is_cuda())
         guard.emplace(device.index);
-    return ::tyloi::cuda::arange(first, last, ::tyloi::TensorOptions().device(device).dtype(::tyloi::kInt64));
+    return ::tyloi::cuda::arange(first, last, tensor::TensorOptions().device(device).dtype(tensor::kInt64));
 }
-tyloi::DenseTensor full(std::span<const std::int64_t> shape, std::int64_t value, Device device) {
+tensor::DenseTensor full(std::span<const std::int64_t> shape, std::int64_t value, tensor::Device device) {
     std::optional<MfqCudaGuard> guard;
     if (device.is_cuda())
         guard.emplace(device.index);
-    return ::tyloi::cuda::full(shape, value, ::tyloi::TensorOptions().device(device).dtype(::tyloi::kInt64));
+    return ::tyloi::cuda::full(shape, value, tensor::TensorOptions().device(device).dtype(tensor::kInt64));
 }
-tyloi::DenseTensor add(tyloi::DenseTensor input, std::int64_t offset) {
+tensor::DenseTensor add(tensor::DenseTensor input, std::int64_t offset) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::scalar_binary_cuda(input, static_cast<double>(offset), 0);
 }
-tyloi::DenseTensor add(tyloi::DenseTensor left, tyloi::DenseTensor right) {
+tensor::DenseTensor add(tensor::DenseTensor left, tensor::DenseTensor right) {
     std::optional<MfqCudaGuard> guard;
     if (left.is_cuda())
         guard.emplace(left.device().index);
     return ::tyloi::cuda::binary_cuda(left, right, 0);
 }
-tyloi::DenseTensor multiply(tyloi::DenseTensor left, tyloi::DenseTensor right) {
+tensor::DenseTensor multiply(tensor::DenseTensor left, tensor::DenseTensor right) {
     std::optional<MfqCudaGuard> guard;
     if (left.is_cuda())
         guard.emplace(left.device().index);
     return ::tyloi::cuda::binary_cuda(left, right, 2);
 }
-tyloi::DenseTensor matmul(tyloi::DenseTensor left, tyloi::DenseTensor right) {
+tensor::DenseTensor matmul(tensor::DenseTensor left, tensor::DenseTensor right) {
     std::optional<MfqCudaGuard> guard;
     if (left.is_cuda())
         guard.emplace(left.device().index);
     return ::tyloi::cuda::matmul(left, right);
 }
-tyloi::DenseTensor add_residual(tyloi::DenseTensor residual, tyloi::DenseTensor value, bool configured) {
+tensor::DenseTensor add_residual(tensor::DenseTensor residual, tensor::DenseTensor value, bool configured) {
     std::optional<MfqCudaGuard> guard;
     if (residual.is_cuda())
         guard.emplace(residual.device().index);
     if (configured) {
         if (Executor::current().fp32_residual()) {
-            residual = residual.to(::tyloi::kFloat32);
-            value = value.to(::tyloi::kFloat32);
+            residual = residual.to(tensor::kFloat32);
+            value = value.to(tensor::kFloat32);
         } else if (value.scalar_type() != residual.scalar_type()) {
             value = value.to(residual.scalar_type()).contiguous();
         }
@@ -228,156 +238,156 @@ tyloi::DenseTensor add_residual(tyloi::DenseTensor residual, tyloi::DenseTensor 
     return acc_cuda(residual, value);
 }
 
-tyloi::DenseTensor mean(tyloi::DenseTensor input, std::int64_t dim, bool keepdim) {
+tensor::DenseTensor mean(tensor::DenseTensor input, std::int64_t dim, bool keepdim) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::mean(input, dim, keepdim);
 }
-tyloi::DenseTensor amax(tyloi::DenseTensor input, std::int64_t dim, bool keepdim) {
+tensor::DenseTensor amax(tensor::DenseTensor input, std::int64_t dim, bool keepdim) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::reduce_cuda(input, dim, keepdim, 2);
 }
-tyloi::DenseTensor argmax(tyloi::DenseTensor input, std::int64_t dim, bool keepdim) {
+tensor::DenseTensor argmax(tensor::DenseTensor input, std::int64_t dim, bool keepdim) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::argmax(input, dim, keepdim);
 }
-tyloi::DenseTensor all(tyloi::DenseTensor input, std::int64_t dim, bool keepdim) {
+tensor::DenseTensor all(tensor::DenseTensor input, std::int64_t dim, bool keepdim) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::reduce_cuda(input, dim, keepdim, 4);
 }
-tyloi::DenseTensor any(tyloi::DenseTensor input, std::int64_t dim, bool keepdim) {
+tensor::DenseTensor any(tensor::DenseTensor input, std::int64_t dim, bool keepdim) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::reduce_cuda(input, dim, keepdim, 5);
 }
-tyloi::DenseTensor abs(tyloi::DenseTensor input) {
+tensor::DenseTensor abs(tensor::DenseTensor input) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::unary_cuda(input, 0);
 }
-tyloi::DenseTensor square(tyloi::DenseTensor input) {
+tensor::DenseTensor square(tensor::DenseTensor input) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::unary_cuda(input, 1);
 }
-tyloi::DenseTensor exp(tyloi::DenseTensor input) {
+tensor::DenseTensor exp(tensor::DenseTensor input) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::exp(input);
 }
-tyloi::DenseTensor sqrt(tyloi::DenseTensor input) {
+tensor::DenseTensor sqrt(tensor::DenseTensor input) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::sqrt(input);
 }
-tyloi::DenseTensor logical_not(tyloi::DenseTensor input) {
+tensor::DenseTensor logical_not(tensor::DenseTensor input) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::unary_cuda(input, 8);
 }
-tyloi::DenseTensor clamp(tyloi::DenseTensor input, double minimum, double maximum) {
+tensor::DenseTensor clamp(tensor::DenseTensor input, double minimum, double maximum) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::clamp(input, minimum, maximum);
 }
-tyloi::DenseTensor clamp_min(tyloi::DenseTensor input, double minimum) {
+tensor::DenseTensor clamp_min(tensor::DenseTensor input, double minimum) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::clamp_min(input, minimum);
 }
-tyloi::DenseTensor clamp_max(tyloi::DenseTensor input, double maximum) {
+tensor::DenseTensor clamp_max(tensor::DenseTensor input, double maximum) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::clamp_max(input, maximum);
 }
-tyloi::DenseTensor remainder(tyloi::DenseTensor input, double divisor) {
+tensor::DenseTensor remainder(tensor::DenseTensor input, double divisor) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::remainder(input, divisor);
 }
-tyloi::DenseTensor eq(tyloi::DenseTensor left, tyloi::DenseTensor right) {
+tensor::DenseTensor eq(tensor::DenseTensor left, tensor::DenseTensor right) {
     std::optional<MfqCudaGuard> guard;
     if (left.is_cuda())
         guard.emplace(left.device().index);
     return ::tyloi::cuda::binary_cuda(left, right, 10);
 }
-tyloi::DenseTensor eq(tyloi::DenseTensor input, double other) {
+tensor::DenseTensor eq(tensor::DenseTensor input, double other) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::scalar_binary_cuda(input, other, 10);
 }
-tyloi::DenseTensor ne(tyloi::DenseTensor left, tyloi::DenseTensor right) {
+tensor::DenseTensor ne(tensor::DenseTensor left, tensor::DenseTensor right) {
     std::optional<MfqCudaGuard> guard;
     if (left.is_cuda())
         guard.emplace(left.device().index);
     return ::tyloi::cuda::binary_cuda(left, right, 11);
 }
-tyloi::DenseTensor ne(tyloi::DenseTensor input, double other) {
+tensor::DenseTensor ne(tensor::DenseTensor input, double other) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::scalar_binary_cuda(input, other, 11);
 }
-bool equal(const tyloi::DenseTensor& left, const tyloi::DenseTensor& right) {
+bool equal(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
     std::optional<MfqCudaGuard> guard;
     if (left.is_cuda())
         guard.emplace(left.device().index);
     return ::tyloi::cuda::equal(left, right);
 }
-tyloi::DenseTensor masked_select(tyloi::DenseTensor input, tyloi::DenseTensor mask) {
+tensor::DenseTensor masked_select(tensor::DenseTensor input, tensor::DenseTensor mask) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::masked_select_cuda(input, mask);
 }
-tyloi::DenseTensor gather(tyloi::DenseTensor input, std::int64_t dim, tyloi::DenseTensor indices) {
+tensor::DenseTensor gather(tensor::DenseTensor input, std::int64_t dim, tensor::DenseTensor indices) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::gather_cuda(input, dim, indices);
 }
-tyloi::DenseTensor repeat(tyloi::DenseTensor input, std::span<const std::int64_t> repeats) {
+tensor::DenseTensor repeat(tensor::DenseTensor input, std::span<const std::int64_t> repeats) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::repeat_cuda(input, repeats);
 }
-tyloi::DenseTensor repeat_interleave(tyloi::DenseTensor input, std::int64_t repeats, std::int64_t dim) {
+tensor::DenseTensor repeat_interleave(tensor::DenseTensor input, std::int64_t repeats, std::int64_t dim) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     return ::tyloi::cuda::repeat_interleave_cuda(input, repeats, dim);
 }
-tyloi::DenseTensor tril(tyloi::DenseTensor input, std::int64_t diagonal) {
+tensor::DenseTensor tril(tensor::DenseTensor input, std::int64_t diagonal) {
     if (input.dim() < 2)
         throw std::invalid_argument("tril requires at least two dimensions");
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
-    const auto options = ::tyloi::TensorOptions{}.dtype(::tyloi::kInt64).device(input.device());
+    const auto options = tensor::TensorOptions{}.dtype(tensor::kInt64).device(input.device());
     auto rows = ::tyloi::cuda::arange(input.size(-2), options).unsqueeze(-1);
     auto columns = ::tyloi::cuda::arange(input.size(-1), options).unsqueeze(0);
     return ::tyloi::cuda::where(columns <= rows + diagonal, input, 0.0);
 }
-tyloi::DenseTensor masked_fill(tyloi::DenseTensor input, tyloi::DenseTensor mask, double value) {
+tensor::DenseTensor masked_fill(tensor::DenseTensor input, tensor::DenseTensor mask, double value) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
@@ -385,31 +395,31 @@ tyloi::DenseTensor masked_fill(tyloi::DenseTensor input, tyloi::DenseTensor mask
     ::tyloi::cuda::masked_fill_cuda(result, mask, value);
     return result;
 }
-void masked_fill_inplace(tyloi::DenseTensor input, tyloi::DenseTensor mask, double value) {
+void masked_fill_inplace(tensor::DenseTensor input, tensor::DenseTensor mask, double value) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     ::tyloi::cuda::masked_fill_cuda(input, mask, value);
 }
-void fill(tyloi::DenseTensor input, double value) {
+void fill(tensor::DenseTensor input, double value) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     ::tyloi::cuda::fill_cuda(input, value);
 }
-void scatter_add(tyloi::DenseTensor input, std::int64_t dim, tyloi::DenseTensor indices, tyloi::DenseTensor source) {
+void scatter_add(tensor::DenseTensor input, std::int64_t dim, tensor::DenseTensor indices, tensor::DenseTensor source) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     ::tyloi::cuda::scatter_cuda(input, dim, indices, source, true);
 }
-void scatter(tyloi::DenseTensor input, std::int64_t dim, tyloi::DenseTensor indices, tyloi::DenseTensor source) {
+void scatter(tensor::DenseTensor input, std::int64_t dim, tensor::DenseTensor indices, tensor::DenseTensor source) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);
     ::tyloi::cuda::scatter_cuda(input, dim, indices, source, false);
 }
-void index_fill(tyloi::DenseTensor input, std::int64_t dim, tyloi::DenseTensor indices, double value) {
+void index_fill(tensor::DenseTensor input, std::int64_t dim, tensor::DenseTensor indices, double value) {
     std::optional<MfqCudaGuard> guard;
     if (input.is_cuda())
         guard.emplace(input.device().index);

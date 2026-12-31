@@ -22,19 +22,19 @@
 namespace {
 namespace mx = mlx::core;
 using namespace tyloi;
-const Device device{DeviceType::metal};
+const tyloi::tensor::Device device{tyloi::tensor::DeviceType::metal};
 void require(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);
 }
-void compare(const Tensor& a, const Tensor& b, const char* message) {
+void compare(const tyloi::tensor::Tensor& a, const tyloi::tensor::Tensor& b, const char* message) {
     auto x = metal::as_array(a), y = metal::as_array(b);
     require(x.shape() == y.shape() && mx::all(x == y).item<bool>(), message);
 }
-Tensor greedy(const models::Mtp& draft, const models::CausalModel& target, models::MtpState& state,
-              const Tensor& anchor, int depth) {
+tyloi::tensor::Tensor greedy(const models::Mtp& draft, const models::CausalModel& target, models::MtpState& state,
+                             const tyloi::tensor::Tensor& anchor, int depth) {
     auto job = draft.greedy_draft(target, {&state, {}, anchor, {}}, depth, {});
-    Tensor result;
+    tyloi::tensor::Tensor result;
     while (auto step = job.next()) {
         require(!step.graph && !step.workspace, "Metal draft requested CUDA graph capture");
         if (step.value)
@@ -96,7 +96,7 @@ void check_sampled_tree() {
 
 void check_compact_sampling() {
     namespace mtp = tyloi::engine::mtp;
-    MfqSamplingParams params;
+    engine::SamplingParams params;
     params.temperature = 1.;
     params.top_p = .95;
     for (int k : {64, 65, 100, 128, 129}) {
@@ -110,7 +110,7 @@ void check_compact_sampling() {
     for (int i = 0; i < rows * vocab; ++i)
         data[i] = float((i * 97 + i / 31) % 997) / 64;
     const std::array<int, rows> widths{64, 100, 128};
-    std::array<MfqSamplingParams, rows> sampling;
+    std::array<engine::SamplingParams, rows> sampling;
     for (int r = 0; r < rows; ++r) {
         sampling[r] = params;
         sampling[r].top_k = widths[r];
@@ -399,20 +399,24 @@ void check_ring_attention() {
 
 void write_fixture(const std::filesystem::path& directory) {
     std::filesystem::create_directories(directory);
-    tyloi::Metadata config{{"model_type", "qwen3"},
-                          {"hidden_size", 64},
-                          {"vocab_size", 19},
-                          {"num_hidden_layers", 1},
-                          {"intermediate_size", 64},
-                          {"num_attention_heads", 1},
-                          {"num_key_value_heads", 1},
-                          {"head_dim", 64},
-                          {"sliding_window", 16},
-                          {"rms_norm_eps", 1e-6},
-                          {"rope_parameters", tyloi::Metadata{{"rope_theta", 10000}}}};
-    config["dflash_config"] = tyloi::Metadata{{"block_size", 8},        {"conv_group_size", 16}, {"conv_kernel_size", 2},
-                               {"mask_token_id", 18},    {"selector_rank", 32},   {"selector_top_k", 16},
-                               {"target_layer_ids", tyloi::Metadata::Array{0}}};
+    tyloi::weights::Metadata config{{"model_type", "qwen3"},
+                                    {"hidden_size", 64},
+                                    {"vocab_size", 19},
+                                    {"num_hidden_layers", 1},
+                                    {"intermediate_size", 64},
+                                    {"num_attention_heads", 1},
+                                    {"num_key_value_heads", 1},
+                                    {"head_dim", 64},
+                                    {"sliding_window", 16},
+                                    {"rms_norm_eps", 1e-6},
+                                    {"rope_parameters", tyloi::weights::Metadata{{"rope_theta", 10000}}}};
+    config["dflash_config"] = tyloi::weights::Metadata{{"block_size", 8},
+                                                       {"conv_group_size", 16},
+                                                       {"conv_kernel_size", 2},
+                                                       {"mask_token_id", 18},
+                                                       {"selector_rank", 32},
+                                                       {"selector_top_k", 16},
+                                                       {"target_layer_ids", tyloi::weights::Metadata::Array{0}}};
     std::ofstream(directory / "config.json") << config.dump();
     std::unordered_map<std::string, mx::array> weights;
     const auto dense = [&](const std::string& name, mx::Shape shape, float value = 0.f) {
@@ -633,16 +637,16 @@ void check(const std::filesystem::path& directory, metal::Executor& executor) {
     }
     require(repeated && a->position() == 17, "shared greedy batch accepted the same state twice");
     auto block = draft->draft_block(*b, anchor, 7, false, {});
-    Tensor logits;
+    tyloi::tensor::Tensor logits;
     while (auto step = block.next())
         if (step.value)
             logits = *step.value;
     require(logits && logits.size(1) == 7, "Metal draft sampling block has wrong depth");
-    Tensor previous = anchor;
-    std::vector<Tensor> ids{anchor};
+    tyloi::tensor::Tensor previous = anchor;
+    std::vector<tyloi::tensor::Tensor> ids{anchor};
     for (int row = 0; row < 7; ++row) {
         auto selected = draft->draft_next(*b, ops::slice(logits, 1, row, row + 1), previous);
-        previous = ops::cast(ops::argmax(selected, -1, false), kInt64);
+        previous = ops::cast(ops::argmax(selected, -1, false), tyloi::tensor::kInt64);
         ids.push_back(previous);
     }
     compare(expected, ops::cat(ids, 1), "sampled selector disagrees with fused greedy chain");

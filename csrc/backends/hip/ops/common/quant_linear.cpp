@@ -1190,7 +1190,7 @@ std::vector<mfq_tensor_backend::Tensor> QuantLinearGroup::forward(CudaExecutionC
     if (execution.config.tensor_parallel_grouped_projections && tensor_parallel_output_compatible()) {
         return forward_tensor_parallel_output_group(execution, x);
     }
-    if (default_mmq && !tq_q8_enabled() && layers.size() > 1 && layers.size() <= 4 && x.numel() == x.size(-1) &&
+    if (default_mmq && layers.size() > 1 && layers.size() <= 4 && x.numel() == x.size(-1) &&
         std::all_of(layers.begin(), layers.end(),
                     [](const QuantLinear& layer) { return layer.is_tq() && !layer.tensor_parallel(); })) {
         std::vector<const TqWeight*> projections;
@@ -1252,7 +1252,7 @@ std::vector<mfq_tensor_backend::Tensor> QuantLinearGroup::forward(CudaExecutionC
 mfq_tensor_backend::Tensor QuantLinearGroup::forward_swiglu(CudaExecutionContext& execution,
                                                             mfq_tensor_backend::Tensor x) const {
     const bool default_mmq = execution.kl_mmq.mode == KlMmqMode::Default;
-    if (default_mmq && !tq_q8_enabled() && layers.size() == 2 && layers[0].is_tq() && layers[1].is_tq() &&
+    if (default_mmq && layers.size() == 2 && layers[0].is_tq() && layers[1].is_tq() &&
         !layers[0].tensor_parallel() && !layers[1].tensor_parallel() && x.is_cuda() && x.numel() == x.size(-1) &&
         layers[0].tq.out >= x.size(-1))
         return tq_swiglu(layers[0].tq, layers[1].tq, x);

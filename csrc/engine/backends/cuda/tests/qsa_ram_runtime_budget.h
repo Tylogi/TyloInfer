@@ -32,7 +32,7 @@ struct BoundBudget {
     tyloi::weights::Memory memory;
     tyloi::Residency& weights = executor.residency();
     tyloi::engine::Budget budget{executor, memory, sessions,
-                                 tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device())};
+                                 tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device())};
 
     BoundBudget() { executor.bind_budget(&budget); }
     ~BoundBudget() { executor.bind_budget(nullptr); }

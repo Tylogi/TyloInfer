@@ -1,4 +1,3 @@
-#include "env.h"
 #include "context.h"
 #include "stream.h"
 #include "device.h"
@@ -6,7 +5,6 @@
 #include "vmm.h"
 #include "prefill_allocations.h"
 #include "engine/error.h"
-#include "process_memory.h"
 #include "engine/memory/policy.h"
 #include <cuda.h>
 
@@ -15,9 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <cstdlib>
 #include <exception>
-#include <iostream>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -36,7 +32,7 @@ namespace tyloi::cuda {
 std::optional<PhysicalDeviceMemoryStats> physical_device_memory_stats(int device) {
 #ifdef _WIN32
     // Adapted from Strata's nvml_device_free (src/core/expert_cache.cpp, MIT;
-    // LICENSES/Strata-MIT.txt). NVML reports the whole card while
+    // NOTICE). NVML reports the whole card while
     // CUDA/DXGI can expose this process's allowance under WDDM. A free-memory
     // bound must honor both before admitting revocable expert pages.
     // nvmlMemory_t ABI: NVIDIA NVML API, structnvmlMemory__t.html (v1).
@@ -146,8 +142,9 @@ struct AllocationBudget {
         do {
             if (bytes > std::numeric_limits<std::size_t>::max() - before ||
                 (limit && (before > limit || bytes > limit - before)))
-                throw ResourceExhausted("CUDA VRAM limit exceeded: requested=" + std::to_string(bytes) +
-                                        " allocated=" + std::to_string(before) + " limit=" + std::to_string(limit));
+                throw engine::ResourceExhausted("CUDA VRAM limit exceeded: requested=" + std::to_string(bytes) +
+                                                " allocated=" + std::to_string(before) +
+                                                " limit=" + std::to_string(limit));
         } while (!allocated.compare_exchange_weak(before, before + bytes, std::memory_order_relaxed));
         auto maximum = peak.load(std::memory_order_relaxed);
         while (maximum < before + bytes &&
@@ -165,15 +162,6 @@ std::shared_ptr<AllocationBudget> device_allocation_budget(int device) {
     auto& budget = allocation_budgets[device];
     if (!budget) {
         auto candidate = std::make_shared<AllocationBudget>();
-        if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CUDA_VRAM_LIMIT_GIB")) {
-            char* end = nullptr;
-            const double gib = std::strtod(value, &end);
-            const long double bytes = static_cast<long double>(gib) * 1024 * 1024 * 1024;
-            if (end == value || *end || !std::isfinite(gib) || gib < 0 ||
-                bytes > std::numeric_limits<std::size_t>::max() || (gib > 0 && bytes < 1))
-                throw Error("TYLOINFER_CUDA_VRAM_LIMIT_GIB must be a finite non-negative GiB value");
-            candidate->limit = static_cast<std::size_t>(bytes);
-        }
 #ifdef _WIN32
         {
             Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
@@ -481,28 +469,6 @@ std::size_t Context::local_memory_usage() const {
     return memory_stats().allocated;
 }
 
-std::optional<ProcessDeviceMemoryStats> process_device_memory_stats(int device) {
-#ifdef _WIN32
-    const auto allocation = device_allocation_budget(device);
-    if (allocation->adapter) {
-        DXGI_QUERY_VIDEO_MEMORY_INFO memory{};
-        if (SUCCEEDED(allocation->adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory))) {
-            ProcessDeviceMemoryStats result{std::size_t(memory.Budget), std::size_t(memory.CurrentUsage),
-                                            std::size_t(memory.CurrentReservation)};
-            DXGI_QUERY_VIDEO_MEMORY_INFO shared{};
-            if (SUCCEEDED(allocation->adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared))) {
-                result.shared_budget = std::size_t(shared.Budget);
-                result.shared_usage = std::size_t(shared.CurrentUsage);
-            }
-            return result;
-        }
-    }
-#else
-    (void)device;
-#endif
-    return {};
-}
-
 std::size_t Context::resident_memory_usage() const {
     DeviceGuard guard(device_);
     auto bytes = memory_stats().allocated;
@@ -600,14 +566,6 @@ std::size_t Context::available_memory(std::size_t free, std::size_t resident) co
             const auto available =
                 memory.Budget > memory.CurrentUsage ? std::size_t(memory.Budget - memory.CurrentUsage) : 0;
             if (available < free) {
-                static std::atomic<bool> reported{false};
-                if (tyloi::cuda::env_lookup("TYLOINFER_PROFILE_SSD_EXPERTS") &&
-                    !reported.exchange(true, std::memory_order_relaxed))
-                    std::fprintf(stderr,
-                                 "cuda_residency_budget scope=first_limit cuda_free_bytes=%zu budget_bytes=%llu "
-                                 "usage_bytes=%llu available_bytes=%zu\n",
-                                 free, static_cast<unsigned long long>(memory.Budget),
-                                 static_cast<unsigned long long>(memory.CurrentUsage), available);
                 free = available;
             }
         }
@@ -703,8 +661,6 @@ void* Context::try_allocate_routed_segment(std::size_t bytes, cudaStream_t strea
         auto* pointer = segment->address.base();
         std::lock_guard lock(routed_segments_->mutex);
         routed_segments_->blocks.emplace(pointer, std::move(segment));
-        if (tyloi::cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false) && routed_segments_->blocks.size() == 1)
-            std::cerr << "runtime_routed_segment active=1 capacity=" << capacity << '\n';
         return pointer;
     } catch (...) {
         segment.reset();
@@ -761,13 +717,13 @@ void Context::reclaim_routed_segments(bool shutting_down) {
 }
 
 void Context::reclaim_idle_memory() {
-    const engine::memory_timing::Scope timing(engine::memory_timing::Operation::device_reclaim);
+    const memory::TimingScope timing(memory::TimingOperation::device_reclaim);
     DeviceGuard guard(device_);
     // Phase transitions must retire frees on all compute/transfer streams.
     // Trimming unused pages leaves live graph-pool allocations untouched.
     const auto unfenced = routed_segments_->unfenced_issued.load(std::memory_order_acquire);
     {
-        const engine::memory_timing::Scope wait(engine::memory_timing::Operation::device_reclaim_wait);
+        const memory::TimingScope wait(memory::TimingOperation::device_reclaim_wait);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
     }
     auto synchronized = routed_segments_->unfenced_synchronized.load(std::memory_order_relaxed);
@@ -776,31 +732,12 @@ void Context::reclaim_idle_memory() {
                synchronized, unfenced, std::memory_order_release, std::memory_order_relaxed)) {
     }
     {
-        const engine::memory_timing::Scope segments(engine::memory_timing::Operation::device_reclaim_segments);
+        const memory::TimingScope segments(memory::TimingOperation::device_reclaim_segments);
         reclaim_routed_segments(false);
     }
     {
-        const engine::memory_timing::Scope trim(engine::memory_timing::Operation::device_reclaim_trim);
+        const memory::TimingScope trim(memory::TimingOperation::device_reclaim_trim);
         trim_pool_pages();
-    }
-    if (tyloi::cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)) {
-        const auto ordinary = reusable_workspace_bytes();
-        const auto routed = available_routed_weight_memory(SIZE_MAX);
-        const auto [used, reserved] = pool_memory_stats();
-        std::fprintf(stderr,
-                     "cuda_pool_memory used=%llu reserved=%llu ordinary_idle=%zu routed_idle=%zu local_usage=%zu\n",
-                     static_cast<unsigned long long>(used), static_cast<unsigned long long>(reserved), ordinary, routed,
-                     local_memory_usage());
-    }
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_RESIDENCY_MEMORY"); trace && trace[0] == '1') {
-        std::lock_guard lock(graph_pool_mutex_);
-        std::size_t cached = 0, blocks = 0;
-        for (const auto& [stream, pool] : graph_pools_)
-            for (const auto& [bytes, pointers] : pool.available) {
-                cached += bytes * pointers.size();
-                blocks += pointers.size();
-            }
-        std::fprintf(stderr, "graph_workspace_memory cached_bytes=%zu cached_blocks=%zu\n", cached, blocks);
     }
 }
 
@@ -834,7 +771,7 @@ void Context::check_memory_limit(std::size_t additional) const {
     }
     if (usage > allocation_budget_->limit || additional > allocation_budget_->limit - usage) {
         const auto [pool_used, pool_reserved] = pool_memory_stats();
-        throw ResourceExhausted(
+        throw engine::ResourceExhausted(
             "CUDA process VRAM limit exceeded: local_usage=" + std::to_string(usage) +
             " requested=" + std::to_string(additional) + " limit=" + std::to_string(allocation_budget_->limit) +
             " owned=" + std::to_string(memory_stats().allocated) + " pool_used=" + std::to_string(pool_used) +
@@ -1320,7 +1257,7 @@ void GraphAllocationPlan::seed(std::span<const Sizes::value_type> sizes, const s
     for (const auto& [bytes, count] : sizes)
         add(Miss{context, stream, bytes, count});
 }
-std::vector<std::pair<tyloi::Device, std::size_t>> GraphAllocationPlan::growth() const {
+std::vector<std::pair<tensor::Device, std::size_t>> GraphAllocationPlan::growth() const {
     std::map<int, std::size_t> bytes;
     for (const auto& [key, bucket] : buckets_) {
         const auto [device, stream, size] = key;
@@ -1330,10 +1267,10 @@ std::vector<std::pair<tyloi::Device, std::size_t>> GraphAllocationPlan::growth()
             throw Error("CUDA graph workspace growth overflows");
         bytes[device] += size * count;
     }
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     for (const auto& [device, size] : bytes)
         if (size)
-            result.emplace_back(tyloi::Device{tyloi::kCUDA, device}, size);
+            result.emplace_back(tensor::Device{tensor::kCUDA, device}, size);
     return result;
 }
 void GraphAllocationPlan::materialize() {
@@ -1475,7 +1412,7 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
     void* pointer = nullptr;
     const bool async = async_allocations_;
     if (!allocation_retry && !async)
-        throw ResourceExhausted("opportunistic CUDA allocation needs an asynchronous allocator");
+        throw engine::ResourceExhausted("opportunistic CUDA allocation needs an asynchronous allocator");
     if (async && (resident_allocations || prefill_allocations) && !pooled_allocation) {
         // Pack the many small recurrent tensors into their own pages instead
         // of paying cudaMalloc's WDDM allocation granularity for every layer.
@@ -1546,8 +1483,8 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
             // A caller may continue with a smaller allocation or a different
             // staging path. Do not report the failed retry on its next launch.
             (void)cudaGetLastError();
-            throw ResourceExhausted("CUDA allocation failed: requested=" + std::to_string(bytes) +
-                                    " allocated=" + std::to_string(memory_stats().allocated));
+            throw engine::ResourceExhausted("CUDA allocation failed: requested=" + std::to_string(bytes) +
+                                            " allocated=" + std::to_string(memory_stats().allocated));
         }
         TYLOINFER_NATIVE_CUDA_CHECK(result);
         if (verify_pool_reuse)
@@ -1572,10 +1509,6 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
         uncharge_allocation(bytes);
         throw;
     }
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_LARGE_ALLOCATIONS");
-        trace && trace[0] == '1' && bytes >= (std::size_t(1) << 20))
-        std::cerr << "cuda_large_allocate pointer=" << pointer << " bytes=" << bytes << " graph=" << pooled_allocation
-                  << " resident=" << resident_allocations << '\n';
     try {
         if (auto* plan = GraphAllocationPlan::current(); plan && !resident_allocations)
             plan->observe(*this, allocation_stream, pointer, requested_bytes);
@@ -1678,9 +1611,6 @@ void Context::release(void* pointer, std::size_t bytes, cudaStream_t stream) noe
             (void)cudaFree(pointer);
         }
     });
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_LARGE_ALLOCATIONS");
-        trace && trace[0] == '1' && bytes >= (std::size_t(1) << 20))
-        std::cerr << "cuda_large_release pointer=" << pointer << " bytes=" << bytes << '\n';
     uncharge_allocation(bytes);
 }
 

@@ -2,7 +2,6 @@
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/ops/residual.h"
@@ -40,30 +39,32 @@ void capture_window(tyloi::cuda::DecodeWindow& window, Forward&& forward, Releas
     recording->complete();
 }
 
-tyloi::ops::Residual make_residual(const ::tyloi::DenseTensor& norm, const ::tyloi::DenseTensor& down,
-                                   const ::tyloi::DenseTensor& up, const ::tyloi::DenseTensor& injection,
+tyloi::ops::Residual make_residual(const tyloi::tensor::DenseTensor& norm, const tyloi::tensor::DenseTensor& down,
+                                   const tyloi::tensor::DenseTensor& up, const tyloi::tensor::DenseTensor& injection,
                                    int64_t streams) {
     return tyloi::ops::Residual({norm, down, up, injection},
                                 {norm.size(0) / streams, streams, 1e-6, false, norm.device()});
 }
 
-std::vector<::tyloi::DenseTensor> residual_outputs(const tyloi::ops::Residual& layer, const ::tyloi::DenseTensor& input,
-                                                   const ::tyloi::DenseTensor& branch,
-                                                   const ::tyloi::DenseTensor& prior) {
+std::vector<tyloi::tensor::DenseTensor> residual_outputs(const tyloi::ops::Residual& layer,
+                                                         const tyloi::tensor::DenseTensor& input,
+                                                         const tyloi::tensor::DenseTensor& branch,
+                                                         const tyloi::tensor::DenseTensor& prior) {
     auto output = branch.defined() ? layer.pre_after(branch, input, prior) : layer.pre(input);
     return {std::move(output.mixed.dense()), std::move(output.residual.dense()), std::move(output.gate.dense())};
 }
 
-::tyloi::DenseTensor pattern(int64_t count, float phase) {
-    auto x = ::tyloi::cuda::empty({count}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+tyloi::tensor::DenseTensor pattern(int64_t count, float phase) {
+    auto x = ::tyloi::cuda::empty(
+        {count}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (int64_t i = 0; i < count; ++i)
         x.data_ptr<float>()[i] = std::sin(float(i) * .17f + phase) * .08f;
-    return x.to(::tyloi::kCUDA);
+    return x.to(tyloi::tensor::kCUDA);
 }
 void check_prefill(int width, int outputs, int rows, bool strided) {
     auto x = pattern(int64_t(rows) * width + 1, .21f).narrow(0, 1, int64_t(rows) * width).reshape({1, rows, width});
     auto w = pattern(int64_t(outputs) * width + 1, .43f)
-                 .to(::tyloi::kBFloat16)
+                 .to(tyloi::tensor::kBFloat16)
                  .narrow(0, 1, int64_t(outputs) * width)
                  .reshape({outputs, width});
     if (strided) {
@@ -73,16 +74,15 @@ void check_prefill(int width, int outputs, int rows, bool strided) {
     auto actual = try_gr_bf16_prefill_projection_cuda(x, w);
     int major = 0;
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, x.get_device()));
-    const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_GR_PREFILL_BF16");
-    if (major < 8 || (setting && setting[0] == '0')) {
+    if (major < 8) {
         if (actual.defined())
-            throw std::runtime_error("BF16 GR prefill ignored the capability/explicit override");
+            throw std::runtime_error("BF16 GR prefill ignored the device capability");
         return;
     }
-    if (!actual.defined() || actual.scalar_type() != ::tyloi::kFloat32)
+    if (!actual.defined() || actual.scalar_type() != tyloi::tensor::kFloat32)
         throw std::runtime_error("BF16 GR prefill rejected a valid tensor or rounded its FP32 output");
-    auto source = x.to(::tyloi::kBFloat16).to(::tyloi::kFloat32).contiguous().cpu();
-    auto weight = w.to(::tyloi::kFloat32).contiguous().cpu(), values = actual.cpu();
+    auto source = x.to(tyloi::tensor::kBFloat16).to(tyloi::tensor::kFloat32).contiguous().cpu();
+    auto weight = w.to(tyloi::tensor::kFloat32).contiguous().cpu(), values = actual.cpu();
     for (int m = 0; m < rows; ++m)
         for (int n = 0; n < outputs; ++n) {
             double expected = 0, magnitude = 0;
@@ -99,21 +99,21 @@ void check_prefill(int width, int outputs, int rows, bool strided) {
                                          " vs " + std::to_string(expected));
         }
 }
-void check_dense(int width, int outputs, int rows, ::tyloi::ScalarType dtype, int offset = 1) {
+void check_dense(int width, int outputs, int rows, tyloi::tensor::ScalarType dtype, int offset = 1) {
     auto x = pattern(int64_t(rows) * width + offset, .27f)
                  .to(dtype)
                  .narrow(0, offset, int64_t(rows) * width)
                  .reshape({1, rows, width});
     auto weight = pattern(int64_t(outputs) * width + offset, .59f)
-                      .to(::tyloi::kBFloat16)
+                      .to(tyloi::tensor::kBFloat16)
                       .narrow(0, offset, int64_t(outputs) * width)
                       .reshape({outputs, width});
     const auto actual = try_dense_bf16_projection_cuda(x, weight);
     if (!actual.defined() ||
-        actual.scalar_type() != (dtype == ::tyloi::kFloat32 ? ::tyloi::kFloat32 : ::tyloi::kFloat16))
+        actual.scalar_type() != (dtype == tyloi::tensor::kFloat32 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16))
         throw std::runtime_error("BF16 dense projection rejected a window or changed its output precision");
-    const auto source = x.to(::tyloi::kBFloat16).to(::tyloi::kFloat32).cpu();
-    const auto weights = weight.to(::tyloi::kFloat32).cpu(), values = actual.to(::tyloi::kFloat32).cpu();
+    const auto source = x.to(tyloi::tensor::kBFloat16).to(tyloi::tensor::kFloat32).cpu();
+    const auto weights = weight.to(tyloi::tensor::kFloat32).cpu(), values = actual.to(tyloi::tensor::kFloat32).cpu();
     for (int m = 0; m < rows; ++m)
         for (int n = 0; n < outputs; ++n) {
             double sum = 0, magnitude = 0;
@@ -126,35 +126,37 @@ void check_dense(int width, int outputs, int rows, ::tyloi::ScalarType dtype, in
             if (std::abs(values.data_ptr<float>()[m * outputs + n] - sum) > .004 * magnitude + 1e-6)
                 throw std::runtime_error("BF16 dense projection differs from rounded-input CPU dot");
         }
-    if ((actual.to(::tyloi::kBFloat16).to(::tyloi::kFloat32) - actual.to(::tyloi::kFloat32))
+    if ((actual.to(tyloi::tensor::kBFloat16).to(tyloi::tensor::kFloat32) - actual.to(tyloi::tensor::kFloat32))
             .abs()
             .max()
             .item<float>() != 0)
         throw std::runtime_error("BF16 dense projection skipped its original BF16 output rounding");
     const auto integrated = dense_projection(x, weight);
-    if ((integrated.to(::tyloi::kFloat32) - actual.to(::tyloi::kFloat32)).abs().max().item<float>() != 0)
+    if ((integrated.to(tyloi::tensor::kFloat32) - actual.to(tyloi::tensor::kFloat32)).abs().max().item<float>() != 0)
         throw std::runtime_error("BF16 dense projection was not integrated into the common adapter");
     const auto subset = weight.narrow(0, 1, outputs - 1);
-    const std::array<::tyloi::Tensor, 3> group{::tyloi::Tensor(weight), {}, ::tyloi::Tensor(subset)};
-    std::array<::tyloi::DenseTensor, 3> grouped;
+    const std::array<tyloi::tensor::Tensor, 3> group{tyloi::tensor::Tensor(weight), {}, tyloi::tensor::Tensor(subset)};
+    std::array<tyloi::tensor::DenseTensor, 3> grouped;
     if (!try_dense_bf16_projection_group_cuda(x, group, grouped) || grouped[1].defined() ||
-        (grouped[0].to(::tyloi::kFloat32) - actual.to(::tyloi::kFloat32)).abs().max().item<float>() != 0 ||
-        (grouped[2].to(::tyloi::kFloat32) - actual.narrow(-1, 1, outputs - 1).to(::tyloi::kFloat32))
+        (grouped[0].to(tyloi::tensor::kFloat32) - actual.to(tyloi::tensor::kFloat32)).abs().max().item<float>() != 0 ||
+        (grouped[2].to(tyloi::tensor::kFloat32) - actual.narrow(-1, 1, outputs - 1).to(tyloi::tensor::kFloat32))
                 .abs()
                 .max()
                 .item<float>() != 0)
         throw std::runtime_error("BF16 grouped projection changed a projection or wrote an unused slot");
     for (int m = 0; m < rows; ++m) {
         const auto single = try_dense_bf16_projection_cuda(x.narrow(1, m, 1), weight);
-        if ((single.to(::tyloi::kFloat32) - actual.narrow(1, m, 1).to(::tyloi::kFloat32)).abs().max().item<float>() !=
-            0)
+        if ((single.to(tyloi::tensor::kFloat32) - actual.narrow(1, m, 1).to(tyloi::tensor::kFloat32))
+                .abs()
+                .max()
+                .item<float>() != 0)
             throw std::runtime_error("BF16 dense projection changed a token when grouped with other tokens");
     }
 }
 void check_prefill_mix(int hidden, int rank, int streams, int rows, bool strided, bool graph = false) {
     auto input = pattern(int64_t(rows) * rank + 1, .17f).narrow(0, 1, int64_t(rows) * rank).reshape({1, rows, rank});
     auto weight = pattern(int64_t(hidden) * streams * rank + 1, .31f)
-                      .to(::tyloi::kBFloat16)
+                      .to(tyloi::tensor::kBFloat16)
                       .narrow(0, 1, int64_t(hidden) * streams * rank)
                       .reshape({hidden * streams, rank});
     auto norm = pattern(int64_t(rows) * hidden * streams + 1, .53f)
@@ -166,21 +168,21 @@ void check_prefill_mix(int hidden, int rank, int streams, int rows, bool strided
         norm = norm.transpose(1, 2).contiguous().transpose(1, 2);
     }
     for (bool half : {false, true}) {
-        const auto normalized = half ? norm.to(::tyloi::kFloat16) : norm;
+        const auto normalized = half ? norm.to(tyloi::tensor::kFloat16) : norm;
         const auto compute = [&] { return try_gr_bf16_up_mix_cuda(input, normalized, weight, streams); };
         auto output = compute();
         int major = 0;
         TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, input.get_device()));
-        const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_GR_PREFILL_BF16");
-        if (major < 8 || (setting && setting[0] == '0')) {
+        if (major < 8) {
             if (output.defined())
-                throw std::runtime_error("BF16 GR prefill mix ignored capability/explicit disable");
+                throw std::runtime_error("BF16 GR prefill mix ignored the device capability");
             continue;
         }
-        const auto compare = [&](const ::tyloi::DenseTensor& actual) {
+        const auto compare = [&](const tyloi::tensor::DenseTensor& actual) {
             const auto projected = try_gr_bf16_prefill_projection_cuda(input, weight);
             const auto expected = mfq_qwen4_exp::gated_residual_mix(projected, normalized.contiguous(), streams);
-            if (!actual.defined() || actual.scalar_type() != ::tyloi::kFloat32 || actual.sizes() != expected.sizes())
+            if (!actual.defined() || actual.scalar_type() != tyloi::tensor::kFloat32 ||
+                actual.sizes() != expected.sizes())
                 throw std::runtime_error("BF16 GR prefill mix rejected valid shape or changed output dtype");
             const auto error = (actual - expected).abs().max().item<float>();
             const auto scale = normalized.abs().max().item<float>();
@@ -205,22 +207,22 @@ void check_prefill_mix(int hidden, int rank, int streams, int rows, bool strided
         }
     }
 }
-std::vector<::tyloi::DenseTensor>
-prefill_read_reference(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& norm,
-                       const ::tyloi::DenseTensor& down, const ::tyloi::DenseTensor& up,
-                       const ::tyloi::DenseTensor& injection, int streams, const ::tyloi::DenseTensor& branch = {},
-                       const ::tyloi::DenseTensor& prior = {}) {
-    ::tyloi::DenseTensor updated = input, normalized;
+std::vector<tyloi::tensor::DenseTensor>
+prefill_read_reference(const tyloi::tensor::DenseTensor& input, const tyloi::tensor::DenseTensor& norm,
+                       const tyloi::tensor::DenseTensor& down, const tyloi::tensor::DenseTensor& up,
+                       const tyloi::tensor::DenseTensor& injection, int streams,
+                       const tyloi::tensor::DenseTensor& branch = {}, const tyloi::tensor::DenseTensor& prior = {}) {
+    tyloi::tensor::DenseTensor updated = input, normalized;
     if (branch.defined()) {
         auto p = mfq_qwen4_exp::gated_residual_post_norm(branch, input, prior, norm, streams, 1e-6);
         updated = p[0];
         normalized = p[1];
     } else
         normalized = mfq_qwen4_exp::grouped_rms_norm(input, norm, input.size(-1) / streams, 1e-6);
-    const auto project = [](const ::tyloi::DenseTensor& x, const ::tyloi::DenseTensor& w) {
+    const auto project = [](const tyloi::tensor::DenseTensor& x, const tyloi::tensor::DenseTensor& w) {
         if (auto result = try_gr_bf16_prefill_projection_cuda(x, w); result.defined())
             return result;
-        return ::tyloi::cuda::matmul(x.to(::tyloi::kFloat32), w.transpose(0, 1).to(::tyloi::kFloat32));
+        return ::tyloi::cuda::matmul(x.to(tyloi::tensor::kFloat32), w.transpose(0, 1).to(tyloi::tensor::kFloat32));
     };
     auto low = mfq_qwen4_exp::gated_residual_bottleneck(project(normalized, down), streams);
     auto mixed = mfq_qwen4_exp::gated_residual_mix(project(low, up), normalized, streams);
@@ -231,20 +233,23 @@ void check_prefill_read(int hidden, int rank, int streams, int rows, bool after,
     const int width = hidden * streams;
     auto input = pattern(int64_t(rows) * width + 1, .17f).narrow(0, 1, int64_t(rows) * width).reshape({1, rows, width});
     if (!(types & 2))
-        input = input.to(::tyloi::kFloat16);
+        input = input.to(tyloi::tensor::kFloat16);
     auto norm = pattern(width, .23f);
     const auto matrix = [&](int n, int k, float phase) {
-        return pattern(int64_t(n) * k + 1, phase).to(::tyloi::kBFloat16).narrow(0, 1, int64_t(n) * k).reshape({n, k});
+        return pattern(int64_t(n) * k + 1, phase)
+            .to(tyloi::tensor::kBFloat16)
+            .narrow(0, 1, int64_t(n) * k)
+            .reshape({n, k});
     };
     auto down = matrix(rank, width, .31f), up = matrix(width, rank, .43f), injection = matrix(streams, width, .59f);
     auto branch = after ? pattern(int64_t(rows) * hidden, .67f)
-                              .to(types & 4 ? ::tyloi::kFloat32 : ::tyloi::kFloat16)
+                              .to(types & 4 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16)
                               .reshape({1, rows, hidden})
-                        : ::tyloi::DenseTensor{};
+                        : tyloi::tensor::DenseTensor{};
     auto prior = after ? pattern(int64_t(rows) * streams, .71f)
-                             .to(types & 1 ? ::tyloi::kFloat32 : ::tyloi::kFloat16)
+                             .to(types & 1 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16)
                              .reshape({1, rows, streams})
-                       : ::tyloi::DenseTensor{};
+                       : tyloi::tensor::DenseTensor{};
     if (strided) {
         input = input.transpose(1, 2).contiguous().transpose(1, 2);
         down = down.transpose(0, 1).contiguous().transpose(0, 1);
@@ -291,8 +296,8 @@ void check_prefill_read(int hidden, int rank, int streams, int rows, bool after,
     if (actual[0].abs().max().item<float>() != 0 || (actual[2] - 1).abs().max().item<float>() != 0)
         throw std::runtime_error("GR prefill lost norm offset/zero projection identity");
 }
-void check_shared_gate_multiply(int width, int rows, ::tyloi::ScalarType input_type, ::tyloi::ScalarType expert_type,
-                                bool graph, int output_width = 259) {
+void check_shared_gate_multiply(int width, int rows, tyloi::tensor::ScalarType input_type,
+                                tyloi::tensor::ScalarType expert_type, bool graph, int output_width = 259) {
     auto x = pattern(int64_t(rows) * width + 1, .29f)
                  .to(input_type)
                  .narrow(0, 1, int64_t(rows) * width)
@@ -304,13 +309,13 @@ void check_shared_gate_multiply(int width, int rows, ::tyloi::ScalarType input_t
                       .reshape({rows, output_width});
     const auto compute = [&] {
         auto result = try_shared_gate_multiply_cuda(x, weight, expert);
-        if (!result || result->scalar_type() != ::tyloi::kFloat32 || result->sizes() != expert.sizes())
+        if (!result || result->scalar_type() != tyloi::tensor::kFloat32 || result->sizes() != expert.sizes())
             throw std::runtime_error("FP32 shared gate scaling changed its dtype/shape or rejected a valid case");
         return *result;
     };
-    const auto compare = [&](const ::tyloi::DenseTensor& actual) {
+    const auto compare = [&](const tyloi::tensor::DenseTensor& actual) {
         const auto reference = ::tyloi::cuda::sigmoid(dense_projection(x, weight)) * expert;
-        if (reference.scalar_type() != ::tyloi::kFloat32)
+        if (reference.scalar_type() != tyloi::tensor::kFloat32)
             throw std::runtime_error("Shared gate FP32 reference precision changed");
         const auto error = (actual - reference).abs().max().item<float>();
         if (!std::isfinite(error) || error > 2e-6f)
@@ -324,7 +329,7 @@ void check_shared_gate_multiply(int width, int rows, ::tyloi::ScalarType input_t
             std::shared_ptr<tyloi::cuda::Context> context;
             ~PoolEnd() { context->end_graph_pool(mfq_current_cuda_stream()); }
         } pool_end{context};
-        ::tyloi::DenseTensor actual;
+        tyloi::tensor::DenseTensor actual;
         tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
         capture_window(window, [&] { actual = compute(); }, [&] { actual = {}; });
         for (float value : {.01f, -.07f, 100.f}) {
@@ -339,37 +344,38 @@ void check_shared_gate_multiply(int width, int rows, ::tyloi::ScalarType input_t
         weight.fill_(sign * 100.f);
         compare(compute());
     }
-    if (rows <= 6 && input_type == ::tyloi::kFloat16 && expert_type == ::tyloi::kFloat16) {
-        const auto bf16 = weight.to(::tyloi::kBFloat16);
+    if (rows <= 6 && input_type == tyloi::tensor::kFloat16 && expert_type == tyloi::tensor::kFloat16) {
+        const auto bf16 = weight.to(tyloi::tensor::kBFloat16);
         const auto gate = try_shared_gate_sigmoid_cuda(x, bf16);
         const auto scaled = try_shared_gate_multiply_cuda(x, bf16, expert);
-        if (!gate || !scaled || scaled->scalar_type() != ::tyloi::kFloat16 ||
+        if (!gate || !scaled || scaled->scalar_type() != tyloi::tensor::kFloat16 ||
             (*scaled - (*gate * expert)).abs().max().item<float>() != 0.f)
             throw std::runtime_error("fused BF16 shared gate changed its FP16 output");
     }
-    if (try_shared_gate_multiply_cuda(x, weight.to(::tyloi::kFloat16), expert) ||
+    if (try_shared_gate_multiply_cuda(x, weight.to(tyloi::tensor::kFloat16), expert) ||
         try_shared_gate_multiply_cuda(x, weight, expert.narrow(0, 0, rows - 1)) ||
         (rows > 1 && try_shared_gate_multiply_cuda(x, weight, expert.narrow(1, 0, 257))))
         throw std::runtime_error("FP32 shared gate accepted incompatible weight, row count or strided expert output");
 }
-void check(int hidden, int rank, int streams, int rows, ::tyloi::ScalarType type, bool unaligned) {
+void check(int hidden, int rank, int streams, int rows, tyloi::tensor::ScalarType type, bool unaligned) {
     const int width = hidden * streams, offset = int(unaligned);
     auto input = pattern(int64_t(rows) * width + offset, .1f)
                      .to(type)
                      .narrow(0, offset, int64_t(rows) * width)
                      .reshape({1, rows, width});
     auto down = pattern(int64_t(rank) * width + offset, .3f)
-                    .to(::tyloi::kBFloat16)
+                    .to(tyloi::tensor::kBFloat16)
                     .narrow(0, offset, int64_t(rank) * width)
                     .reshape({rank, width});
     auto up = pattern(int64_t(width) * rank + offset, .7f)
-                  .to(::tyloi::kBFloat16)
+                  .to(tyloi::tensor::kBFloat16)
                   .narrow(0, offset, int64_t(width) * rank)
                   .reshape({width, rank});
     auto low = try_gr_bf16_down_cuda(input, down, streams);
     if (!low.defined())
         throw std::runtime_error("generic BF16 residual Down rejected a valid shape");
-    const auto x = input.to(::tyloi::kFloat32).cpu(), w = down.to(::tyloi::kFloat32).cpu(), actual_low = low.cpu();
+    const auto x = input.to(tyloi::tensor::kFloat32).cpu(), w = down.to(tyloi::tensor::kFloat32).cpu(),
+               actual_low = low.cpu();
     for (int m = 0; m < rows; ++m)
         for (int r = 0; r < rank; ++r) {
             double sum = 0;
@@ -383,7 +389,7 @@ void check(int hidden, int rank, int streams, int rows, ::tyloi::ScalarType type
     auto output = try_gr_bf16_up_mix_cuda(low, input, up, streams);
     if (!output.defined())
         throw std::runtime_error("generic BF16 residual Up rejected a valid shape");
-    const auto v = up.to(::tyloi::kFloat32).cpu(), actual = output.cpu();
+    const auto v = up.to(tyloi::tensor::kFloat32).cpu(), actual = output.cpu();
     for (int m = 0; m < rows; ++m)
         for (int h = 0; h < hidden; ++h) {
             double expected = 0;
@@ -399,30 +405,33 @@ void check(int hidden, int rank, int streams, int rows, ::tyloi::ScalarType type
                 throw std::runtime_error("generic BF16 residual Up differs from CPU projection and stream mix");
         }
 }
-void check_combined(int hidden, int rank, int streams, int rows, ::tyloi::ScalarType type, bool after, bool graph) {
+void check_combined(int hidden, int rank, int streams, int rows, tyloi::tensor::ScalarType type, bool after,
+                    bool graph) {
     const int width = hidden * streams;
     auto x = pattern(int64_t(rows) * width, .1f).to(type).reshape({1, rows, width});
     const auto norm = pattern(width, .2f),
-               down = pattern(int64_t(rank) * width, .3f).to(::tyloi::kBFloat16).reshape({rank, width});
-    const auto up = pattern(int64_t(width) * rank, .4f).to(::tyloi::kBFloat16).reshape({width, rank});
-    const auto inject = pattern(int64_t(streams) * width, .5f).to(::tyloi::kBFloat16).reshape({streams, width});
-    ::tyloi::DenseTensor branch, prior;
+               down = pattern(int64_t(rank) * width, .3f).to(tyloi::tensor::kBFloat16).reshape({rank, width});
+    const auto up = pattern(int64_t(width) * rank, .4f).to(tyloi::tensor::kBFloat16).reshape({width, rank});
+    const auto inject = pattern(int64_t(streams) * width, .5f).to(tyloi::tensor::kBFloat16).reshape({streams, width});
+    tyloi::tensor::DenseTensor branch, prior;
     if (after) {
-        branch = pattern(int64_t(rows) * hidden, .7f).to(::tyloi::kFloat16).reshape({1, rows, hidden});
+        branch = pattern(int64_t(rows) * hidden, .7f).to(tyloi::tensor::kFloat16).reshape({1, rows, hidden});
         prior = pattern(int64_t(rows) * streams, .9f).to(type).reshape({1, rows, streams});
     }
     const auto reference = [&] {
         auto residual = after ? mfq_qwen4_exp::gated_residual_post(branch, x, prior, streams) : x;
         return mfq_qwen4_exp::gated_residual_pre(residual, norm, down, up, inject, hidden, streams, 1e-6);
     };
-    const auto compare = [&](const std::vector<::tyloi::DenseTensor>& actual) {
+    const auto compare = [&](const std::vector<tyloi::tensor::DenseTensor>& actual) {
         if (actual.size() != 3)
             throw std::runtime_error("combined BF16 GR rejected valid inputs");
         const auto expected = reference();
         for (int i = 0; i < 3; ++i) {
-            const auto error =
-                (actual[i].to(::tyloi::kFloat32) - expected[i].to(::tyloi::kFloat32)).abs().max().item<float>();
-            const auto scale = expected[i].to(::tyloi::kFloat32).abs().max().item<float>();
+            const auto error = (actual[i].to(tyloi::tensor::kFloat32) - expected[i].to(tyloi::tensor::kFloat32))
+                                   .abs()
+                                   .max()
+                                   .item<float>();
+            const auto scale = expected[i].to(tyloi::tensor::kFloat32).abs().max().item<float>();
             if (!std::isfinite(error) || error > 2e-5f * (1.f + scale))
                 throw std::runtime_error("combined BF16 GR differs from independent norm/projections/post");
         }
@@ -437,7 +446,7 @@ void check_combined(int hidden, int rank, int streams, int rows, ::tyloi::Scalar
             std::shared_ptr<tyloi::cuda::Context> context;
             ~PoolEnd() { context->end_graph_pool(mfq_current_cuda_stream()); }
         } pool_end{context};
-        std::vector<::tyloi::DenseTensor> actual;
+        std::vector<tyloi::tensor::DenseTensor> actual;
         tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
         capture_window(window, [&] { actual = compute(); }, [&] { actual.clear(); });
         for (float value : {.01f, -.07f}) {
@@ -451,18 +460,18 @@ void check_combined(int hidden, int rank, int streams, int rows, ::tyloi::Scalar
 }
 void check_post_mixed(int hidden, int streams, int rows, int mode, bool graph = false) {
     auto branch = pattern(int64_t(rows) * hidden, .17f)
-                      .to(mode & 4 ? ::tyloi::kFloat32 : ::tyloi::kFloat16)
+                      .to(mode & 4 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16)
                       .reshape({1, rows, hidden});
     auto residual = pattern(int64_t(rows) * hidden * streams, .31f)
-                        .to(mode & 2 ? ::tyloi::kFloat32 : ::tyloi::kFloat16)
+                        .to(mode & 2 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16)
                         .reshape({1, rows, hidden * streams});
     auto injection = pattern(int64_t(rows) * streams, .53f)
-                         .to(mode & 1 ? ::tyloi::kFloat32 : ::tyloi::kFloat16)
+                         .to(mode & 1 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16)
                          .reshape({1, rows, streams});
     const auto reference = [&] {
         return residual + (branch.unsqueeze(-2) * injection.unsqueeze(-1)).reshape(residual.sizes());
     };
-    const auto compare = [&](const ::tyloi::DenseTensor& actual, const ::tyloi::DenseTensor& expected) {
+    const auto compare = [&](const tyloi::tensor::DenseTensor& actual, const tyloi::tensor::DenseTensor& expected) {
         if (actual.sizes() != expected.sizes() || actual.scalar_type() != expected.scalar_type())
             throw std::runtime_error("mixed GR residual post changed shape/dtype");
         auto a = actual.contiguous().cpu(), b = expected.contiguous().cpu();
@@ -494,7 +503,7 @@ void check_post_mixed(int hidden, int streams, int rows, int mode, bool graph = 
             std::shared_ptr<tyloi::cuda::Context> context;
             ~PoolEnd() { context->end_graph_pool(mfq_current_cuda_stream()); }
         } pool_end{context};
-        ::tyloi::DenseTensor output;
+        tyloi::tensor::DenseTensor output;
         tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
         capture_window(window,
                        [&] { output = mfq_qwen4_exp::gated_residual_post(branch, residual, injection, streams); });
@@ -569,15 +578,15 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string(argv[1]) == "--shared-gate-multiply-check") {
             for (int width : {1, 127, 257, 2560, 4097, 8193})
                 for (int rows : {1, 2, 3, 4, 6, 8, 32, 97})
-                    for (auto input : {::tyloi::kFloat16, ::tyloi::kFloat32})
-                        for (auto expert : {::tyloi::kFloat16, ::tyloi::kFloat32})
+                    for (auto input : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
+                        for (auto expert : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
                             check_shared_gate_multiply(width, rows, input, expert,
                                                        (width == 257 && rows == 4) || (width == 2560 && rows == 4) ||
                                                            (width == 4097 && (rows == 2 || rows == 32)));
             for (int width : {2048, 4097})
                 for (int rows : {1, 2, 8, 32})
-                    for (auto input : {::tyloi::kFloat16, ::tyloi::kFloat32})
-                        for (auto expert : {::tyloi::kFloat16, ::tyloi::kFloat32})
+                    for (auto input : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
+                        for (auto expert : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
                             check_shared_gate_multiply(width, rows, input, expert, true, width + 3);
             std::cout << "FP32 shared gate224cases+changinggraphs+overflow/views/precision checks PASS\n";
             return 0;
@@ -586,25 +595,25 @@ int main(int argc, char** argv) {
         check_prefill(768, 129, 97, false);
         check_prefill(10240, 320, 33, false);
         for (int rows : {1, 2, 3, 4, 5, 6})
-            for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32, ::tyloi::kBFloat16})
+            for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32, tyloi::tensor::kBFloat16})
                 check_dense(257, 17, rows, dtype);
-        check_dense(2560, 513, 4, ::tyloi::kFloat16);
-        check_dense(2560, 48, 2, ::tyloi::kFloat32);
-        check_dense(2560, 48, 1, ::tyloi::kFloat16, 0);
+        check_dense(2560, 513, 4, tyloi::tensor::kFloat16);
+        check_dense(2560, 48, 2, tyloi::tensor::kFloat32);
+        check_dense(2560, 48, 1, tyloi::tensor::kFloat16, 0);
         if (try_dense_bf16_projection_cuda(pattern(8 * 2560, .1f).reshape({8, 2560}),
-                                           pattern(48 * 2560, .2f).to(::tyloi::kBFloat16).reshape({48, 2560}))
+                                           pattern(48 * 2560, .2f).to(tyloi::tensor::kBFloat16).reshape({48, 2560}))
                 .defined())
             throw std::runtime_error("BF16 dense dot replaced the existing larger-window GEMM");
         for (int rows : {1, 2, 3, 4, 5, 6})
-            for (auto type : {::tyloi::kFloat16, ::tyloi::kFloat32}) {
+            for (auto type : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
                 check(37, 35, 5, rows, type, true);
                 check(64, 48, 3, rows, type, false);
                 check_combined(37, 35, 5, rows, type, false, false);
                 check_combined(64, 48, 3, rows, type, true, false);
             }
-        check(2560, 320, 4, 1, ::tyloi::kFloat32, false);
-        check_combined(2560, 320, 4, 1, ::tyloi::kFloat32, false, true);
-        check_combined(2560, 320, 4, 4, ::tyloi::kFloat32, true, true);
+        check(2560, 320, 4, 1, tyloi::tensor::kFloat32, false);
+        check_combined(2560, 320, 4, 1, tyloi::tensor::kFloat32, false, true);
+        check_combined(2560, 320, 4, 4, tyloi::tensor::kFloat32, true, true);
         std::cout << "BF16 residual projections: row reuse, arbitrary streams, tails, unaligned views and combined "
                      "graph replay passed\n";
     } catch (const std::exception& error) {

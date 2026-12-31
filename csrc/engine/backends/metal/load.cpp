@@ -1,10 +1,12 @@
 #include "engine/load.h"
 #include "engine/engine.h"
 #include "engine/config.h"
+#include "engine/io/path.h"
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/models/causal_model.h"
+#include "engine/models/lfm3/serving.h"
 #include "engine/models/common/load.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/state.h"
@@ -14,7 +16,7 @@
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
 #include "engine/models/source/model_graph.h"
-#include "engine/requests/processor.h"
+#include "engine/text/processor.h"
 #include "engine/state/session/sessions.h"
 #include "engine/residency.h"
 #include "engine/weights/memory.h"
@@ -39,7 +41,7 @@ std::unique_ptr<tyloi::Executor> executor() {
 }
 
 void validate(const EngineOptions& options) {
-    if (options.device != Device(DeviceType::metal))
+    if (options.device != tensor::Device(tensor::DeviceType::metal))
         throw std::invalid_argument("this build supports Metal device 0 only");
     if (options.context_size < 0)
         throw std::invalid_argument("context size must be non-negative");
@@ -60,7 +62,8 @@ void validate(const EngineOptions& options) {
 
 std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
     validate(options);
-    const auto quantization = kv_quantization();
+    const auto& kv_precision = options.kv.precision;
+    const auto quantization = kv_precision.resolve(state::KvPrecisionCapability::packed);
     const auto kv_fingerprint = quantization.enabled() ? "tq-k" + std::to_string(quantization.key_bits()) + "v" +
                                                              std::to_string(quantization.value_bits())
                                                        : std::string{};
@@ -76,7 +79,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
     std::unique_ptr<models::CausalModel> model;
     std::unique_ptr<models::State> state;
     std::unique_ptr<tyloi::state::Sessions> sessions;
-    std::unique_ptr<TextProcessor> text;
+    std::unique_ptr<text::TextProcessor> text;
     try {
         {
             auto scope = execution->enter();
@@ -98,11 +101,13 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             preparation.set_block_drafting(!options.dflash2_draft_path.empty());
             auto loader = tyloi::weights::Loader(*source, execution->residency(), {}, {.target = options.device});
             loader.progress = options.load_progress;
-            LayerPlacementConfig placement;
+            weights::LayerPlacementConfig placement;
             models::LoadOptions policy;
             policy.context = options.context_size;
             policy.dflash2_draft_path = options.dflash2_draft_path;
+            policy.native_predictor = options.dflash2_draft_path.empty() && options.native_mtp.value_or(true);
             policy.kv_quantization = quantization;
+            policy.kv_precision = kv_precision;
             definition = models::configure_yarn(policy.yarn, options.yarn_context_extension, std::move(definition),
                                                 models::graph(*source).backbone, options.context_size);
             models::load(model, source, definition, loader, placement, policy);
@@ -117,8 +122,8 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
                 models::make_sessions(*source, config.session_cache, config.prefix_cache, info.max_context,
                                       state->supports_text_session_state(), state->supports_paged_text_session_state(),
                                       options.device, false, session_key);
-            text = TextProcessor::load(*source, options.tokenizer_model, static_cast<std::int32_t>(info.vocab_size),
-                                       info.model_type);
+            text =
+                text::TextProcessor::load(*source, options.tokenizer_model, static_cast<std::int32_t>(info.vocab_size));
             config.stop_token_ids = models::stop_token_ids(definition, info.vocab_size);
             execution->drain();
             preparation.finish();
@@ -157,7 +162,13 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
 }
 } // namespace
 
-std::unique_ptr<Engine> load(EngineOptions options) { return assemble(std::move(options), nullptr); }
+std::unique_ptr<Engine> load(EngineOptions options) {
+    const auto path = io::native_path(io::path_from_utf8(options.model_path));
+    if (models::lfm3::d1::has_model_config(path))
+        return models::lfm3::d1::load_decision_engine(path, options.context_size,
+                                                      !options.jev_full_vram.value_or(false), options.device.index);
+    return assemble(std::move(options), nullptr);
+}
 void reload(Engine& engine, EngineOptions options) {
     if (typeid(engine) != typeid(Engine))
         throw std::invalid_argument("unsupported Metal engine for reload");

@@ -47,7 +47,7 @@ void read(Model& model, std::shared_ptr<const tyloi::ModelSource> model_source, 
 }
 
 namespace {
-void load_weights(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementConfig& placement,
+void load_weights(Model& model, const tyloi::weights::Loader& tensors, weights::LayerPlacementConfig& placement,
                   std::size_t cache_rows, bool load_blocks) {
     constexpr auto embedding = "model.token_embedding.weight";
     constexpr auto output = "model.output.weight";
@@ -56,8 +56,9 @@ void load_weights(Model& model, const tyloi::weights::Loader& tensors, LayerPlac
     model.output_norm = tensors.tensor("model.output_norm.weight");
     model.lm_head =
         model.tie_word_embeddings() || !tensors.has(output)
-            ? (tensors.placement.tensor.enabled() ? tensors.weight(embedding, TensorParallelAxis::Output) : model.embed)
-            : tensors.weight(output, TensorParallelAxis::Output);
+            ? (tensors.placement.tensor.enabled() ? tensors.weight(embedding, weights::TensorParallelAxis::Output)
+                                                  : model.embed)
+            : tensors.weight(output, weights::TensorParallelAxis::Output);
     if (load_blocks) {
         model.tables.engram_parameters =
             deepseek_v41_runtime::EngramHashState::load_parameters(tensors.source, model.config);
@@ -69,8 +70,8 @@ void load_weights(Model& model, const tyloi::weights::Loader& tensors, LayerPlac
             const bool cpu_offloaded = false;
             std::cerr << "loading layer " << layer << ' ' << type << ' ' << (cpu_offloaded ? "CPU" : "CUDA")
                       << std::endl;
-            auto placed = tensors.for_layer(cpu_offloaded ? ::tyloi::Device(::tyloi::kCPU)
-                                                          : ::tyloi::Device(::tyloi::kCUDA, device));
+            auto placed =
+                tensors.for_layer(cpu_offloaded ? tensor::Device(tensor::kCPU) : tensor::Device(tensor::kCUDA, device));
             if (!(type == "deepseek_v41" && model.tables.engram_parameters))
                 throw std::runtime_error("invalid DeepSeek-V4.1 block loader state");
             auto block = deepseek_v41_runtime::load_block(placed, layer, model.config, model.tables, cache_rows);
@@ -83,7 +84,7 @@ void load_weights(Model& model, const tyloi::weights::Loader& tensors, LayerPlac
 } // namespace
 
 void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
-          std::string_view definition, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          std::string_view definition, const tyloi::weights::Loader& weights, weights::LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options) {
     owner = std::make_unique<Model>();
     auto* model = static_cast<Model*>(owner.get());

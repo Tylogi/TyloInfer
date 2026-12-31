@@ -22,13 +22,13 @@ namespace tyloi::ops {
 
 /** Immutable projection and normalization weights for pooled sparse attention. */
 struct QsaWeights {
-    std::vector<Tensor> input_projection;
-    Tensor output, query_norm, key_norm, index_query_norm, index_key_norm;
+    std::vector<tensor::Tensor> input_projection;
+    tensor::Tensor output, query_norm, key_norm, index_query_norm, index_key_norm;
     bool has_gate = false;
     // Separate indexer projections consume FP32 activations. A joined
     // projection remains part of input_projection and keeps its original dtype.
-    std::array<Tensor, 2> split_index_projection{};
-    Tensor index_pre_key_norm;
+    std::array<tensor::Tensor, 2> split_index_projection{};
+    tensor::Tensor index_pre_key_norm;
     ProjectionOverride projection;
     // The model package permits the ordinary GGUF Q8 output projection.
     bool prepared_q8_output = false;
@@ -38,25 +38,27 @@ struct QsaWeights {
         return split_indexer() == split_index_projection[1].defined() &&
                input_projection.size() == 3u + !split_indexer() + has_gate;
     }
-    Tensor project_indexer(const Tensor& input) const {
+    tensor::Tensor project_indexer(const tensor::Tensor& input) const {
         if (!split_indexer())
             return projection.project(input, input_projection[3]);
-        const auto fp32 = cast(input, kFloat32);
-        const std::array<Tensor, 2> parts{projection.project(fp32, split_index_projection[0]),
-                                          projection.project(fp32, split_index_projection[1])};
+        const auto fp32 = cast(input, tensor::kFloat32);
+        const std::array<tensor::Tensor, 2> parts{projection.project(fp32, split_index_projection[0]),
+                                                  projection.project(fp32, split_index_projection[1])};
         return cat(parts, -1);
     }
-    Tensor index_key(const Tensor& projected, std::int64_t query_width, std::int64_t width, double eps) const {
+    tensor::Tensor index_key(const tensor::Tensor& projected, std::int64_t query_width, std::int64_t width,
+                             double eps) const {
         return normalize_index_key(slice(projected, -1, query_width, query_width + width), eps);
     }
-    Tensor project_index_key(const Tensor& input, std::int64_t query_width, std::int64_t width, double eps) const {
+    tensor::Tensor project_index_key(const tensor::Tensor& input, std::int64_t query_width, std::int64_t width,
+                                     double eps) const {
         if (!split_indexer())
             return index_key(project_indexer(input), query_width, width, eps);
-        return normalize_index_key(projection.project(cast(input, kFloat32), split_index_projection[1]), eps);
+        return normalize_index_key(projection.project(cast(input, tensor::kFloat32), split_index_projection[1]), eps);
     }
 
   private:
-    Tensor normalize_index_key(const Tensor& key, double eps) const {
+    tensor::Tensor normalize_index_key(const tensor::Tensor& key, double eps) const {
         return index_pre_key_norm.defined() ? rms_norm(contiguous(key), index_pre_key_norm, eps, 0.0, key.scalar_type())
                                             : key;
     }
@@ -72,7 +74,7 @@ struct QsaConfig {
     bool interleaved;
     YarnScaling yarn;
     /** Execution target, independent of host-resident projection weights. */
-    Device device = Device(kCUDA, 0);
+    tensor::Device device = tensor::Device(tensor::kCUDA, 0);
     state::KvQuantization quantization{};
 };
 
@@ -174,13 +176,14 @@ class Qsa {
         /** Whether history-only advance reads a GPU-produced completed block on the host. */
         bool history_requires_completion() const;
         /** Inspect a pending append and borrow its storage until the cache is changed. */
-        std::pair<int, std::vector<const DenseTensor*>> pending(std::int64_t tokens, std::int64_t offset = 0) const;
+        std::pair<int, std::vector<const tensor::DenseTensor*>> pending(std::int64_t tokens,
+                                                                        std::int64_t offset = 0) const;
         /** Report per-device backing required by this plan without allocating it. */
-        std::vector<std::pair<Device, std::size_t>>
-        growth(std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr) const;
+        std::vector<std::pair<tensor::Device, std::size_t>>
+        growth(std::vector<std::pair<tensor::Device, std::size_t>>* pinned_growth = nullptr) const;
         /** Add fresh per-window CPU indexer publication buffers, only before recording. */
-        void add_indexer_capture_growth(std::vector<std::pair<Device, std::size_t>>& growth,
-                                        std::vector<std::pair<Device, std::size_t>>& pinned_growth,
+        void add_indexer_capture_growth(std::vector<std::pair<tensor::Device, std::size_t>>& growth,
+                                        std::vector<std::pair<tensor::Device, std::size_t>>& pinned_growth,
                                         bool allow_mapped = false) const;
         /** Materialize the managed backing after its growth has been admitted. */
         void materialize();
@@ -193,14 +196,14 @@ class Qsa {
         /** Return the planned capacity and QSA growth for each request. */
         const std::vector<Row>& rows() const;
         /** Borrow fixed pending cache storage until the cache is changed. */
-        std::vector<const DenseTensor*> storage() const;
-        std::vector<const DenseTensor*> storage(std::size_t reserve) const;
+        std::vector<const tensor::DenseTensor*> storage() const;
+        std::vector<const tensor::DenseTensor*> storage(std::size_t reserve) const;
         /** Attach optional packed RAM KV replicas after the graph owns its required storage. */
         void activate_ram_cache(std::size_t replay_growth) const;
         /** Prepare one attention layer at its original execution boundary. */
-        void prepare(std::size_t request_index, std::size_t qsa_index, const Tensor& positions) const;
+        void prepare(std::size_t request_index, std::size_t qsa_index, const tensor::Tensor& positions) const;
         /** Prepare all attention layers of a request in order. */
-        void prepare(std::size_t request_index, const Tensor& positions) const;
+        void prepare(std::size_t request_index, const tensor::Tensor& positions) const;
 
       private:
         struct Impl;
@@ -209,13 +212,13 @@ class Qsa {
 
     /** Own the attention state in a session snapshot. */
     struct Snapshot {
-        Tensor keys, values, index;
+        tensor::Tensor keys, values, index;
         std::shared_ptr<const tyloi::state::qsa::Session> ram;
     };
     /** Describe one independently cached graph row. */
     struct GraphRow {
         State* state;
-        Tensor positions, cache_positions;
+        tensor::Tensor positions, cache_positions;
     };
 
     /** Construct attention from its immutable weights and geometry. */
@@ -235,8 +238,8 @@ class Qsa {
     /** Return the graph-compatible managed cache capacity. */
     std::int64_t graph_capacity(const State&) const;
     /** Borrow stable graph state slots from the request. */
-    std::vector<Tensor*> graph_state(State&) const;
-    std::array<Tensor*, 4> graph_state_view(State&) const;
+    std::vector<tensor::Tensor*> graph_state(State&) const;
+    std::array<tensor::Tensor*, 4> graph_state_view(State&) const;
     /** Activate already admitted managed cache storage. */
     void activate_memory(State&) const;
     /** Estimate additional cache backing for a token span. */
@@ -255,13 +258,13 @@ class Qsa {
     /** Report whether this request supports session snapshots. */
     bool supports_session(const State&) const;
     /** Validate a snapshot against the request and target device. */
-    void validate_session(const State&, const Snapshot&, std::int64_t count, Device device) const;
+    void validate_session(const State&, const Snapshot&, std::int64_t count, tensor::Device device) const;
     /** Hold the RAM target until all restored layers are hydrated. */
     std::shared_ptr<void> reserve_session(State&, const tyloi::state::qsa::Session&) const;
     /** Estimate fresh backing needed by a staged session restore. */
     std::size_t fresh_session_growth(const State&, std::int64_t count) const;
     /** Stage a validated snapshot into an independent request state. */
-    void stage_session(State&, const Snapshot&, std::int64_t count, Device device) const;
+    void stage_session(State&, const Snapshot&, std::int64_t count, tensor::Device device) const;
     /** Return the logical snapshot bytes for the given prefix. */
     std::size_t session_bytes(const State&, std::int64_t count) const;
     /** Capture a committed prefix and add its bytes to the caller's total. */
@@ -269,15 +272,15 @@ class Qsa {
     /** Restore a validated snapshot into request cache storage. */
     void restore_session(State&, const Snapshot&, std::int64_t count) const;
     /** Enumerate unmanaged resident tensors for request telemetry. */
-    std::vector<Tensor> resident_cache_tensors(const State&) const;
+    std::vector<tensor::Tensor> resident_cache_tensors(const State&) const;
     /** Enumerate request and backend cache backings for graph keep-alive. */
-    std::vector<Tensor> storage(const State&) const;
+    std::vector<tensor::Tensor> storage(const State&) const;
     /** Return graph cache to its ordinary sequence representation. */
     void leave_graph(State&) const;
     /** Reset the request cache and graph views. */
     void reset(State&, bool retain_graph_storage = false) const;
     /** Prepare graph cache storage and pooled positions. */
-    void prepare_graph(State&, const Tensor& positions, std::int64_t capacity, std::int64_t pending_tokens = 0,
+    void prepare_graph(State&, const tensor::Tensor& positions, std::int64_t capacity, std::int64_t pending_tokens = 0,
                        int host_mode = 0) const;
     /** Advance the request after a graph replay. */
     // Reports whether advancing the cache may have submitted post-replay device work.
@@ -285,30 +288,34 @@ class Qsa {
     /** Truncate request cache to the accepted prefix. */
     void truncate(State&, std::int64_t keep) const;
     /** Project input rows under the configured grouped policy. */
-    std::vector<Tensor> project_inputs(const Tensor&) const;
+    std::vector<tensor::Tensor> project_inputs(const tensor::Tensor&) const;
     /** Project attention output to model width. */
-    Tensor project_output(const Tensor&) const;
+    tensor::Tensor project_output(const tensor::Tensor&) const;
     /** Execute attention using request-owned cache and optional projected inputs. */
-    Tensor forward(State&, const Tensor& hidden, const Tensor& positions, const Tensor& full_positions, bool cache,
-                   std::vector<Tensor>* selection_trace = nullptr, std::vector<Tensor> projections = {},
-                   bool project_output = true, bool history_only = false) const;
+    tensor::Tensor forward(State&, const tensor::Tensor& hidden, const tensor::Tensor& positions,
+                           const tensor::Tensor& full_positions, bool cache,
+                           std::vector<tensor::Tensor>* selection_trace = nullptr,
+                           std::vector<tensor::Tensor> projections = {}, bool project_output = true,
+                           bool history_only = false) const;
     /** Execute attention using prepared graph cache storage. */
-    Tensor forward_graph(State&, const Tensor& hidden, const Tensor& positions, const Tensor& cache_positions,
-                         std::vector<Tensor> projections = {}, bool project_output = true, bool history_only = false,
-                         bool query_tail = false, const Tensor& pool_positions = {}) const;
+    tensor::Tensor forward_graph(State&, const tensor::Tensor& hidden, const tensor::Tensor& positions,
+                                 const tensor::Tensor& cache_positions, std::vector<tensor::Tensor> projections = {},
+                                 bool project_output = true, bool history_only = false, bool query_tail = false,
+                                 const tensor::Tensor& pool_positions = {}) const;
     /** Project and attend independently cached graph rows without the output projection. */
-    Tensor forward_independent_graph(const Tensor& hidden, std::span<const GraphRow> rows) const;
+    tensor::Tensor forward_independent_graph(const tensor::Tensor& hidden, std::span<const GraphRow> rows) const;
     struct TreeRow {
         State* state;
-        Tensor input;
-        std::vector<Tensor> projections;
+        tensor::Tensor input;
+        std::vector<tensor::Tensor> projections;
         std::span<const int> parents;
         std::int64_t position_delta = 0;
     };
     bool supports_tree(const State&, std::int64_t maximum_path) const noexcept;
-    std::vector<Tensor> forward_tree_batch(std::span<const TreeRow>, bool project_output = true, int tuned_width = 0,
-                                           std::span<const Tensor> packed_projections = {},
-                                           Tensor* packed_output = nullptr) const;
+    std::vector<tensor::Tensor> forward_tree_batch(std::span<const TreeRow>, bool project_output = true,
+                                                   int tuned_width = 0,
+                                                   std::span<const tensor::Tensor> packed_projections = {},
+                                                   tensor::Tensor* packed_output = nullptr) const;
     void resolve_tree(State&, int node) const;
 
   private:

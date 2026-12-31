@@ -7,13 +7,13 @@
 #include <cstring>
 #include <stdexcept>
 
-using test_check::require;
+using tyloi::test::require;
 
 namespace {
 using namespace tyloi;
 
-class Matrix final : public source::Source {
-    std::vector<TensorMetadata> records{{"m", "F32", "F32", std::vector<std::int64_t>{2, 1}, 28}};
+class Matrix final : public weights::Source {
+    std::vector<weights::TensorMetadata> records{{"m", "F32", "F32", std::vector<std::int64_t>{2, 1}, 28}};
     std::vector<std::filesystem::path> paths;
     std::vector<std::string> names;
     std::unordered_map<std::string, std::string> meta;
@@ -21,8 +21,8 @@ class Matrix final : public source::Source {
   public:
     const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths; }
     const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return meta; }
-    const std::vector<TensorMetadata>& tensors() const noexcept override { return records; }
-    const TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const std::vector<weights::TensorMetadata>& tensors() const noexcept override { return records; }
+    const weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         return name == "m" ? &records.front() : nullptr;
     }
     const std::vector<std::string>& assets() const noexcept override { return names; }
@@ -63,9 +63,9 @@ int main() {
     auto row = weights::read_rows(matrix, "m", 1, 1);
     require(row.size(0) == 1 && *row.dense().data_ptr<float>() == 2.f);
     registration.commit();
-    const Device cpu{};
+    const tyloi::tensor::Device cpu{};
     const auto before_limit = executor.memory({&cpu, 1}).front();
-    require(before_limit.device == Device{} && before_limit.resident > 0 && before_limit.available > 0 &&
+    require(before_limit.device == tyloi::tensor::Device{} && before_limit.resident > 0 && before_limit.available > 0 &&
             before_limit.allocatable > 0 && before_limit.limit == 0);
     executor.set_memory_limit(cpu, 1);
     const auto limited = executor.memory({&cpu, 1}).front();

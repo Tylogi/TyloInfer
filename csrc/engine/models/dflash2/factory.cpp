@@ -7,7 +7,7 @@
 #endif
 
 namespace tyloi::models::dflash2 {
-std::unique_ptr<Mtp> load_predictor(const CausalModel& target, const std::filesystem::path& path, Device device,
+std::unique_ptr<Mtp> load_predictor(const CausalModel& target, const std::filesystem::path& path, tensor::Device device,
                                     std::int64_t hidden, std::int64_t vocabulary, std::int64_t layers,
                                     std::string_view feature_key) {
 #if TYLOINFER_HAS_CUDA

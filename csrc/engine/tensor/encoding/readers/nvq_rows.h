@@ -8,11 +8,8 @@
 #include <vector>
 #include "engine/tensor/encoding/readers/span.h"
 
-namespace tyloi {
-namespace detail {
-class PackedRowRead;
-}
-// Index over a canonical NVQ/NPQ tensor. Only its compact header and
+namespace tyloi::encoding {
+class PackedRowRead; // Index over a canonical NVQ/NPQ tensor. Only its compact header and
 // codebook are retained; anchors and packed streams stay in the source.
 class NvqRows {
   public:
@@ -26,7 +23,7 @@ class NvqRows {
     bool byte_aligned_rows(std::int64_t rows) const noexcept;
     std::size_t index_nbytes() const noexcept { return prefix_.size(); }
     std::vector<std::uint8_t> slice_rows_blob(std::int64_t begin, std::int64_t end) const;
-    detail::PackedRowRead prepare_rows_blob(std::int64_t begin, std::int64_t end) const;
+    PackedRowRead prepare_rows_blob(std::int64_t begin, std::int64_t end) const;
     struct Fields {
         std::vector<std::uint16_t> neuron_scale;
         std::vector<std::uint8_t> states, indices, aux;
@@ -74,4 +71,4 @@ class NvqRows {
     int format_ = 0, state_bits_ = 0, index_bits_ = 0, aux_bits_ = 0;
     bool group64_ = false;
 };
-} // namespace tyloi
+} // namespace tyloi::encoding

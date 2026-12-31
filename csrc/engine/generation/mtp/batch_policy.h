@@ -27,7 +27,7 @@ class BatchDepthPolicy {
     using Clock = std::chrono::steady_clock;
     BatchDepthPolicy(std::vector<std::string> requests, int maximum, std::size_t ordinary_requests = 0)
         : requests_(std::move(requests)), ordinary_requests_(ordinary_requests),
-          maximum_(std::clamp(maximum, 1, kMaximumReportedDraftDepth)), current_(maximum_) {}
+          maximum_(std::clamp(maximum, 1, memory::kMaximumReportedDraftDepth)), current_(maximum_) {}
     const auto& requests() const noexcept { return requests_; }
     std::size_t ordinary_requests() const noexcept { return ordinary_requests_; }
     int maximum() const noexcept { return maximum_; }
@@ -219,12 +219,12 @@ class BatchDepthPolicy {
     std::vector<std::string> requests_;
     std::size_t ordinary_requests_;
     int maximum_, current_, standard_warmup_ = 2, losing_ = 0, clear_losing_ = 0, last_depth_ = -1;
-    std::array<std::optional<double>, kMaximumReportedDraftDepth> acceptance_{.6};
-    std::array<double, kMaximumReportedDraftDepth> acceptance_weight_{};
-    std::array<std::deque<double>, kMaximumReportedDraftDepth + 1> costs_;
-    std::array<std::optional<double>, kMaximumReportedDraftDepth + 1> accepted_by_budget_{};
+    std::array<std::optional<double>, memory::kMaximumReportedDraftDepth> acceptance_{.6};
+    std::array<double, memory::kMaximumReportedDraftDepth> acceptance_weight_{};
+    std::array<std::deque<double>, memory::kMaximumReportedDraftDepth + 1> costs_;
+    std::array<std::optional<double>, memory::kMaximumReportedDraftDepth + 1> accepted_by_budget_{};
     std::deque<double> standard_;
-    std::array<double, kMaximumReportedDraftDepth + 1> last_seen_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> last_seen_{};
     double elapsed_ms_ = 0, last_probe_ms_ = 0;
     bool baseline_probe_ = false, baseline_verified_ = false;
     std::size_t parked_samples_ = 0;

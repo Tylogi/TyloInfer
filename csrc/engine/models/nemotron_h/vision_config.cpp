@@ -10,7 +10,7 @@
 namespace tyloi::models::nemotron_h {
 namespace {
 
-using json = tyloi::Metadata;
+using json = tyloi::weights::Metadata;
 
 const json& object(const json& parent, const char* name) {
     const auto found = parent.find(name);

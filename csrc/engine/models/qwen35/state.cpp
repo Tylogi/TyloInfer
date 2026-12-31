@@ -46,7 +46,7 @@ bool projected(const ::tyloi::models::LinearInputs& value) {
            value.beta.defined() || value.batch != 0 || value.tokens != 0 || value.split || value.updates.defined();
 }
 
-bool on_layer_device(const ::tyloi::Tensor& tensor, const Layout& layer) {
+bool on_layer_device(const tensor::Tensor& tensor, const Layout& layer) {
     return layer.device.is_cpu() ? tensor.is_cpu() : tensor.device() == layer.device;
 }
 
@@ -77,14 +77,14 @@ bool hybrid_layout(const State& state) {
 
 void validate_linear_snapshot(const Layout& model_layer, const LinearLayout& layer,
                               const tyloi::state::Recurrent::State& mixer, bool transposed, bool allow_host = false) {
-    const auto on_device = [&](const Tensor& tensor) {
+    const auto on_device = [&](const tensor::Tensor& tensor) {
         return on_layer_device(tensor, model_layer) ||
                (allow_host && !model_layer.device.is_cpu() && tensor.device().is_cpu());
     };
     const auto width = 2 * layer.key_heads * layer.key_dim + layer.value_heads * layer.value_dim;
     if (!(mixer.defined() && mixer.transposed == transposed && !mixer.convolution.is_encoded() &&
-          !mixer.recurrent.is_encoded() && mixer.convolution.scalar_type() == ::tyloi::kFloat32 &&
-          mixer.recurrent.scalar_type() == ::tyloi::kFloat32 && mixer.convolution.dim() == 3 &&
+          !mixer.recurrent.is_encoded() && mixer.convolution.scalar_type() == tensor::kFloat32 &&
+          mixer.recurrent.scalar_type() == tensor::kFloat32 && mixer.convolution.dim() == 3 &&
           mixer.convolution.size(0) == 1 && mixer.convolution.size(1) == layer.conv_kernel - 1 &&
           mixer.convolution.size(2) == width && mixer.recurrent.dim() == 4 && mixer.recurrent.size(0) == 1 &&
           mixer.recurrent.size(1) == layer.value_heads && mixer.recurrent.size(2) == layer.value_dim &&
@@ -97,7 +97,7 @@ void validate_full_snapshot(const Layout& model_layer, const FullLayout& layer, 
     validate_kv(state);
     const bool quantized = layer.quantization.enabled();
     const auto dtype =
-        quantized ? (model_layer.device.is_metal() ? ::tyloi::ScalarType::uint32 : ::tyloi::kInt32) : layer.dtype;
+        quantized ? (model_layer.device.is_metal() ? tensor::ScalarType::uint32 : tensor::kInt32) : layer.dtype;
     if (!(state.ring == layer.sliding && state.k.scalar_type() == dtype && state.v.scalar_type() == dtype &&
           state.target_device() == model_layer.device && state.k.size(1) == layer.kv_heads &&
           state.v.size(1) == layer.kv_heads))
@@ -151,7 +151,7 @@ State::State(const Model& model, bool transposed)
             layout_.push_back(
                 {layer.device,
                  FullLayout{full->attention.kv_heads, full->attention.attention_head_dim, full->attention.sliding,
-                            full->attention.official_bf16 ? ::tyloi::kBFloat16 : ::tyloi::kFloat16,
+                            full->attention.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16,
                             full->attention.kv_quantization,
                             full->attention.sliding ? full->attention.attention_window
                                                     : full->attention.max_position_embeddings}});
@@ -230,8 +230,8 @@ void State::preallocate() {
     }
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::preallocate_growth() const {
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+std::vector<std::pair<tensor::Device, std::size_t>> State::preallocate_growth() const {
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     if (paged_kv_)
         return result;
     for (std::size_t i = 0; i < layout_.size(); ++i) {
@@ -239,7 +239,7 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::preallocate_growth() c
         const auto* full = std::get_if<FullLayout>(&layer.attention);
         if (layer.device.is_cpu() || !full || std::get<tyloi::state::KvView>(layers[i]).defined())
             continue;
-        const tyloi::Device device = layer.device;
+        const tensor::Device device = layer.device;
         const auto bytes = tyloi::state::kv_bytes(1, full->kv_heads, full->capacity, full->head_dim, full->sliding,
                                                   full->dtype, full->quantization);
         auto it = std::find_if(result.begin(), result.end(), [device](const auto& v) { return v.first == device; });
@@ -269,18 +269,18 @@ engine::PrefillWorkspaceBytes State::prefill_workspace_bytes(std::int64_t tokens
     return peak;
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::models::Input& input,
-                                                                 const tyloi::models::ForwardOptions& options) const {
+std::vector<std::pair<tensor::Device, std::size_t>> State::growth(const tyloi::models::Input& input,
+                                                                  const tyloi::models::ForwardOptions& options) const {
     const auto [next_batch, tokens] = input.shape();
     return growth_for(next_batch, tokens, input, options);
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>>
+std::vector<std::pair<tensor::Device, std::size_t>>
 State::growth_for(std::int64_t next_batch, std::int64_t tokens, const tyloi::models::ForwardOptions& options) const {
     return growth_for(next_batch, tokens, tyloi::models::Input{}, options);
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>>
+std::vector<std::pair<tensor::Device, std::size_t>>
 State::growth_for(std::int64_t next_batch, std::int64_t tokens, const tyloi::models::Input& input,
                   const tyloi::models::ForwardOptions& options,
                   tyloi::state::PagedKv::Requirements* shared_pages) const {
@@ -305,16 +305,16 @@ State::growth_for(std::int64_t next_batch, std::int64_t tokens, const tyloi::mod
             throw std::overflow_error("Qwen3.5 state growth overflow");
         return a + b;
     };
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
-    std::vector<std::pair<tyloi::Device, std::size_t>> scratch;
-    const auto add = [&](tyloi::Device device, std::size_t bytes) {
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> scratch;
+    const auto add = [&](tensor::Device device, std::size_t bytes) {
         auto it = std::find_if(result.begin(), result.end(), [device](const auto& v) { return v.first == device; });
         if (it == result.end())
             result.emplace_back(device, bytes);
         else
             it->second = sum(it->second, bytes);
     };
-    const auto need_scratch = [&](tyloi::Device device, std::size_t bytes) {
+    const auto need_scratch = [&](tensor::Device device, std::size_t bytes) {
         auto found =
             std::find_if(scratch.begin(), scratch.end(), [device](const auto& value) { return value.first == device; });
         if (found == scratch.end())
@@ -331,7 +331,7 @@ State::growth_for(std::int64_t next_batch, std::int64_t tokens, const tyloi::mod
     }
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& layout = layout_[i];
-        const tyloi::Device device = layout.device;
+        const tensor::Device device = layout.device;
         if (const auto* full = std::get_if<FullLayout>(&layout.attention)) {
             if (discard) {
                 const auto capacity = kv_capacity_for(full->sliding, full->capacity, tokens, tokens);
@@ -505,8 +505,8 @@ void State::abort_speculative() noexcept {
     speculative_confirmed = 0;
 }
 
-std::vector<::tyloi::Tensor*> State::graph_state() {
-    std::vector<::tyloi::Tensor*> result;
+std::vector<tensor::Tensor*> State::graph_state() {
+    std::vector<tensor::Tensor*> result;
     for (auto& state : layers) {
         auto* linear = std::get_if<LinearState>(&state);
         if (linear == nullptr)
@@ -519,9 +519,9 @@ std::vector<::tyloi::Tensor*> State::graph_state() {
     return result;
 }
 
-std::vector<::tyloi::Tensor> State::storage() const {
-    std::vector<::tyloi::Tensor> result;
-    const auto append = [&result](const ::tyloi::Tensor& tensor) {
+std::vector<tensor::Tensor> State::storage() const {
+    std::vector<tensor::Tensor> result;
+    const auto append = [&result](const tensor::Tensor& tensor) {
         if (tensor && tensor.defined())
             result.push_back(tensor);
     };
@@ -598,8 +598,8 @@ TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens,
         KvSnapshot saved{key, value, cache_pos, false};
         if (host && !key.device().is_cpu()) {
             saved.destination = key.device();
-            saved.k = tyloi::ops::copy(key, Device(kCPU));
-            saved.v = tyloi::ops::copy(value, Device(kCPU));
+            saved.k = tyloi::ops::copy(key, tensor::Device(tensor::kCPU));
+            saved.v = tyloi::ops::copy(value, tensor::Device(tensor::kCPU));
         }
         state.bytes += session_tensor_bytes(saved.k);
         state.bytes += session_tensor_bytes(saved.v);
@@ -726,9 +726,9 @@ class SessionRestore final : public tyloi::models::Restore {
         }
     }
 
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth() const override {
-        std::vector<std::pair<tyloi::Device, std::size_t>> result;
-        const auto add = [&](tyloi::Device device, std::size_t bytes) {
+    std::vector<std::pair<tensor::Device, std::size_t>> growth() const override {
+        std::vector<std::pair<tensor::Device, std::size_t>> result;
+        const auto add = [&](tensor::Device device, std::size_t bytes) {
             auto it = std::find_if(result.begin(), result.end(), [device](const auto& v) { return v.first == device; });
             if (it == result.end())
                 result.emplace_back(device, bytes);
@@ -738,7 +738,7 @@ class SessionRestore final : public tyloi::models::Restore {
                 it->second += bytes;
             }
         };
-        std::vector<std::pair<Device, std::size_t>> staging;
+        std::vector<std::pair<tensor::Device, std::size_t>> staging;
         const auto add_kv = [&](const KvSnapshot& kv) {
             if (!target_.pool)
                 add_kv_restore_growth(result, kv);
@@ -786,9 +786,9 @@ class SessionRestore final : public tyloi::models::Restore {
         if (predictor_)
             predictor_->stage();
     }
-    std::vector<::tyloi::Tensor> storage() const override {
-        std::vector<::tyloi::Tensor> result;
-        const auto add = [&](const ::tyloi::Tensor& value) {
+    std::vector<tensor::Tensor> storage() const override {
+        std::vector<tensor::Tensor> result;
+        const auto add = [&](const tensor::Tensor& value) {
             if (value)
                 result.push_back(value);
         };

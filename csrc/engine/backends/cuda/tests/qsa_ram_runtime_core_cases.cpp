@@ -5,12 +5,10 @@
 #include "engine/state/kv/qsa/session.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -18,30 +16,21 @@
 
 namespace qsa_ram_runtime {
 
-void setting(const char* name, const std::string& value) {
-    // Empty means clear the override on every platform. A present empty RAM
-    // limit is an explicit zero-byte cap in KvMemoryManager, not a reset.
-    if (value.empty())
-        tyloi::cuda::env_clear(name);
-    else
-        tyloi::cuda::env_set(name, value.c_str());
-}
 void run(int bits, int heads, int width, std::size_t cache_bytes, bool fixed_precision) {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", std::to_string(bits));
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", std::to_string(cache_bytes));
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),
-               h = f.dtype(::tyloi::kFloat16);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32),
+               h = f.dtype(tyloi::tensor::kFloat16);
     constexpr int kh = 2, iw = 13, length = 192;
     if (heads < kh || heads % kh != 0)
         throw std::invalid_argument("QSA query heads must form complete KV groups");
-    tyloi::cuda::QsaTqCache cache(192, heads, kh, width, 3, iw, 192, f, false, std::nullopt, {}, fixed_precision);
+    tyloi::cuda::QsaTqCache cache(192, heads, kh, width, 3, iw, 192, f, false, bits, {}, fixed_precision,
+                                  {.private_vram_cache_bytes_per_layer = cache_bytes});
     std::vector<float> source(length * kh * width);
     for (std::size_t i = 0; i < source.size(); ++i)
         source[i] = .04f * std::sin(float(i) * .13f) + .01f * std::cos(float(i) * .007f);
     auto values = ::tyloi::cuda::tensor(source, f).reshape({1, length, kh, width});
     const auto pool = [&](const auto& x, const auto&) { return ::tyloi::cuda::zeros({1, x.size(1) / 4, iw}, f); };
     const auto verify = [&](const auto& output, int start, int count) {
-        const auto actual = output.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+        const auto actual = output.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
         double error = 0, energy = 0;
         for (int row = 0; row < count; ++row)
             for (int head = 0; head < heads; ++head)
@@ -73,7 +62,8 @@ void run(int bits, int heads, int width, std::size_t cache_bytes, bool fixed_pre
              iq = ::tyloi::cuda::zeros({1, count, 3, iw}, f);
         auto gate = ::tyloi::cuda::zeros({1, count, heads, width}, h),
              destination = ::tyloi::cuda::empty({count, heads, width}, h);
-        auto positions = ::tyloi::cuda::arange(start, start + count, f.dtype(::tyloi::kInt64)).reshape({1, count});
+        auto positions =
+            ::tyloi::cuda::arange(start, start + count, f.dtype(tyloi::tensor::kInt64)).reshape({1, count});
         auto v = values.narrow(1, start, count);
         verify(cache.forward(query, v, v, iq, raw, positions, pool, false, gate, destination), start, count);
     };
@@ -89,10 +79,11 @@ void run(int bits, int heads, int width, std::size_t cache_bytes, bool fixed_pre
          iq = ::tyloi::cuda::zeros({1, 1, 3, iw}, f);
     auto gate = ::tyloi::cuda::zeros({1, 1, heads, width}, h), destination = ::tyloi::cuda::empty({1, heads, width}, h);
     auto v = ::tyloi::cuda::empty({1, 1, kh, width}, f),
-         positions = ::tyloi::cuda::empty({1, 1}, f.dtype(::tyloi::kInt64));
+         positions = ::tyloi::cuda::empty({1, 1}, f.dtype(tyloi::tensor::kInt64));
     for (int i = 0; i < 9; ++i, ++token) {
         v.copy_(values.narrow(1, token, 1));
-        positions.copy_(::tyloi::cuda::tensor(std::vector<int64_t>{token}, f.dtype(::tyloi::kInt64)).reshape({1, 1}));
+        positions.copy_(
+            ::tyloi::cuda::tensor(std::vector<int64_t>{token}, f.dtype(tyloi::tensor::kInt64)).reshape({1, 1}));
         cache.prepare_decode(true);
         const auto kind = cache.device_graph_kind(1);
         if (kind != 1)
@@ -139,12 +130,9 @@ void run(int bits, int heads, int width, std::size_t cache_bytes, bool fixed_pre
               << bits << " heads=" << heads << " width=" << width << " cache=" << cache_bytes << "\n";
 }
 void snapshot_roundtrip(int bits) {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", std::to_string(bits));
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", std::to_string(1 << 20));
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     constexpr int heads = 6, kh = 2, width = 63, iw = 7, length = 160;
-    tyloi::cuda::QsaTqCache cache(length, heads, kh, width, 1, iw, 32, f, false, std::nullopt, {}, false);
+    tyloi::cuda::QsaTqCache cache(length, heads, kh, width, 1, iw, 32, f, false, bits, {}, true);
     std::vector<float> kv(length * kh * width), raw_values(length * iw), queries(length * heads * width),
         iq_values(length * iw);
     for (std::size_t i = 0; i < kv.size(); ++i)
@@ -161,12 +149,13 @@ void snapshot_roundtrip(int bits) {
     const auto iq = ::tyloi::cuda::tensor(iq_values, f).reshape({1, length, 1, iw});
     const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
     const auto append = [&](int begin, int count) {
-        auto positions = ::tyloi::cuda::arange(begin, begin + count, f.dtype(::tyloi::kInt64)).reshape({1, count});
+        auto positions =
+            ::tyloi::cuda::arange(begin, begin + count, f.dtype(tyloi::tensor::kInt64)).reshape({1, count});
         auto gate = ::tyloi::cuda::zeros({1, count, heads, width}, f);
         return cache
             .forward(query.narrow(2, begin, count), values.narrow(1, begin, count), values.narrow(1, begin, count),
                      iq.narrow(1, begin, count), raw.narrow(1, begin, count), positions, pool, false, gate)
-            .to(::tyloi::kCPU)
+            .to(tyloi::tensor::kCPU)
             .contiguous();
     };
     const auto same = [](const auto& a, const auto& b) {
@@ -175,15 +164,12 @@ void snapshot_roundtrip(int bits) {
     };
     // Score tiling must keep the first canonical GPU image alive across all
     // queries, including nonconstant index selection and a partial last block.
-    setting("TYLOINFER_QSA_PREFILL_SCORE_BYTES", std::to_string(64ULL << 20));
     const auto expected_initial = append(0, 129);
     cache.reset();
-    setting("TYLOINFER_QSA_PREFILL_SCORE_BYTES", "512");
     const auto actual_initial = append(0, 129);
     for (std::int64_t i = 0; i < expected_initial.numel(); ++i)
         if (std::abs(expected_initial.data_ptr<float>()[i] - actual_initial.data_ptr<float>()[i]) > 2e-5f)
             throw std::runtime_error("Score tiling changed fresh canonical attention");
-    setting("TYLOINFER_QSA_PREFILL_SCORE_BYTES", std::to_string(64ULL << 20));
     auto snapshot = cache.capture_session(129);
     const auto expected = append(129, 17);
     cache.reset();

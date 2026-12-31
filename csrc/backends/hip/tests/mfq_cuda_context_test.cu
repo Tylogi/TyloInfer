@@ -13,7 +13,7 @@
 
 int memory_limit_cases() {
     constexpr auto mib = std::size_t(1024) * 1024;
-    auto first = std::make_shared<mfq::cuda::Context>(0);
+    auto first = std::make_shared<mfq::cuda::Context>(0, 1024 * mib);
     auto second = std::make_shared<mfq::cuda::Context>(0);
     mfq::cuda::StreamGuard active(mfq::cuda::StreamHandle(0, first->stream().get()));
     assert(first->memory_stats().limit == 1024 * mib);
@@ -25,7 +25,7 @@ int memory_limit_cases() {
             bool rejected = false;
             try {
                 mfq::cuda::Buffer overflow(first, first->memory_stats().limit);
-            } catch (const tyloi::ResourceExhausted&) {
+            } catch (const tyloi::engine::ResourceExhausted&) {
                 rejected = true;
             }
             assert(rejected && second->memory_stats().allocated == 64 * mib);
@@ -50,7 +50,7 @@ int memory_limit_cases() {
         bool retained_rejected = false;
         try {
             mfq::cuda::Buffer overflow(second, second->memory_stats().limit);
-        } catch (const tyloi::ResourceExhausted&) {
+        } catch (const tyloi::engine::ResourceExhausted&) {
             retained_rejected = true;
         }
         assert(retained_rejected && first->memory_stats().allocated == 64 * mib);

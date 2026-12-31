@@ -39,14 +39,14 @@ void refuse_raw(TestExecution& ex, const GraphRequest& request, std::size_t byte
     throw std::runtime_error("admitted output beyond remaining budget");
 }
 
-void refuse_allocation(auto& job, Device device) {
+void refuse_allocation(auto& job, tyloi::tensor::Device device) {
     const auto context = tb::default_context(device.index);
     const auto stats = context->memory_stats();
     context->set_memory_limit(std::max(stats.allocated, context->local_memory_usage()));
     bool rejected = false;
     try {
         (void)job.next();
-    } catch (const GraphMemoryBudgetExceeded&) {
+    } catch (const engine::GraphMemoryBudgetExceeded&) {
         rejected = true;
     }
     context->set_memory_limit(stats.limit);
@@ -58,12 +58,12 @@ void pinned_admission(TestExecution& ex) {
     try {
         ex.budget.reserve_host_pinning(ex.device, bytes);
         throw std::runtime_error("oversized pin admitted");
-    } catch (const GraphMemoryBudgetExceeded&) {
+    } catch (const engine::GraphMemoryBudgetExceeded&) {
         throw;
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         try {
             ex.budget.reserve_graph({}, false, models::BatchGrowth{{ex.device, bytes}});
-        } catch (const GraphMemoryBudgetExceeded& error) {
+        } catch (const engine::GraphMemoryBudgetExceeded& error) {
             require(std::string(error.what()).find(std::to_string(bytes)) != std::string::npos,
                     "lost pinning diagnostic");
             return;
@@ -79,7 +79,7 @@ void qwen35_retention(TestExecution& ex) {
     model.device = ex.device;
     model.metadata.max_position_embeddings = 96;
     model.metadata.hidden_size = model.metadata.vocab_size = 32;
-    model.embed = model.lm_head = fixture::data({32, 32}, 9, ex.device, kFloat16);
+    model.embed = model.lm_head = fixture::data({32, 32}, 9, ex.device, tyloi::tensor::kFloat16);
     models::qwen35::Full layer;
     layer.attention = fixture::attention(ex.device);
     layer.attention.no_rope = true;
@@ -93,7 +93,7 @@ void qwen35_retention(TestExecution& ex) {
     auto a = batch->make_state(1), b = batch->make_state(1);
     a->initialize();
     b->initialize();
-    Tensor left, right;
+    tyloi::tensor::Tensor left, right;
     const auto run = [&](int token, bool refuse) {
         const auto pos = a->position();
         models::BatchRow rows[]{{a.get(), token, pos, 32, true, false, &left},
@@ -106,7 +106,7 @@ void qwen35_retention(TestExecution& ex) {
                 plan = std::move(*step.value);
         require(plan && plan->rebuild == !pos, "Qwen3.5 replay missed graph");
         ex.budget.reserve_graph(plan->growth, false, plan->pinned_growth);
-        Tensor host;
+        tyloi::tensor::Tensor host;
         auto job = batch->capture(rows, host, false, *plan);
         bool admitted = false;
         while (auto step = job.next())
@@ -138,7 +138,7 @@ template <class Model, class State, class Graph, class Predictor> void contract(
     phase = std::string(name) + ":initialize";
     Model model;
     model.device = ex.device;
-    model.activation_type = kFloat32;
+    model.activation_type = tyloi::tensor::kFloat32;
     model.config = {};
     model.config.maximum = 8192;
     model.config.hidden = 32;
@@ -149,15 +149,16 @@ template <class Model, class State, class Graph, class Predictor> void contract(
     std::vector<float> eye(1024);
     for (int i = 0; i < 32; ++i)
         eye[i * 32 + i] = 1.f;
-    model.embed = tb::tensor(eye).reshape({32, 32}).to(kCUDA);
+    model.embed = tb::tensor(eye).reshape({32, 32}).to(tyloi::tensor::kCUDA);
     model.lm_head = model.embed;
-    ops::ResidualWeights rw{tb::ones({32}, TensorOptions().device(ex.device).dtype(kFloat32)), {}, {}, {}};
+    ops::ResidualWeights rw{
+        tb::ones({32}, tyloi::tensor::TensorOptions().device(ex.device).dtype(tyloi::tensor::kFloat32)), {}, {}, {}};
     model.final_mixer = std::make_unique<ops::Residual>(rw, ops::ResidualConfig{32, 1, 1e-6, true, ex.device});
     State first(model), replacement(model), second(model);
     first.batch = replacement.batch = second.batch = 1;
     auto seed = [&](State& s, int p) {
         s.cache_pos = p;
-        s.positions = tb::arange(p, TensorOptions().device(ex.device).dtype(kInt64));
+        s.positions = tb::arange(p, tyloi::tensor::TensorOptions().device(ex.device).dtype(tyloi::tensor::kInt64));
         s.speculative_start = -1;
     };
     seed(first, 1);
@@ -166,7 +167,7 @@ template <class Model, class State, class Graph, class Predictor> void contract(
     Graph graph(model);
     int checks = 0, rebuilds = 0, reuses = 0;
     std::vector<std::int64_t> last_expected;
-    std::vector<Tensor> retained;
+    std::vector<tyloi::tensor::Tensor> retained;
     std::vector<std::vector<std::int64_t>> retained_ids;
     auto handle = [&](const GraphRequest& g) {
         ex.budget.reserve_graph(g.growth, g.measured, g.pinned_growth);
@@ -198,8 +199,9 @@ template <class Model, class State, class Graph, class Predictor> void contract(
         std::vector<int64_t> ids(rows.size() * tokens);
         for (size_t i = 0; i < ids.size(); ++i)
             ids[i] = (epoch * 7 + i * 3) % 32;
-        Tensor input =
-            tb::tensor(ids, TensorOptions().device(kCPU).dtype(kInt64)).reshape({int64_t(rows.size()), tokens});
+        tyloi::tensor::Tensor input =
+            tb::tensor(ids, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64))
+                .reshape({int64_t(rows.size()), tokens});
         phase = std::string(name) + ":run epoch=" + std::to_string(epoch);
         auto seq = graph.run(rows, input, greedy, p, false);
         std::optional<typename Graph::Output> out;
@@ -231,13 +233,14 @@ template <class Model, class State, class Graph, class Predictor> void contract(
         auto& v = out->logits;
         require(out->raw.defined() == (width > 0 || retain_raw), "unexpected MTP batch output");
         if (greedy && !width) {
-            require(v.device().is_cpu() && v.scalar_type() == kInt64, "greedy output is not host int64");
+            require(v.device().is_cpu() && v.scalar_type() == tyloi::tensor::kInt64, "greedy output is not host int64");
             require(ops::read_integers(v) == ids, "stale batch host token");
             last_expected = ids;
         } else {
-            require(v.device().is_cuda() && v.scalar_type() == kFloat32, "logits/verification inherited greedy packet");
+            require(v.device().is_cuda() && v.scalar_type() == tyloi::tensor::kFloat32,
+                    "logits/verification inherited greedy packet");
             require(v.numel() == int64_t(ids.size() * 32), "logits shape");
-            DenseTensor host = v.dense().cpu().contiguous();
+            tyloi::tensor::DenseTensor host = v.dense().cpu().contiguous();
             for (size_t row = 0; row < ids.size(); ++row) {
                 int best = 0;
                 for (int col = 0; col < 32; ++col) {
@@ -285,7 +288,8 @@ template <class Model, class State, class Graph, class Predictor> void contract(
     auto before = first.cache_pos;
     bool rejected = false;
     std::vector<State*> invalid_rows{&first, &second};
-    Tensor bad_input = tb::zeros({2, 1}, TensorOptions().device(kCPU).dtype(kFloat32));
+    tyloi::tensor::Tensor bad_input =
+        tb::zeros({2, 1}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     try {
         auto seq = graph.run(invalid_rows, bad_input, true, p, false);
         while (auto s = seq.next())
@@ -300,7 +304,7 @@ template <class Model, class State, class Graph, class Predictor> void contract(
     auto cancelled = plan({&first}, true, 0);
     {
         std::vector<State*> cancel_rows{&first};
-        Tensor input = tb::tensor(std::vector<int64_t>{17}).reshape({1, 1});
+        tyloi::tensor::Tensor input = tb::tensor(std::vector<int64_t>{17}).reshape({1, 1});
         auto seq = graph.run(cancel_rows, input, true, cancelled, false);
         auto step = seq.next();
         require(step.graph.has_value(), "cancel point absent");
@@ -326,7 +330,7 @@ template <class Model, class State, class Graph, class Predictor> void contract(
             std::vector<State*> rows{&first, &second};
             auto replay = plan(rows, false, width);
             require(!replay.rebuild, "expected cached plan");
-            Tensor input = tb::tensor(std::vector<int64_t>{4, 7}).reshape({2, 1});
+            tyloi::tensor::Tensor input = tb::tensor(std::vector<int64_t>{4, 7}).reshape({2, 1});
             auto job = graph.run(rows, input, false, replay, false);
             bool refused = false;
             while (auto step = job.next()) {
@@ -349,21 +353,21 @@ template <class Model, class State, class Graph, class Predictor> void contract(
     }
     for (size_t i = 0; i < retained.size(); ++i)
         require(ops::read_integers(retained[i]) == retained_ids[i], "old retained packet mutated");
-    std::cout << tyloi::Metadata{{"suite", "production_batch_graph_shell"},
-                                {"model", name},
-                                {"checks", checks},
-                                {"rebuilds", rebuilds},
-                                {"reuses", reuses},
-                                {"captures", graph.captures()},
-                                {"replays", graph.replays()},
-                                {"greedy_extra_cpu_bytes", greedy_cpu - logits_cpu},
-                                {"greedy_extra_pinned_bytes", greedy_pin - logits_pin},
-                                {"capacity_replacement", true},
-                                {"request_replacement", true},
-                                {"invalid_input_rejected", rejected},
-                                {"cancel_admission_retry", true},
-                                {"status", "PASS"},
-                                {"model_requests", 0}}
+    std::cout << tyloi::weights::Metadata{{"suite", "production_batch_graph_shell"},
+                                          {"model", name},
+                                          {"checks", checks},
+                                          {"rebuilds", rebuilds},
+                                          {"reuses", reuses},
+                                          {"captures", graph.captures()},
+                                          {"replays", graph.replays()},
+                                          {"greedy_extra_cpu_bytes", greedy_cpu - logits_cpu},
+                                          {"greedy_extra_pinned_bytes", greedy_pin - logits_pin},
+                                          {"capacity_replacement", true},
+                                          {"request_replacement", true},
+                                          {"invalid_input_rejected", rejected},
+                                          {"cancel_admission_retry", true},
+                                          {"status", "PASS"},
+                                          {"model_requests", 0}}
                      .dump()
               << std::endl;
 }
@@ -375,9 +379,10 @@ int main() try {
     TestExecution ex;
     tb::default_context(0)->set_memory_limit(28ULL << 30);
     models::BatchGrowth checkpoint;
-    const Device other(kCUDA, 1);
+    const tyloi::tensor::Device other(tyloi::tensor::kCUDA, 1);
     tb::add_gdn_checkpoint_growth(checkpoint, other, 2, 3);
-    require(checkpoint == models::BatchGrowth{{other, 96}, {Device(kCPU), 96}}, "wrong GDN checkpoint device");
+    require(checkpoint == models::BatchGrowth{{other, 96}, {tyloi::tensor::Device(tyloi::tensor::kCPU), 96}},
+            "wrong GDN checkpoint device");
     pinned_admission(ex);
     qwen35_retention(ex);
     contract<models::qwen4::Model, models::qwen4::State, models::qwen4::Qwen4BatchDecodeGraph,

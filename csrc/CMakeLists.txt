@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.26)
 
+option(TYLOINFER_BUILD_TRANSPORT "Build private transport for Engine applications" ON)
+option(TYLOINFER_BUILD_RPC "Build the gRPC host and worker" ON)
+set(TYLOINFER_DEPS_CACHE_DIR "$ENV{TYLOINFER_DEPS_CACHE_DIR}" CACHE PATH
+    "Shared cache for native dependencies")
+
 # Keep direct Ninja/Makefile builds consistent with make, respecting toolchains and CC/CXX.
 if(NOT CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE}
    AND CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
@@ -16,6 +21,9 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE}
     if(NOT DEFINED ENV{CXX})
         set(CMAKE_CXX_COMPILER "${_cxx}" CACHE STRING "C++ compiler")
     endif()
+endif()
+if(TYLOINFER_BUILD_TRANSPORT AND TYLOINFER_BUILD_RPC)
+    include(cmake/rpc.cmake)
 endif()
 project(mfq_cpp_runtime LANGUAGES CXX)
 
@@ -115,12 +123,6 @@ if(TYLOINFER_BUILD_CUDA_ENGINE AND TYLOINFER_BUILD_METAL_RUNTIME)
         "Select either TYLOINFER_BUILD_CUDA_ENGINE or TYLOINFER_BUILD_METAL_RUNTIME; use separate build directories for both backends")
 endif()
 
-option(
-    TYLOINFER_BUILD_TRANSPORT
-    "Build private HTTP/stdio transport for Engine applications"
-    ON
-)
-
 if(TYLOINFER_BUILD_METAL_RUNTIME AND NOT APPLE)
     message(FATAL_ERROR "TYLOINFER_BUILD_METAL_RUNTIME requires macOS")
 endif()
@@ -172,17 +174,20 @@ add_subdirectory(engine/models/source)
 add_subdirectory(engine/backends/cpu)
 add_subdirectory(engine/state)
 add_subdirectory(engine/io)
+add_subdirectory(engine/util)
 add_subdirectory(engine/weights/source)
-# Engine request/text headers include the tokenizer chat API even for
-# communication-free CUDA/CPU consumers. Keep that real dependency available
-# independently of the transport modules.
-add_subdirectory(engine/requests/text)
+# Engine request contracts, text codecs, and media preprocessing
+# are pure CPU L0 libraries independent of transport and GPU backends.
+add_subdirectory(engine/requests)
+add_subdirectory(engine/text)
+add_subdirectory(engine/media)
 
 add_subdirectory(engine)
 add_subdirectory(engine/models)
 
 if(TYLOINFER_BUILD_TRANSPORT)
     add_subdirectory(transport)
+    add_subdirectory(host)
 endif()
 
 if(TYLOINFER_BUILD_METAL_RUNTIME)
@@ -221,11 +226,4 @@ target_link_libraries(mfq-core INTERFACE
 
 if(BUILD_TESTING)
     add_subdirectory(tests)
-endif()
-
-add_executable(tyloi-fit-residual tools/fit_residual.cpp engine/tensor/encoding/gyro/fit.cpp)
-target_link_libraries(tyloi-fit-residual PRIVATE mfq-weight-source)
-target_compile_features(tyloi-fit-residual PRIVATE cxx_std_20)
-if(BUILD_TESTING)
-    tyloinfer_test(cpu tyloi-fit-residual tyloi-fit-residual --self-test)
 endif()

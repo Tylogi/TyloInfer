@@ -1,9 +1,7 @@
 #include "launch.h"
-#include "env.h"
 #include "engine/backends/cuda/kernels/sampling/raw.h"
 #include <stdexcept>
 #include <climits>
-#include <cstdlib>
 #include <cstdint>
 #include <utility>
 #include <algorithm>
@@ -25,15 +23,10 @@ struct TopKWorkspace {
 };
 
 TopKWorkspace top_k_workspace(int vocabulary, int rows, std::int64_t top_k) {
-    const char* radix_env = tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_TOPK");
-    const bool radix_candidate =
-        rows > 0 && rows <= 65535 && top_k <= SAMPLE_RADIX_MAX_TOP_K && (!radix_env || radix_env[0] != '0');
-    const char* key_env = radix_candidate ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_KEYS") : nullptr;
-    const bool keys = radix_candidate && (!key_env || key_env[0] != '0');
+    const bool radix_candidate = rows > 0 && rows <= 65535 && top_k <= SAMPLE_RADIX_MAX_TOP_K;
+    const bool keys = radix_candidate;
     const bool radix = radix_candidate && (keys || rows == 1);
-    const char* item_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_ITEMS") : nullptr;
-    const int requested = item_env ? std::atoi(item_env) : (vocabulary <= 8192 ? 1 : vocabulary <= 65536 ? 4 : 8);
-    const int items = requested == 8 ? 8 : requested == 1 ? 1 : 4;
+    const int items = vocabulary <= 8192 ? 1 : vocabulary <= 65536 ? 4 : 8;
     const int span = keys ? SAMPLE_BD * items : SAMPLE_BD;
     const auto blocks = (vocabulary - 1) / span + 1;
     return {radix, keys, items, radix ? std::int64_t(blocks) * top_k * rows : 0};
@@ -58,26 +51,26 @@ std::size_t sample_workspace_bytes_cuda(std::int64_t vocabulary, std::int64_t to
     return bytes;
 }
 
-static tyloi::cuda::NumericType sample_type(const ::tyloi::DenseTensor& x) {
-    return x.scalar_type() == ::tyloi::kFloat16    ? tyloi::cuda::NumericType::f16
-           : x.scalar_type() == ::tyloi::kBFloat16 ? tyloi::cuda::NumericType::bf16
-                                                   : tyloi::cuda::NumericType::f32;
+static tyloi::cuda::NumericType sample_type(const tyloi::tensor::DenseTensor& x) {
+    return x.scalar_type() == tyloi::tensor::kFloat16    ? tyloi::cuda::NumericType::f16
+           : x.scalar_type() == tyloi::tensor::kBFloat16 ? tyloi::cuda::NumericType::bf16
+                                                         : tyloi::cuda::NumericType::f32;
 }
-::tyloi::DenseTensor sample_greedy_cuda(::tyloi::DenseTensor logits) {
+tyloi::tensor::DenseTensor sample_greedy_cuda(tyloi::tensor::DenseTensor logits) {
     if (!(logits.is_cuda() && logits.is_contiguous()))
         throw std::runtime_error("sample_greedy: logits must be cuda contiguous");
     if (!(logits.dim() == 2))
         throw std::runtime_error("sample_greedy: logits must be [B,V]");
-    if (!(logits.scalar_type() == ::tyloi::kFloat32 || logits.scalar_type() == ::tyloi::kFloat16 ||
-          logits.scalar_type() == ::tyloi::kBFloat16))
+    if (!(logits.scalar_type() == tyloi::tensor::kFloat32 || logits.scalar_type() == tyloi::tensor::kFloat16 ||
+          logits.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("sample_greedy: logits dtype must be f32, f16, or bf16");
     int B = (int)logits.size(0);
     int V = (int)logits.size(1);
-    auto out = ::tyloi::cuda::empty({B}, logits.options().dtype(::tyloi::kInt64));
-    ::tyloi::DenseTensor values, indices;
+    auto out = ::tyloi::cuda::empty({B}, logits.options().dtype(tyloi::tensor::kInt64));
+    tyloi::tensor::DenseTensor values, indices;
     if (const int chunks = greedy_chunks(V, B)) {
-        values = ::tyloi::cuda::empty({B, chunks}, logits.options().dtype(::tyloi::kFloat32));
-        indices = ::tyloi::cuda::empty({B, chunks}, logits.options().dtype(::tyloi::kInt64));
+        values = ::tyloi::cuda::empty({B, chunks}, logits.options().dtype(tyloi::tensor::kFloat32));
+        indices = ::tyloi::cuda::empty({B, chunks}, logits.options().dtype(tyloi::tensor::kInt64));
     }
     tyloi::cuda::sampling_raw::greedy(logits.data_ptr(), out.data_ptr<int64_t>(),
                                       values.defined() ? values.data_ptr<float>() : nullptr,
@@ -86,15 +79,16 @@ static tyloi::cuda::NumericType sample_type(const ::tyloi::DenseTensor& x) {
     return out;
 }
 
-::tyloi::DenseTensor sample_softmax_cuda(::tyloi::DenseTensor logits, ::tyloi::DenseTensor random, double temperature) {
+tyloi::tensor::DenseTensor sample_softmax_cuda(tyloi::tensor::DenseTensor logits, tyloi::tensor::DenseTensor random,
+                                               double temperature) {
     if (!(logits.is_cuda() && logits.is_contiguous()))
         throw std::runtime_error("sample_softmax: logits must be cuda contiguous");
-    if (!(random.is_cuda() && random.is_contiguous() && random.scalar_type() == ::tyloi::kFloat32))
+    if (!(random.is_cuda() && random.is_contiguous() && random.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("sample_softmax: random must be cuda contiguous f32");
     if (!(logits.dim() == 2))
         throw std::runtime_error("sample_softmax: logits must be [B,V]");
-    if (!(logits.scalar_type() == ::tyloi::kFloat32 || logits.scalar_type() == ::tyloi::kFloat16 ||
-          logits.scalar_type() == ::tyloi::kBFloat16))
+    if (!(logits.scalar_type() == tyloi::tensor::kFloat32 || logits.scalar_type() == tyloi::tensor::kFloat16 ||
+          logits.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("sample_softmax: logits dtype must be f32, f16, or bf16");
     int B = (int)logits.size(0);
     int V = (int)logits.size(1);
@@ -102,20 +96,20 @@ static tyloi::cuda::NumericType sample_type(const ::tyloi::DenseTensor& x) {
         throw std::runtime_error("sample_softmax: random length must match B");
     if (!(temperature > 0.0))
         throw std::runtime_error("sample_softmax: temperature must be > 0");
-    auto out = ::tyloi::cuda::empty({B}, logits.options().dtype(::tyloi::kInt64));
+    auto out = ::tyloi::cuda::empty({B}, logits.options().dtype(tyloi::tensor::kInt64));
     tyloi::cuda::sampling_raw::softmax(logits.data_ptr(), random.data_ptr<float>(), out.data_ptr<int64_t>(), B, V,
                                        float(temperature), sample_type(logits), mfq_current_cuda_stream());
     return out;
 }
 
 template <bool Conditional>
-static ::tyloi::DenseTensor sample_top_k_compact_impl(::tyloi::DenseTensor logits, int64_t top_k,
-                                                      const volatile int32_t* enabled, ::tyloi::DenseTensor out = {},
-                                                      bool read_host = false) {
+static tyloi::tensor::DenseTensor
+sample_top_k_compact_impl(tyloi::tensor::DenseTensor logits, int64_t top_k, const volatile int32_t* enabled,
+                          tyloi::tensor::DenseTensor out = {}, bool read_host = false) {
     if (!(logits.is_cuda() && logits.is_contiguous() && logits.dim() == 2))
         throw std::runtime_error("sample_top_k_compact: logits must be contiguous CUDA [B,V]");
-    if (!(logits.scalar_type() == ::tyloi::kFloat32 || logits.scalar_type() == ::tyloi::kFloat16 ||
-          logits.scalar_type() == ::tyloi::kBFloat16))
+    if (!(logits.scalar_type() == tyloi::tensor::kFloat32 || logits.scalar_type() == tyloi::tensor::kFloat16 ||
+          logits.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("sample_top_k_compact: unsupported logit dtype");
     const int B = int(logits.size(0)), V = int(logits.size(1));
     if (!(B > 0 && B <= 32 && logits.size(1) <= INT_MAX && top_k > 0 && top_k <= V && top_k <= SAMPLE_RADIX_MAX_TOP_K))
@@ -126,8 +120,8 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(::tyloi::DenseTensor logit
     // Explicit types keep these non-dependent for nvcc's MSVC-mode front end.
     int64_t* host_output = nullptr;
     if (read_host) {
-        out = ::tyloi::cuda::empty({B, top_k},
-                                   logits.options().device(::tyloi::kCPU).dtype(::tyloi::kInt64).pinned_memory(true));
+        out = ::tyloi::cuda::empty(
+            {B, top_k}, logits.options().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64).pinned_memory(true));
         void* mapped = nullptr;
         if (cudaHostGetDevicePointer(&mapped, out.data_ptr(), 0) == cudaSuccess && mapped)
             host_output = static_cast<int64_t*>(mapped);
@@ -137,14 +131,14 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(::tyloi::DenseTensor logit
         }
     }
     if (!out.defined())
-        out = ::tyloi::cuda::empty({B, top_k}, logits.options().dtype(::tyloi::kInt64));
+        out = ::tyloi::cuda::empty({B, top_k}, logits.options().dtype(tyloi::tensor::kInt64));
     if (!((host_output || (out.is_cuda() && out.device() == logits.device())) && out.is_contiguous() &&
-          out.scalar_type() == ::tyloi::kInt64 && out.dim() == 2 && out.size(0) == B && out.size(1) == top_k))
+          out.scalar_type() == tyloi::tensor::kInt64 && out.dim() == 2 && out.size(0) == B && out.size(1) == top_k))
         throw std::runtime_error(
             "sample_top_k_compact: output must be contiguous int64 CUDA [B,K] on the logit device");
-    ::tyloi::DenseTensor a =
-        ::tyloi::cuda::empty({int64_t(B) * blocks * top_k}, logits.options().dtype(::tyloi::kInt64));
-    ::tyloi::DenseTensor b = ::tyloi::cuda::empty(a.sizes(), a.options());
+    tyloi::tensor::DenseTensor a =
+        ::tyloi::cuda::empty({int64_t(B) * blocks * top_k}, logits.options().dtype(tyloi::tensor::kInt64));
+    tyloi::tensor::DenseTensor b = ::tyloi::cuda::empty(a.sizes(), a.options());
     tyloi::cuda::sampling_raw::compact(logits.data_ptr(), host_output ? host_output : out.data_ptr<int64_t>(),
                                        a.data_ptr<int64_t>(), b.data_ptr<int64_t>(), B, V, int(top_k),
                                        Conditional ? enabled : nullptr, sample_type(logits), mfq_current_cuda_stream());
@@ -156,28 +150,29 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(::tyloi::DenseTensor logit
     return out;
 }
 
-::tyloi::DenseTensor sample_top_k_compact_cuda(::tyloi::DenseTensor logits, int64_t top_k) {
+tyloi::tensor::DenseTensor sample_top_k_compact_cuda(tyloi::tensor::DenseTensor logits, int64_t top_k) {
     return sample_top_k_compact_impl<false>(std::move(logits), top_k, nullptr);
 }
-::tyloi::DenseTensor sample_top_k_compact_host_cuda(::tyloi::DenseTensor logits, int64_t top_k) {
+tyloi::tensor::DenseTensor sample_top_k_compact_host_cuda(tyloi::tensor::DenseTensor logits, int64_t top_k) {
     return sample_top_k_compact_impl<false>(std::move(logits), top_k, nullptr, {}, true);
 }
-::tyloi::DenseTensor sample_top_k_compact_if_cuda(::tyloi::DenseTensor logits, int64_t top_k,
-                                                  const volatile int32_t* enabled, ::tyloi::DenseTensor output) {
+tyloi::tensor::DenseTensor sample_top_k_compact_if_cuda(tyloi::tensor::DenseTensor logits, int64_t top_k,
+                                                        const volatile int32_t* enabled,
+                                                        tyloi::tensor::DenseTensor output) {
     if (!enabled)
         throw std::runtime_error("sample_top_k_compact_if: null replay flag");
     return sample_top_k_compact_impl<true>(std::move(logits), top_k, enabled, std::move(output));
 }
 
 namespace {
-void sample_top_k_top_p_into(const ::tyloi::DenseTensor& logits, const float* random, int64_t* output,
+void sample_top_k_top_p_into(const tyloi::tensor::DenseTensor& logits, const float* random, int64_t* output,
                              double temperature, int64_t top_k, double top_p) {
     if (!(logits.is_cuda() && logits.is_contiguous()))
         throw std::runtime_error("sample_top_k_top_p: logits must be cuda contiguous");
     if (!(logits.dim() == 2))
         throw std::runtime_error("sample_top_k_top_p: logits must be [B,V]");
-    if (!(logits.scalar_type() == ::tyloi::kFloat32 || logits.scalar_type() == ::tyloi::kFloat16 ||
-          logits.scalar_type() == ::tyloi::kBFloat16))
+    if (!(logits.scalar_type() == tyloi::tensor::kFloat32 || logits.scalar_type() == tyloi::tensor::kFloat16 ||
+          logits.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("sample_top_k_top_p: logits dtype must be f32, f16, or bf16");
     int B = (int)logits.size(0);
     int V = (int)logits.size(1);
@@ -186,39 +181,41 @@ void sample_top_k_top_p_into(const ::tyloi::DenseTensor& logits, const float* ra
     if (!(top_k > 0 && top_k <= V && top_k <= SAMPLE_MAX_TOP_K))
         throw std::runtime_error("sample_top_k_top_p: top_k must be in [1, min(V,1024)]");
     const auto [radix, keys, items, capacity] = top_k_workspace(V, B, top_k);
-    const char* bitonic_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_KEY_BITONIC") : nullptr;
-    const bool bitonic = !bitonic_env || bitonic_env[0] != '0';
-    ::tyloi::DenseTensor a, b, c, d;
+    tyloi::tensor::DenseTensor a, b, c, d;
     if (radix) {
-        a = ::tyloi::cuda::empty({capacity}, logits.options().dtype(keys ? ::tyloi::kInt64 : ::tyloi::kFloat32));
-        b = ::tyloi::cuda::empty({capacity}, logits.options().dtype(keys ? ::tyloi::kInt64 : ::tyloi::kInt32));
+        a = ::tyloi::cuda::empty({capacity},
+                                 logits.options().dtype(keys ? tyloi::tensor::kInt64 : tyloi::tensor::kFloat32));
+        b = ::tyloi::cuda::empty({capacity},
+                                 logits.options().dtype(keys ? tyloi::tensor::kInt64 : tyloi::tensor::kInt32));
         if (!keys) {
             c = ::tyloi::cuda::empty({capacity}, a.options());
             d = ::tyloi::cuda::empty({capacity}, b.options());
         }
     }
-    tyloi::cuda::sampling_raw::topk(
-        logits.data_ptr(), random, output, a.defined() ? a.data_ptr() : nullptr, b.defined() ? b.data_ptr() : nullptr,
-        c.defined() ? c.data_ptr() : nullptr, d.defined() ? d.data_ptr() : nullptr, B, V, int(top_k),
-        float(temperature), float(top_p), radix, keys, items, bitonic, sample_type(logits), mfq_current_cuda_stream());
+    tyloi::cuda::sampling_raw::topk(logits.data_ptr(), random, output, a.defined() ? a.data_ptr() : nullptr,
+                                    b.defined() ? b.data_ptr() : nullptr, c.defined() ? c.data_ptr() : nullptr,
+                                    d.defined() ? d.data_ptr() : nullptr, B, V, int(top_k), float(temperature),
+                                    float(top_p), radix, keys, items, sample_type(logits), mfq_current_cuda_stream());
 }
 } // namespace
 
-::tyloi::DenseTensor sample_top_k_top_p_cuda(::tyloi::DenseTensor logits, ::tyloi::DenseTensor random,
-                                             double temperature, int64_t top_k, double top_p) {
+tyloi::tensor::DenseTensor sample_top_k_top_p_cuda(tyloi::tensor::DenseTensor logits, tyloi::tensor::DenseTensor random,
+                                                   double temperature, int64_t top_k, double top_p) {
     if (!random.is_cuda() || random.device() != logits.device() || !random.is_contiguous() ||
-        random.scalar_type() != ::tyloi::kFloat32 || random.numel() != logits.size(0))
+        random.scalar_type() != tyloi::tensor::kFloat32 || random.numel() != logits.size(0))
         throw std::runtime_error("sample_top_k_top_p: random must be contiguous CUDA f32 [B]");
-    auto output = ::tyloi::cuda::empty({logits.size(0)}, logits.options().dtype(::tyloi::kInt64));
+    auto output = ::tyloi::cuda::empty({logits.size(0)}, logits.options().dtype(tyloi::tensor::kInt64));
     sample_top_k_top_p_into(logits, random.data_ptr<float>(), output.data_ptr<int64_t>(), temperature, top_k, top_p);
     return output;
 }
 
-bool sample_top_k_top_p_host_cuda(const ::tyloi::DenseTensor& logits, const ::tyloi::DenseTensor& random,
-                                  const ::tyloi::DenseTensor& output, double temperature, int64_t top_k, double top_p) {
+bool sample_top_k_top_p_host_cuda(const tyloi::tensor::DenseTensor& logits, const tyloi::tensor::DenseTensor& random,
+                                  const tyloi::tensor::DenseTensor& output, double temperature, int64_t top_k,
+                                  double top_p) {
     if (!random.is_cpu() || !output.is_cpu() || !random.options().pinned() || !output.options().pinned() ||
-        !random.is_contiguous() || !output.is_contiguous() || random.scalar_type() != ::tyloi::kFloat32 ||
-        output.scalar_type() != ::tyloi::kInt64 || random.numel() != logits.size(0) || output.numel() != logits.size(0))
+        !random.is_contiguous() || !output.is_contiguous() || random.scalar_type() != tyloi::tensor::kFloat32 ||
+        output.scalar_type() != tyloi::tensor::kInt64 || random.numel() != logits.size(0) ||
+        output.numel() != logits.size(0))
         throw std::runtime_error("sample_top_k_top_p: mapped buffers must be pinned f32 and int64 [B]");
     const MfqCudaGuard guard(logits.get_device());
     void* random_alias = nullptr;
@@ -234,10 +231,10 @@ bool sample_top_k_top_p_host_cuda(const ::tyloi::DenseTensor& logits, const ::ty
     return true;
 }
 
-void sample_token_counts_add_cuda(::tyloi::DenseTensor counts, ::tyloi::DenseTensor tokens) {
-    if (!(counts.is_cuda() && counts.is_contiguous() && counts.scalar_type() == ::tyloi::kInt32))
+void sample_token_counts_add_cuda(tyloi::tensor::DenseTensor counts, tyloi::tensor::DenseTensor tokens) {
+    if (!(counts.is_cuda() && counts.is_contiguous() && counts.scalar_type() == tyloi::tensor::kInt32))
         throw std::runtime_error("sample_token_counts_add: counts must be contiguous CUDA int32");
-    if (!(tokens.is_cuda() && tokens.is_contiguous() && tokens.scalar_type() == ::tyloi::kInt64))
+    if (!(tokens.is_cuda() && tokens.is_contiguous() && tokens.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("sample_token_counts_add: tokens must be contiguous CUDA int64");
     if (!(counts.dim() == 1))
         throw std::runtime_error("sample_token_counts_add: counts must be [V]");
@@ -248,17 +245,17 @@ void sample_token_counts_add_cuda(::tyloi::DenseTensor counts, ::tyloi::DenseTen
                                       mfq_current_cuda_stream());
 }
 
-::tyloi::DenseTensor sample_apply_penalties_cuda(::tyloi::DenseTensor logits, ::tyloi::DenseTensor counts,
-                                                 double presence_penalty, double frequency_penalty,
-                                                 double repetition_penalty) {
+tyloi::tensor::DenseTensor sample_apply_penalties_cuda(tyloi::tensor::DenseTensor logits,
+                                                       tyloi::tensor::DenseTensor counts, double presence_penalty,
+                                                       double frequency_penalty, double repetition_penalty) {
     if (!(logits.is_cuda() && logits.is_contiguous()))
         throw std::runtime_error("sample_apply_penalties: logits must be contiguous CUDA");
     if (!(logits.dim() == 2 && logits.size(0) == 1))
         throw std::runtime_error("sample_apply_penalties: logits must be [1,V]");
-    if (!(logits.scalar_type() == ::tyloi::kFloat32 || logits.scalar_type() == ::tyloi::kFloat16 ||
-          logits.scalar_type() == ::tyloi::kBFloat16))
+    if (!(logits.scalar_type() == tyloi::tensor::kFloat32 || logits.scalar_type() == tyloi::tensor::kFloat16 ||
+          logits.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("sample_apply_penalties: logits dtype must be f32, f16, or bf16");
-    if (!(counts.is_cuda() && counts.is_contiguous() && counts.scalar_type() == ::tyloi::kInt32))
+    if (!(counts.is_cuda() && counts.is_contiguous() && counts.scalar_type() == tyloi::tensor::kInt32))
         throw std::runtime_error("sample_apply_penalties: counts must be contiguous CUDA int32");
     if (!(counts.dim() == 1 && counts.numel() == logits.size(1)))
         throw std::runtime_error("sample_apply_penalties: counts must be [V]");
@@ -269,17 +266,17 @@ void sample_token_counts_add_cuda(::tyloi::DenseTensor counts, ::tyloi::DenseTen
     return logits;
 }
 
-void sample_publish_packets_cuda(::tyloi::DenseTensor packets, int64_t* mapped_packets) {
+void sample_publish_packets_cuda(tyloi::tensor::DenseTensor packets, int64_t* mapped_packets) {
     sample_publish_packets_cuda(std::move(packets), mapped_packets, {}, nullptr);
 }
-void sample_publish_packets_cuda(::tyloi::DenseTensor packets, int64_t* mapped_packets, ::tyloi::DenseTensor second,
-                                 int64_t* second_mapped) {
+void sample_publish_packets_cuda(tyloi::tensor::DenseTensor packets, int64_t* mapped_packets,
+                                 tyloi::tensor::DenseTensor second, int64_t* second_mapped) {
 
-    if (!(packets.is_cuda() && packets.scalar_type() == ::tyloi::kInt64 && packets.is_contiguous()))
+    if (!(packets.is_cuda() && packets.scalar_type() == tyloi::tensor::kInt64 && packets.is_contiguous()))
         throw std::runtime_error("packet publication requires contiguous int64 CUDA packets");
     const auto count = packets.numel(), second_count = second.defined() ? second.numel() : 0;
     if (second.defined() && !(second.is_cuda() && second.device() == packets.device() &&
-                              second.scalar_type() == ::tyloi::kInt64 && second.is_contiguous()))
+                              second.scalar_type() == tyloi::tensor::kInt64 && second.is_contiguous()))
         throw std::runtime_error("packet publication requires contiguous int64 packets on one CUDA device");
     if (second_count > INT64_MAX - count)
         throw std::overflow_error("packet publication count overflows");
@@ -305,11 +302,12 @@ void sample_publish_packets_cuda(::tyloi::DenseTensor packets, int64_t* mapped_p
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
 }
 
-void sample_export_greedy_ids_cuda(::tyloi::DenseTensor packets, ::tyloi::DenseTensor ids, int32_t* mapped) {
+void sample_export_greedy_ids_cuda(tyloi::tensor::DenseTensor packets, tyloi::tensor::DenseTensor ids,
+                                   int32_t* mapped) {
 
     if (!(packets.is_cuda() && ids.is_cuda() && packets.device() == ids.device() &&
-          packets.scalar_type() == ::tyloi::kInt64 && ids.scalar_type() == ::tyloi::kInt64 && packets.is_contiguous() &&
-          ids.is_contiguous() && packets.numel() == ids.numel()))
+          packets.scalar_type() == tyloi::tensor::kInt64 && ids.scalar_type() == tyloi::tensor::kInt64 &&
+          packets.is_contiguous() && ids.is_contiguous() && packets.numel() == ids.numel()))
         throw std::runtime_error("greedy packet export requires contiguous int64 packets and IDs on one CUDA device");
     const auto count = packets.numel();
     if (!count)
@@ -323,27 +321,28 @@ void sample_export_greedy_ids_cuda(::tyloi::DenseTensor packets, ::tyloi::DenseT
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
 }
 
-::tyloi::DenseTensor sample_greedy_probability_cuda(::tyloi::DenseTensor logits, ::tyloi::DenseTensor output,
-                                                    const volatile int32_t* probability_enabled) {
+tyloi::tensor::DenseTensor sample_greedy_probability_cuda(tyloi::tensor::DenseTensor logits,
+                                                          tyloi::tensor::DenseTensor output,
+                                                          const volatile int32_t* probability_enabled) {
 
     if (!(logits.is_cuda() && logits.is_contiguous() && logits.dim() == 2 && logits.size(0) <= INT_MAX &&
           logits.size(1) > 0 && logits.size(1) <= INT_MAX))
         throw std::runtime_error("greedy probability requires contiguous CUDA [B,V] logits within launch limits");
-    if (!(logits.scalar_type() == ::tyloi::kFloat32 || logits.scalar_type() == ::tyloi::kFloat16 ||
-          logits.scalar_type() == ::tyloi::kBFloat16))
+    if (!(logits.scalar_type() == tyloi::tensor::kFloat32 || logits.scalar_type() == tyloi::tensor::kFloat16 ||
+          logits.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("greedy probability requires f32, f16 or bf16 logits");
     const int batch = int(logits.size(0)), vocabulary = int(logits.size(1)), chunks = (vocabulary - 1) / 4096 + 1;
     if (!(batch <= INT_MAX / chunks))
         throw std::runtime_error("greedy probability grid exceeds CUDA launch limits");
     const MfqCudaGuard guard(logits.get_device());
     if (!output.defined())
-        output = ::tyloi::cuda::empty({batch}, logits.options().dtype(::tyloi::kInt64));
+        output = ::tyloi::cuda::empty({batch}, logits.options().dtype(tyloi::tensor::kInt64));
     if (!(output.is_cuda() && output.device() == logits.device() && output.is_contiguous() &&
-          output.scalar_type() == ::tyloi::kInt64 && output.dim() == 1 && output.size(0) == batch))
+          output.scalar_type() == tyloi::tensor::kInt64 && output.dim() == 1 && output.size(0) == batch))
         throw std::runtime_error("greedy probability output must be contiguous int64 CUDA [B] on the logit device");
     if (!batch)
         return output;
-    auto partial = ::tyloi::cuda::empty({batch, chunks, 2}, logits.options().dtype(::tyloi::kInt64));
+    auto partial = ::tyloi::cuda::empty({batch, chunks, 2}, logits.options().dtype(tyloi::tensor::kInt64));
     const auto stream = mfq_get_current_cuda_stream(logits.get_device());
     for (const auto& tensor : {logits, partial, output})
         mfq_cuda_record_stream(tensor, stream);

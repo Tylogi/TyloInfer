@@ -8,8 +8,8 @@
 #include <cstdint>
 
 struct MfePoolWeight {
-    tyloi::NintTensor weight;
-    ::tyloi::DenseTensor expert_local;
+    tyloi::encoding::NintTensor weight;
+    tyloi::tensor::DenseTensor expert_local;
     int local_experts = 0;
 
     template <class Visitor> void visit_tensors(Visitor visit) const {
@@ -45,19 +45,19 @@ enum class MixedMoeFamily {
 
 struct MixedMoePool {
     MixedMoeFamily family = MixedMoeFamily::Nint;
-    tyloi::NintTensor nint;
-    tyloi::NintTensor q8_zero;
-    tyloi::Mxfp4Tensor mxfp4;
-    tyloi::Mxfp4SqTensor mxfp4_sq;
-    tyloi::Fp8SqTensor fp8_sq;
-    tyloi::NvqTensor nvq;
+    tyloi::encoding::NintTensor nint;
+    tyloi::encoding::NintTensor q8_zero;
+    tyloi::encoding::Mxfp4Tensor mxfp4;
+    tyloi::encoding::Mxfp4SqTensor mxfp4_sq;
+    tyloi::encoding::Fp8SqTensor fp8_sq;
+    tyloi::encoding::NvqTensor nvq;
     NepqWeight nepq;
-    ::tyloi::DenseTensor expert_local;
+    tyloi::tensor::DenseTensor expert_local;
     int local_experts = 0;
 
     // The encoded representation this pool uses. NEPQ keeps a plain aggregate,
     // so it has no Tensor payload and reports its buffers separately.
-    const ::tyloi::TensorImpl* payload() const {
+    const tyloi::tensor::TensorImpl* payload() const {
         switch (family) {
         case MixedMoeFamily::Nint:
             return &nint;

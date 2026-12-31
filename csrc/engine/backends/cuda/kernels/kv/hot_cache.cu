@@ -1,4 +1,3 @@
-#include "env.h"
 #include "../../ops/attention/kv/hot_cache.h"
 #include "resident_allocations.h"
 #include <stdexcept>
@@ -431,7 +430,7 @@ __global__ void publish_rows(const Word* keys, const Word* values, Word* hot_key
 
 } // namespace
 HotKvCache::Layout HotKvCache::layout(int64_t heads, int64_t maximum, int64_t cells, int64_t kw, int64_t vw,
-                                      const ::tyloi::TensorOptions& options, bool exclusive) {
+                                      const tensor::TensorOptions& options, bool exclusive) {
     if (!(heads > 0 && maximum > 0 && maximum <= INT_MAX && cells > 0 && cells <= maximum))
         throw std::runtime_error("invalid resident KV geometry");
     return {{1, heads, cells, kw},
@@ -446,7 +445,7 @@ HotKvCache::Layout HotKvCache::layout(int64_t heads, int64_t maximum, int64_t ce
             exclusive ? maximum - cells : 0,
             exclusive ? cells : 0,
             exclusive ? 3 : 0,
-            ::tyloi::scalar_size(options.scalar_type())};
+            tensor::scalar_size(options.scalar_type())};
 }
 std::size_t HotKvCache::Layout::gpu_bytes() const {
     return std::size_t(keys[1]) * keys[2] * (keys[3] + values[3]) * element +
@@ -454,13 +453,13 @@ std::size_t HotKvCache::Layout::gpu_bytes() const {
            std::size_t(requested + epochs + control) * 8;
 }
 HotKvCache HotKvCache::allocate(int64_t heads, int64_t maximum, int64_t cells, int64_t kw, int64_t vw,
-                                const ::tyloi::TensorOptions& options) {
+                                const tensor::TensorOptions& options) {
     const auto plan = layout(heads, maximum, cells, kw, vw, options, false);
     ResidentAllocationScope resident;
     HotKvCache result;
     result.keys = ::tyloi::cuda::empty(plan.keys, options);
     result.values = ::tyloi::cuda::empty(plan.values, options);
-    const auto integers = options.dtype(::tyloi::kInt32), stamps = options.dtype(::tyloi::kInt64);
+    const auto integers = options.dtype(tensor::kInt32), stamps = options.dtype(tensor::kInt64);
     result.mapping = ::tyloi::cuda::full({plan.mapping}, -1, integers);
     result.slot_ids = ::tyloi::cuda::full({plan.slot_ids}, -1, integers);
     result.requested = ::tyloi::cuda::zeros({plan.requested}, stamps);
@@ -479,7 +478,7 @@ HotKvView HotKvCache::view() const {
             exclusive() ? cold_mapping.data_ptr<int32_t>() : nullptr,
             exclusive() ? cold_keys.size(2) : 0};
 }
-void HotKvCache::set_cold_storage(const ::tyloi::DenseTensor& k, const ::tyloi::DenseTensor& v) {
+void HotKvCache::set_cold_storage(const tensor::DenseTensor& k, const tensor::DenseTensor& v) {
     if (!(defined() && k.size(2) == mapping.numel() - keys.size(2) && k.size(2) > 0))
         throw std::runtime_error("invalid exclusive KV capacity");
     const auto plan =
@@ -492,13 +491,13 @@ void HotKvCache::set_cold_storage(const ::tyloi::DenseTensor& k, const ::tyloi::
     cold_control = ::tyloi::cuda::zeros({plan.cold_control}, mapping.options());
     cold_control.narrow(0, 2, 1).fill_(keys.size(2));
 }
-void HotKvCache::append(const ::tyloi::DenseTensor& k, const ::tyloi::DenseTensor& v,
-                        const ::tyloi::DenseTensor& positions) {
+void HotKvCache::append(const tensor::DenseTensor& k, const tensor::DenseTensor& v,
+                        const tensor::DenseTensor& positions) {
     if (!(exclusive() && k.size(2) == positions.numel() && v.size(2) == positions.numel()))
         throw std::runtime_error("exclusive KV append geometry mismatch");
     if (append_decode(k, v, positions))
         return;
-    auto source_k = k.contiguous(), source_v = v.contiguous(), pos = positions.to(::tyloi::kInt64).contiguous();
+    auto source_k = k.contiguous(), source_v = v.contiguous(), pos = positions.to(tensor::kInt64).contiguous();
     const int count = int(pos.numel()), cells = int(keys.size(2)), cold_cells = int(cold_keys.size(2)),
               heads = int(keys.size(1)), kw = int(keys.size(3)), vw = int(values.size(3));
     if (!count)
@@ -531,22 +530,21 @@ void HotKvCache::append(const ::tyloi::DenseTensor& k, const ::tyloi::DenseTenso
 #undef TYLOINFER_APPEND_EXCLUSIVE
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
-bool HotKvCache::append_decode(const ::tyloi::DenseTensor& k, const ::tyloi::DenseTensor& v,
-                               const ::tyloi::DenseTensor& positions, const ::tyloi::DenseTensor& index_rows,
-                               const ::tyloi::DenseTensor& index_storage, bool begin_prepare) {
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_KV_APPEND_FUSED");
-    if ((option && option[0] == '0') || !exclusive() || positions.numel() < 1 || positions.numel() > 32 ||
-        positions.numel() > keys.size(2) || positions.scalar_type() != ::tyloi::kInt64 || !positions.is_contiguous())
+bool HotKvCache::append_decode(const tensor::DenseTensor& k, const tensor::DenseTensor& v,
+                               const tensor::DenseTensor& positions, const tensor::DenseTensor& index_rows,
+                               const tensor::DenseTensor& index_storage, bool begin_prepare) {
+    if (!exclusive() || positions.numel() < 1 || positions.numel() > 32 || positions.numel() > keys.size(2) ||
+        positions.scalar_type() != tensor::kInt64 || !positions.is_contiguous())
         return false;
-    if (!option && positions.numel() > 8)
+    if (positions.numel() > 8)
         return false;
     const int count = int(positions.numel()), cells = int(keys.size(2)), cold_cells = int(cold_keys.size(2)),
               heads = int(keys.size(1)), kw = int(keys.size(3)), vw = int(values.size(3));
-    const auto compatible = [&](const ::tyloi::DenseTensor& source, const ::tyloi::DenseTensor& target, int width) {
+    const auto compatible = [&](const tensor::DenseTensor& source, const tensor::DenseTensor& target, int width) {
         return source.is_cuda() && source.device() == target.device() && source.dim() == 4 && source.size(0) == 1 &&
                source.size(1) == heads && source.size(2) == count && source.size(3) == width && source.stride(3) == 1 &&
                (source.scalar_type() == target.scalar_type() ||
-                (source.scalar_type() == ::tyloi::kFloat32 && target.scalar_type() == ::tyloi::kFloat16));
+                (source.scalar_type() == tensor::kFloat32 && target.scalar_type() == tensor::kFloat16));
     };
     if (!compatible(k, keys, kw) || !compatible(v, values, vw) || positions.device() != keys.device())
         return false;
@@ -555,9 +553,9 @@ bool HotKvCache::append_decode(const ::tyloi::DenseTensor& k, const ::tyloi::Den
     if (index_rows.defined() || index_storage.defined()) {
         if (!index_rows.defined() || !index_storage.defined())
             return false;
-        index_affine = index_rows.scalar_type() == ::tyloi::kInt16 && index_storage.scalar_type() == ::tyloi::kInt16;
-        const auto numeric = [](const ::tyloi::DenseTensor& t) {
-            return t.scalar_type() == ::tyloi::kFloat16 || t.scalar_type() == ::tyloi::kFloat32;
+        index_affine = index_rows.scalar_type() == tensor::kInt16 && index_storage.scalar_type() == tensor::kInt16;
+        const auto numeric = [](const tensor::DenseTensor& t) {
+            return t.scalar_type() == tensor::kFloat16 || t.scalar_type() == tensor::kFloat32;
         };
         if ((!index_affine && (!numeric(index_rows) || !numeric(index_storage))) ||
             index_rows.device() != keys.device() || index_storage.device() != keys.device() || index_rows.dim() != 3 ||
@@ -578,10 +576,10 @@ bool HotKvCache::append_decode(const ::tyloi::DenseTensor& k, const ::tyloi::Den
             free_cold.data_ptr<int32_t>(), free_gpu.data_ptr<int32_t>(), cold_control.data_ptr<int32_t>(),
             reinterpret_cast<Stamp*>(control.data_ptr()), index_width ? index_rows.data_ptr() : nullptr,
             index_width ? index_storage.data_ptr() : nullptr, index_width, index_width ? index_rows.stride(1) : 0,
-            index_width && index_rows.scalar_type() == ::tyloi::kFloat16,
-            index_width && index_storage.scalar_type() == ::tyloi::kFloat16, index_affine, begin_prepare,
-            k.scalar_type() == ::tyloi::kFloat32 && keys.scalar_type() == ::tyloi::kFloat16,
-            v.scalar_type() == ::tyloi::kFloat32 && values.scalar_type() == ::tyloi::kFloat16);
+            index_width && index_rows.scalar_type() == tensor::kFloat16,
+            index_width && index_storage.scalar_type() == tensor::kFloat16, index_affine, begin_prepare,
+            k.scalar_type() == tensor::kFloat32 && keys.scalar_type() == tensor::kFloat16,
+            v.scalar_type() == tensor::kFloat32 && values.scalar_type() == tensor::kFloat16);
     };
     if (keys.element_size() == 2)
         launch(uint16_t{});
@@ -592,20 +590,20 @@ bool HotKvCache::append_decode(const ::tyloi::DenseTensor& k, const ::tyloi::Den
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return true;
 }
-std::pair<::tyloi::DenseTensor, ::tyloi::DenseTensor> HotKvCache::gather(int64_t count, bool host) const {
+std::pair<tensor::DenseTensor, tensor::DenseTensor> HotKvCache::gather(int64_t count, bool host) const {
     if (!(exclusive() && count > 0 && count <= mapping.numel()))
         throw std::runtime_error("invalid exclusive KV read");
     if (host) {
         // The maps are the existing ownership authority. Archive each
         // contiguous physical run directly into CPU storage, including cold
         // mapped rows, without constructing a complete device snapshot.
-        const auto hot_map = mapping.narrow(0, 0, count).to(::tyloi::kCPU);
-        const auto cold_map = cold_mapping.narrow(0, 0, count).to(::tyloi::kCPU);
+        const auto hot_map = mapping.narrow(0, 0, count).to(tensor::kCPU);
+        const auto cold_map = cold_mapping.narrow(0, 0, count).to(tensor::kCPU);
         const auto* hot_ids = hot_map.data_ptr<int32_t>();
         const auto* cold_ids = cold_map.data_ptr<int32_t>();
-        const auto read_host = [&](const ::tyloi::DenseTensor& gpu, const ::tyloi::DenseTensor& ram) {
+        const auto read_host = [&](const tensor::DenseTensor& gpu, const tensor::DenseTensor& ram) {
             auto out = ::tyloi::cuda::empty({1, gpu.size(1), count, gpu.size(3)},
-                                            gpu.options().device(::tyloi::kCPU).pinned_memory(false));
+                                            gpu.options().device(tensor::kCPU).pinned_memory(false));
             for (int64_t begin = 0; begin < count;) {
                 const bool resident = hot_ids[begin] >= 0;
                 const auto* ids = resident ? hot_ids : cold_ids;
@@ -626,7 +624,7 @@ std::pair<::tyloi::DenseTensor, ::tyloi::DenseTensor> HotKvCache::gather(int64_t
         };
         return {read_host(keys, cold_keys), read_host(values, cold_values)};
     }
-    auto read = [&](const ::tyloi::DenseTensor& gpu, const ::tyloi::DenseTensor& ram) {
+    auto read = [&](const tensor::DenseTensor& gpu, const tensor::DenseTensor& ram) {
         auto out = ::tyloi::cuda::empty({1, gpu.size(1), count, gpu.size(3)}, gpu.options());
         const int blocks = int(std::min<int64_t>(65535, (out.numel() + 255) / 256));
 #define TYLOINFER_GATHER_EXCLUSIVE(W)                                                                                  \
@@ -666,14 +664,14 @@ void HotKvCache::reset() {
         exclusive() ? cold_control.data_ptr<int32_t>() : nullptr, int(mapping.numel()), int(keys.size(2)));
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
 }
-void HotKvCache::invalidate(const ::tyloi::DenseTensor& positions) {
+void HotKvCache::invalidate(const tensor::DenseTensor& positions) {
     if (!defined() || !positions.numel())
         return;
     if (!(positions.is_cuda() && positions.is_contiguous() &&
-          (positions.scalar_type() == ::tyloi::kInt32 || positions.scalar_type() == ::tyloi::kInt64)))
+          (positions.scalar_type() == tensor::kInt32 || positions.scalar_type() == tensor::kInt64)))
         throw std::runtime_error("invalid KV update positions");
     const int blocks = int(std::min<int64_t>(65535, (positions.numel() + 255) / 256));
-    if (positions.scalar_type() == ::tyloi::kInt64)
+    if (positions.scalar_type() == tensor::kInt64)
         invalidate_rows<<<blocks, 256, 0, mfq_current_cuda_stream()>>>(
             positions.data_ptr<int64_t>(), positions.numel(), mapping.data_ptr<int32_t>(), slot_ids.data_ptr<int32_t>(),
             reinterpret_cast<Stamp*>(epochs.data_ptr()), int(mapping.numel()));
@@ -683,13 +681,13 @@ void HotKvCache::invalidate(const ::tyloi::DenseTensor& positions) {
             reinterpret_cast<Stamp*>(epochs.data_ptr()), int(mapping.numel()));
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
-void HotKvCache::publish(const ::tyloi::DenseTensor& source_keys, const ::tyloi::DenseTensor& source_values,
-                         const ::tyloi::DenseTensor& positions) {
+void HotKvCache::publish(const tensor::DenseTensor& source_keys, const tensor::DenseTensor& source_values,
+                         const tensor::DenseTensor& positions) {
     if (!defined() || !positions.numel())
         return;
     if (!(source_keys.is_contiguous() && source_values.is_contiguous()))
         throw std::runtime_error("resident KV publication source must be contiguous");
-    auto indices = positions.to(::tyloi::kInt64).contiguous();
+    auto indices = positions.to(tensor::kInt64).contiguous();
     invalidate(indices);
     const int grid = int((std::min<int64_t>(indices.numel(), keys.size(2)) + 3) / 4);
 #define TYLOINFER_PUBLISH_KV(Word)                                                                                     \
@@ -709,8 +707,8 @@ void HotKvCache::publish(const ::tyloi::DenseTensor& source_keys, const ::tyloi:
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void HotKvCache::prepare(const ::tyloi::DenseTensor& source_keys, const ::tyloi::DenseTensor& source_values,
-                         const ::tyloi::DenseTensor& selected, const ::tyloi::DenseTensor& positions, int64_t columns,
+void HotKvCache::prepare(const tensor::DenseTensor& source_keys, const tensor::DenseTensor& source_values,
+                         const tensor::DenseTensor& selected, const tensor::DenseTensor& positions, int64_t columns,
                          bool skip_small_prefix, bool epoch_ready) {
     if (!defined())
         return;
@@ -718,8 +716,8 @@ void HotKvCache::prepare(const ::tyloi::DenseTensor& source_keys, const ::tyloi:
           source_keys.size(2) == mapping.numel() && source_keys.scalar_type() == keys.scalar_type() &&
           source_values.scalar_type() == values.scalar_type()))
         throw std::runtime_error("resident KV source geometry mismatch");
-    auto indices = selected.defined() ? selected.to(::tyloi::kInt32).contiguous() : ::tyloi::DenseTensor{};
-    auto boundaries = positions.defined() ? positions.to(::tyloi::kInt64).contiguous() : ::tyloi::DenseTensor{};
+    auto indices = selected.defined() ? selected.to(tensor::kInt32).contiguous() : tensor::DenseTensor{};
+    auto boundaries = positions.defined() ? positions.to(tensor::kInt64).contiguous() : tensor::DenseTensor{};
     const auto count = indices.defined() ? indices.numel() : columns;
     if (!(count > 0 && columns <= mapping.numel() &&
           (!indices.defined() || (indices.size(0) == 1 && indices.dim() == 3))))

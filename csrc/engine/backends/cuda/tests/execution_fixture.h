@@ -9,7 +9,7 @@
 #include "engine/weights/memory.h"
 
 struct TestExecution {
-    tyloi::Device device{tyloi::kCUDA, mfq_current_cuda_device()};
+    tyloi::tensor::Device device{tyloi::tensor::kCUDA, mfq_current_cuda_device()};
     tyloi::cuda::Executor executor{{}, device.index};
     std::unique_ptr<tyloi::Executor::Scope> scope = executor.enter();
     tyloi::engine::SessionCache sessions{{}, {}};

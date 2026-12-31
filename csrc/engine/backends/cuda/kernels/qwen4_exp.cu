@@ -1,5 +1,4 @@
 #include "qwen4_raw.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cub/block/block_scan.cuh>
@@ -277,7 +276,7 @@ __device__ void merge_selected_tokens(const float* source, const int64_t* ids, i
 template <bool Blocks, int Items = 16>
 __global__ void live_topk_blocks_kernel(const float* source, const int64_t* ids, float* output, int64_t* out_ids,
                                         const int64_t* positions, int columns, int pools, int pool, int count,
-                                        int stage, bool compact, int32_t* selected, int budget) {
+                                        int stage, int32_t* selected, int budget) {
     constexpr int tile = 4096;
     extern __shared__ __align__(16) unsigned char temporary[];
     const int row = blockIdx.y, begin = int(blockIdx.x) * tile, tiles = int((int64_t(columns) + tile - 1) / tile);
@@ -318,20 +317,20 @@ __global__ void live_topk_blocks_kernel(const float* source, const int64_t* ids,
             else
                 live_topk_threshold_short<8>(source, ids, output, out_ids, row, columns, begin, available, pools, count,
                                              out, temporary, selected != nullptr);
-        } else if (compact && available <= 256)
+        } else if (available <= 256)
             live_topk_sort<1>(source, ids, output, out_ids, row, columns, begin, live, pools, count, out, temporary,
                               selected != nullptr);
-        else if (compact && available <= 512)
+        else if (available <= 512)
             live_topk_sort<2>(source, ids, output, out_ids, row, columns, begin, live, pools, count, out, temporary,
                               selected != nullptr);
-        else if (selected && compact && available <= 4 * 256)
+        else if (selected && available <= 4 * 256)
             merge_selected_tokens<4>(source, ids, int64_t(row) * columns, available, count, temporary);
-        else if (selected && compact && available <= 6 * 256)
+        else if (selected && available <= 6 * 256)
             merge_selected_tokens<6>(source, ids, int64_t(row) * columns, available, count, temporary);
-        else if (compact && available <= 1024)
+        else if (available <= 1024)
             live_topk_sort<4>(source, ids, output, out_ids, row, columns, begin, live, pools, count, out, temporary,
                               selected != nullptr);
-        else if (compact && available <= 2048)
+        else if (available <= 2048)
             live_topk_sort<8>(source, ids, output, out_ids, row, columns, begin, live, pools, count, out, temporary,
                               selected != nullptr);
         else
@@ -448,14 +447,6 @@ void post_t(const void* b, const void* r, const void* i, void* o, int64_t count,
     gated_residual_post_kernel<B, R, I><<<int((count + 255) / 256), 256, 0, stream>>>(
         static_cast<const B*>(b), static_cast<const R*>(r), static_cast<const I*>(i), static_cast<O*>(o), count, hidden,
         streams);
-    constexpr int type_flags =
-        (std::is_same_v<B, float> ? 4 : 0) | (std::is_same_v<R, float> ? 2 : 0) | (std::is_same_v<I, float> ? 1 : 0);
-    if (dispatch_trace::enabled())
-        dispatch_trace::record(stream, "gr_residual_post",
-                               reinterpret_cast<const void*>(gated_residual_post_kernel<B, R, I>),
-                               "M=" + std::to_string(count / (int64_t(hidden) * streams)) +
-                                   " hidden=" + std::to_string(hidden) + " streams=" + std::to_string(streams) +
-                                   " type_flags=" + std::to_string(type_flags) + " inplace=" + std::to_string(o == r));
 }
 void post(const void* b, const void* r, const void* i, void* o, int64_t count, int hidden, int streams, NumericType bt,
           NumericType rt, NumericType it, cudaStream_t stream) {
@@ -560,15 +551,15 @@ void selected_blocks(const int64_t* ids, const int64_t* positions, int32_t* sele
     selected_blocks_from_ids<<<unsigned(rows), 256, 0, stream>>>(ids, positions, selected, pool, count, budget);
 }
 void live_topk(const float* keys, const int64_t* ids, float* out, int64_t* out_ids, const int64_t* positions, int rows,
-               int columns, int pools, int pool, int count, int stage, bool compact, int32_t* selected, int budget,
+               int columns, int pools, int pool, int count, int stage, int32_t* selected, int budget,
                bool blocks, cudaStream_t stream) {
     const int tiles = int((int64_t(columns) + 4095) / 4096);
     const auto sort_bytes =
         blocks                       ? std::size_t(0)
-        : compact && columns <= 1024 ? sizeof(cub::BlockRadixSort<float, 256, 4, int32_t>::TempStorage)
-        : compact && columns <= 2048 ? sizeof(cub::BlockRadixSort<float, 256, 8, int32_t>::TempStorage)
+        : columns <= 1024 ? sizeof(cub::BlockRadixSort<float, 256, 4, int32_t>::TempStorage)
+        : columns <= 2048 ? sizeof(cub::BlockRadixSort<float, 256, 8, int32_t>::TempStorage)
                                      : sizeof(cub::BlockRadixSort<float, 256, 16, int32_t>::TempStorage);
-    const auto merge_bytes = selected && !blocks && compact && tiles == 1
+    const auto merge_bytes = selected && !blocks && tiles == 1
                                  ? sizeof(cub::BlockMergeSort<uint32_t, 256, 6, int32_t>::TempStorage)
                                  : 0;
     const auto bytes = std::max({sort_bytes, merge_bytes, blocks ? std::size_t(8192) : std::size_t(0),
@@ -576,18 +567,8 @@ void live_topk(const float* keys, const int64_t* ids, float* out, int64_t* out_i
     const auto launch = [&]<bool Blocks, int Items = 16>() {
         live_topk_blocks_kernel<Blocks, Items>
             <<<dim3(tiles, rows), 256, bytes, stream>>>(keys, ids, out, out_ids, positions, columns, pools, pool, count,
-                                                        stage, compact, tiles == 1 ? selected : nullptr, budget);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(
-                stream, "qsa_live_topk", reinterpret_cast<const void*>(live_topk_blocks_kernel<Blocks, Items>),
-                "M=" + std::to_string(rows) + " candidate_columns=" + std::to_string(columns) +
-                    " count=" + std::to_string(count) + " selection_fused=" + std::to_string(tiles == 1 && selected) +
-                    " block_output=" + std::to_string(Blocks) + " selection_algorithm=" +
-                    std::string(Blocks        ? "radix_threshold"
-                                : merge_bytes ? "stable_merge_or_radix"
-                                              : "radix_sort") +
-                    " minimum_sort_items=" + std::to_string(compact ? 1 : 16) +
-                    " shared_bytes=" + std::to_string(bytes));
+                                                        stage, tiles == 1 ? selected : nullptr, budget);
+
     };
     if (blocks) {
         if (columns <= 256)

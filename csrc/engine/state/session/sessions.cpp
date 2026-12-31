@@ -28,11 +28,11 @@ SessionRestore Sessions::restore_best(models::State& state, Executor& executor, 
                             media);
 }
 
-Tensor restore(models::State& state, TextSessionState held, Executor& executor, Residency& weights,
-               engine::Budget& budget, models::Mtp* mtp) {
+tensor::Tensor restore(models::State& state, TextSessionState held, Executor& executor, Residency& weights,
+                       engine::Budget& budget, models::Mtp* mtp) {
     std::unique_ptr<models::Restore> target, predictor;
     const auto dense_checkpoint = weights.dense_bytes_borrowed();
-    std::vector<std::pair<Device, std::size_t>> growth;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth;
     try {
         if (mtp) {
             if (!state.predictor || !state.predictor->belongs_to(*mtp) ||
@@ -76,7 +76,7 @@ Tensor restore(models::State& state, TextSessionState held, Executor& executor, 
         }
         executor.submit(roots);
         executor.drain();
-        auto hidden = predictor ? predictor->target_hidden() : Tensor{};
+        auto hidden = predictor ? predictor->target_hidden() : tensor::Tensor{};
         if (mtp && !hidden)
             hidden = held.mtp->last_target_hidden;
         target->publish();

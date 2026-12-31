@@ -18,7 +18,7 @@ void ck(cudaError_t e) {
     if (e != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(e));
 }
-void same(const DenseTensor& a, const DenseTensor& b, int c, int step, int output) {
+void same(const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b, int c, int step, int output) {
     auto x = a.cpu(), y = b.cpu();
     if (x.nbytes() != y.nbytes() || std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes())) {
         std::size_t changed = 0, first = x.nbytes();
@@ -29,7 +29,7 @@ void same(const DenseTensor& a, const DenseTensor& b, int c, int step, int outpu
             }
         double error = 0, magnitude = 0;
         if (output >= 0 && x.numel() == y.numel()) {
-            const auto xf = x.to(kFloat32), yf = y.to(kFloat32);
+            const auto xf = x.to(tyloi::tensor::kFloat32), yf = y.to(tyloi::tensor::kFloat32);
             for (std::int64_t i = 0; i < xf.numel(); ++i) {
                 if (!std::isfinite(xf.data_ptr<float>()[i]) || !std::isfinite(yf.data_ptr<float>()[i]))
                     throw std::runtime_error("eager/replay produced nonfinite projection output");
@@ -38,7 +38,7 @@ void same(const DenseTensor& a, const DenseTensor& b, int c, int step, int outpu
             }
             // Eager autotuning can choose separate projections while capture
             // batches them. Their FP32 reductions can differ by a few ULPs.
-            if (x.scalar_type() == kFloat32 &&
+            if (x.scalar_type() == tyloi::tensor::kFloat32 &&
                 error <= 8 * std::numeric_limits<float>::epsilon() * std::max(1., magnitude))
                 return;
         }
@@ -68,7 +68,9 @@ int main(int argc, char** argv) try {
     int checks = 0;
     for (int c = 0; c < 10; ++c) {
         const int width = c == 5 ? 1024 : 2048, tokens = c == 3 ? 2 : c == 4 ? 4 : 1;
-        const auto dtype = c == 2 ? kFloat16 : c == 9 ? kBFloat16 : kFloat32;
+        const auto dtype = c == 2   ? tyloi::tensor::kFloat16
+                           : c == 9 ? tyloi::tensor::kBFloat16
+                                    : tyloi::tensor::kFloat32;
         std::vector<int> rows{8192, 4096, 32, 32};
         if (c == 1)
             std::rotate(rows.begin(), rows.begin() + 2, rows.end());
@@ -76,14 +78,16 @@ int main(int argc, char** argv) try {
             rows.pop_back();
         if (c == 7)
             rows[3] = 33;
-        std::vector<GgmlQuantizedTensor> weights;
+        std::vector<tyloi::encoding::GgmlQuantizedTensor> weights;
         for (size_t j = 0; j < rows.size(); ++j) {
-            GgmlQuantizedTensor w;
+            tyloi::encoding::GgmlQuantizedTensor w;
             w.out = rows[j];
             w.neuron_len = width;
             w.type = c == 8 && j == 3 ? GGML_TYPE_Q4_0 : GGML_TYPE_Q8_0;
             w.row_bytes = ggml_row_size(w.type, width);
-            auto host = cuda::empty({int64_t(w.out * w.row_bytes)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+            auto host =
+                cuda::empty({int64_t(w.out * w.row_bytes)},
+                            tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
             const int block = w.type == GGML_TYPE_Q8_0 ? 34 : 18;
             auto* data = host.data_ptr<unsigned char>();
             for (size_t i = 0; i < host.nbytes(); i += block) {
@@ -92,15 +96,17 @@ int main(int argc, char** argv) try {
                 for (int k = 2; k < block; ++k)
                     data[i + k] = static_cast<unsigned char>((i * 13 + k * 17 + j * 7) % 255);
             }
-            w.packed = host.to(kCUDA);
+            w.packed = host.to(tyloi::tensor::kCUDA);
             weights.push_back(std::move(w));
         }
-        auto input = cuda::empty({1, tokens, width}, TensorOptions{}.device(kCUDA).dtype(dtype));
+        auto input =
+            cuda::empty({1, tokens, width}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(dtype));
         auto refresh = [&](int step) {
-            auto host = cuda::empty(input.sizes(), input.options().device(kCPU).dtype(kFloat32));
+            auto host =
+                cuda::empty(input.sizes(), input.options().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
             for (int64_t i = 0; i < host.numel(); ++i)
                 host.data_ptr<float>()[i] = std::sin(float(i) * .127f + float(step)) * (step == 3 ? 50.f : 1.f);
-            input.copy_(host.to(dtype).to(kCUDA));
+            input.copy_(host.to(dtype).to(tyloi::tensor::kCUDA));
         };
         auto run = [&](g::ProjectionInput& packet) {
             packet = g::prepare_input(weights, input);
@@ -112,12 +118,6 @@ int main(int argc, char** argv) try {
         g::ProjectionInput packet;
         auto output = run(packet);
         ck(cudaStreamSynchronize(stream));
-        const auto dot = (directory / ("dispatch-" + std::to_string(c) + ".dot")).string();
-#ifdef _WIN32
-        _putenv_s("TYLOINFER_NATIVE_CUDA_GRAPH_DOT", dot.c_str());
-#else
-        setenv("TYLOINFER_NATIVE_CUDA_GRAPH_DOT", dot.c_str(), 1);
-#endif
         output.clear();
         packet = {};
         graph.capture_begin();
@@ -135,7 +135,7 @@ int main(int argc, char** argv) try {
                 same(output[i], eager[i], c, step, int(i));
                 ++checks;
             }
-            auto save = [&](const DenseTensor& tensor) {
+            auto save = [&](const tyloi::tensor::DenseTensor& tensor) {
                 auto cpu = tensor.cpu();
                 bytes.write(static_cast<const char*>(cpu.data_ptr()), cpu.nbytes());
             };

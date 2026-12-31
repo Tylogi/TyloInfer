@@ -6,7 +6,7 @@
 
 namespace tyloi::cuda::test {
 
-inline bool same_host_tensor(const DenseTensor& a, const DenseTensor& b) {
+inline bool same_host_tensor(const tensor::DenseTensor& a, const tensor::DenseTensor& b) {
     if (!a.is_cpu() || !b.is_cpu() || !a.is_contiguous() || !b.is_contiguous() || a.sizes() != b.sizes() ||
         a.scalar_type() != b.scalar_type() || a.nbytes() != b.nbytes())
         return false;

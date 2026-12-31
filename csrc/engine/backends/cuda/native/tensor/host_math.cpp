@@ -7,11 +7,11 @@ namespace tyloi::cuda::host {
 using namespace native_ops_detail;
 namespace {
 
-void require_host(const DenseTensor& input) {
+void require_host(const tensor::DenseTensor& input) {
     input.require_dense();
     if (!input.is_cpu())
         throw std::invalid_argument("host operation requires a CPU tensor");
-    if (input.scalar_type() == kFloat8E4M3FN)
+    if (input.scalar_type() == tensor::kFloat8E4M3FN)
         throw std::invalid_argument("host numeric operation does not support FP8");
 }
 
@@ -161,7 +161,8 @@ template <typename T> T unary_value(T x, int op, T a, T b) {
 }
 
 template <typename T>
-void binary_values(const TensorView& out, const TensorView& a, const TensorView& b, std::int64_t count, int op) {
+void binary_values(const tensor::TensorView& out, const tensor::TensorView& a, const tensor::TensorView& b,
+                   std::int64_t count, int op) {
     for (std::int64_t i = 0; i < count; ++i) {
         const auto x = load<T>(pointer(a, offset(a, i)), a.scalar_type);
         const auto y = load<T>(pointer(b, offset(b, i)), b.scalar_type);
@@ -179,9 +180,9 @@ void binary_values(const TensorView& out, const TensorView& a, const TensorView&
     }
 }
 
-std::int64_t slice_base(const TensorView& input, const TensorView& output, std::int64_t linear, std::size_t axis,
-                        bool keep) {
-    std::array<std::int64_t, kMaximumTensorRank> coordinates{};
+std::int64_t slice_base(const tensor::TensorView& input, const tensor::TensorView& output, std::int64_t linear,
+                        std::size_t axis, bool keep) {
+    std::array<std::int64_t, tensor::kMaximumTensorRank> coordinates{};
     for (std::size_t reverse = output.rank; reverse > 0; --reverse) {
         const auto d = reverse - 1;
         coordinates[d] = linear % output.sizes[d];
@@ -198,8 +199,8 @@ std::int64_t slice_base(const TensorView& input, const TensorView& output, std::
 }
 
 template <typename T>
-void reduce_values(const TensorView& in, const TensorView& out, std::int64_t count, std::size_t axis, bool keep,
-                   int op) {
+void reduce_values(const tensor::TensorView& in, const tensor::TensorView& out, std::int64_t count, std::size_t axis,
+                   bool keep, int op) {
     for (std::int64_t i = 0; i < count; ++i) {
         const auto base = slice_base(in, out, i, axis, keep);
         T acc = (op == 2 || op == 3) ? std::numeric_limits<T>::lowest() : T(0);
@@ -236,8 +237,8 @@ void reduce_values(const TensorView& in, const TensorView& out, std::int64_t cou
 }
 
 template <typename T>
-void softmax_values(const TensorView& in, const TensorView& out, std::int64_t rows, std::size_t axis) {
-    TensorView reduced = out;
+void softmax_values(const tensor::TensorView& in, const tensor::TensorView& out, std::int64_t rows, std::size_t axis) {
+    tensor::TensorView reduced = out;
     reduced.sizes[axis] = 1;
     for (std::int64_t row = 0; row < rows; ++row) {
         const auto src = slice_base(in, reduced, row, axis, true);
@@ -258,10 +259,10 @@ void softmax_values(const TensorView& in, const TensorView& out, std::int64_t ro
 }
 } // namespace
 
-DenseTensor unary(const DenseTensor& input, int op, double first, double second) {
+tensor::DenseTensor unary(const tensor::DenseTensor& input, int op, double first, double second) {
     require_host(input);
     const bool boolean = op == 8 || op == 25 || op == 26;
-    auto output = empty(input.sizes(), input.options().dtype(boolean ? kBool : input.scalar_type()));
+    auto output = empty(input.sizes(), input.options().dtype(boolean ? tensor::kBool : input.scalar_type()));
     const auto in = input.view_descriptor(), out = output.view_descriptor();
     for (std::int64_t i = 0; i < input.numel(); ++i) {
         const auto* src = pointer(in, offset(in, i));
@@ -305,7 +306,7 @@ DenseTensor unary(const DenseTensor& input, int op, double first, double second)
                 store(dst, out.scalar_type, rem);
             } else
                 throw std::invalid_argument("unsupported host integer unary operation");
-        } else if (in.scalar_type == kFloat64) {
+        } else if (in.scalar_type == tensor::kFloat64) {
             const auto x = load<double>(src, in.scalar_type);
             if (boolean)
                 store(dst, out.scalar_type, op == 8 ? x == 0 : op == 25 ? std::isfinite(x) : std::isinf(x) && x < 0);
@@ -322,30 +323,30 @@ DenseTensor unary(const DenseTensor& input, int op, double first, double second)
     return output;
 }
 
-DenseTensor binary(const DenseTensor& left, const DenseTensor& right, int op) {
+tensor::DenseTensor binary(const tensor::DenseTensor& left, const tensor::DenseTensor& right, int op) {
     require_host(left);
     require_host(right);
     if (left.device() != right.device())
         throw std::invalid_argument("host binary device mismatch");
     const auto type = promote(left.scalar_type(), right.scalar_type());
     const auto shape = broadcast_shape(left, right);
-    auto output = empty(shape, left.options().dtype(comparison(op) ? kBool : type));
+    auto output = empty(shape, left.options().dtype(comparison(op) ? tensor::kBool : type));
     const auto promoted_left = left.scalar_type() == type ? left : left.to(type);
     const auto promoted_right = right.scalar_type() == type ? right : right.to(type);
     const auto a = align_for_broadcast(promoted_left, shape), b = align_for_broadcast(promoted_right, shape),
                out = output.view_descriptor();
     if (!floating(type))
         binary_values<std::int64_t>(out, a, b, output.numel(), op);
-    else if (type == kFloat64)
+    else if (type == tensor::kFloat64)
         binary_values<double>(out, a, b, output.numel(), op);
     else
         binary_values<float>(out, a, b, output.numel(), op);
     return output;
 }
 
-DenseTensor scalar(const DenseTensor& input, double value, int op, bool scalar_first) {
+tensor::DenseTensor scalar(const tensor::DenseTensor& input, double value, int op, bool scalar_first) {
     require_host(input);
-    auto output = empty(input.sizes(), input.options().dtype(comparison(op) ? kBool : input.scalar_type()));
+    auto output = empty(input.sizes(), input.options().dtype(comparison(op) ? tensor::kBool : input.scalar_type()));
     const auto in = input.view_descriptor(), out = output.view_descriptor();
     for (std::int64_t i = 0; i < input.numel(); ++i) {
         const auto* src = pointer(in, offset(in, i));
@@ -365,7 +366,7 @@ DenseTensor scalar(const DenseTensor& input, double value, int op, bool scalar_f
                 store(dst, out.scalar_type, arithmetic(a, b, op));
         } else if (!floating(in.scalar_type)) {
             throw std::invalid_argument("integer arithmetic requires a representable integer scalar");
-        } else if (in.scalar_type == kFloat64) {
+        } else if (in.scalar_type == tensor::kFloat64) {
             const auto x = load<double>(src, in.scalar_type), a = scalar_first ? value : x,
                        b = scalar_first ? x : value;
             if (comparison(op))
@@ -388,7 +389,7 @@ DenseTensor scalar(const DenseTensor& input, double value, int op, bool scalar_f
     return output;
 }
 
-DenseTensor reduce(const DenseTensor& input, std::int64_t dimension, bool keep, int op) {
+tensor::DenseTensor reduce(const tensor::DenseTensor& input, std::int64_t dimension, bool keep, int op) {
     require_host(input);
     if (input.dim() == 0 || op < 0 || op > 5 || (op == 1 && !floating(input.scalar_type()))) {
         throw std::invalid_argument("invalid host reduction");
@@ -402,20 +403,21 @@ DenseTensor reduce(const DenseTensor& input, std::int64_t dimension, bool keep, 
     else
         shape.erase(shape.begin() + static_cast<std::ptrdiff_t>(axis));
     const auto type = op == 3 || (op == 0 && !floating(input.scalar_type()))
-                          ? kInt64
-                          : (op == 4 || op == 5 ? kBool : input.scalar_type());
+                          ? tensor::kInt64
+                          : (op == 4 || op == 5 ? tensor::kBool : input.scalar_type());
     auto output = empty(shape, input.options().dtype(type));
     const auto in = input.view_descriptor(), out = output.view_descriptor();
     if (!floating(input.scalar_type()))
         reduce_values<std::int64_t>(in, out, output.numel(), axis, keep, op);
-    else if (input.scalar_type() == kFloat64)
+    else if (input.scalar_type() == tensor::kFloat64)
         reduce_values<double>(in, out, output.numel(), axis, keep, op);
     else
         reduce_values<float>(in, out, output.numel(), axis, keep, op);
     return output;
 }
 
-DenseTensor where(const DenseTensor& condition, const DenseTensor& yes, const DenseTensor& no) {
+tensor::DenseTensor where(const tensor::DenseTensor& condition, const tensor::DenseTensor& yes,
+                          const tensor::DenseTensor& no) {
     require_host(condition);
     require_host(yes);
     require_host(no);
@@ -434,7 +436,7 @@ DenseTensor where(const DenseTensor& condition, const DenseTensor& yes, const De
         const auto* value = pointer(src, offset(src, i));
         if (!floating(type))
             store(pointer(out, i), type, load<std::int64_t>(value, src.scalar_type));
-        else if (type == kFloat64)
+        else if (type == tensor::kFloat64)
             store(pointer(out, i), type, load<double>(value, src.scalar_type));
         else
             store(pointer(out, i), type, load<float>(value, src.scalar_type));
@@ -442,7 +444,7 @@ DenseTensor where(const DenseTensor& condition, const DenseTensor& yes, const De
     return output;
 }
 
-DenseTensor softmax(const DenseTensor& input, std::int64_t dimension) {
+tensor::DenseTensor softmax(const tensor::DenseTensor& input, std::int64_t dimension) {
     require_host(input);
     if (!floating(input.scalar_type()))
         throw std::invalid_argument("host softmax requires floating dtype");
@@ -452,7 +454,7 @@ DenseTensor softmax(const DenseTensor& input, std::int64_t dimension) {
     if (extent == 0)
         return output;
     const auto in = input.view_descriptor(), out = output.view_descriptor();
-    if (input.scalar_type() == kFloat64)
+    if (input.scalar_type() == tensor::kFloat64)
         softmax_values<double>(in, out, input.numel() / extent, axis);
     else
         softmax_values<float>(in, out, input.numel() / extent, axis);

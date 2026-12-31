@@ -17,7 +17,6 @@ namespace mfq::cuda {
 
 struct CudaDecodeGraphConfig {
     bool enabled = true;
-    bool trace = false;
     std::int32_t minimum_generation_tokens = 16;
 };
 

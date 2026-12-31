@@ -8,7 +8,6 @@
 #include "engine/backends/cuda/kernels/projection/gguf/dot/whole_affine_k.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/routes/rows.cuh"
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
 #include <type_traits>
@@ -182,11 +181,6 @@ bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t str
         launch_dependent(kernel, dim3(unsigned((rows - 1) / Tile + 1), cuda::route_grid_y<Capacity>(tokens, routes)),
                          256, shared, stream, addresses, stride, experts, rows, columns, ids, groups,
                          static_cast<const block_q8_1*>(input), output, preserve_missing);
-        if (cuda::dispatch_trace::enabled())
-            cuda::dispatch_trace::record(stream, "qwen4_package_down", reinterpret_cast<const void*>(kernel),
-                                         "M=" + std::to_string(tokens) + " tile=" + std::to_string(Capacity) +
-                                             " format=" + std::to_string(Format) +
-                                             " single_pass=" + std::to_string(single));
         return true;
     };
     const auto extent = [&]<int Format>() {

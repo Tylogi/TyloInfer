@@ -28,10 +28,10 @@
 
 namespace tyloi::cuda::test {
 
-void verify_routed_transfer_chain(const std::shared_ptr<TqTable>& table, Executor& executor) {
+void verify_routed_transfer_chain(const std::shared_ptr<encoding::TqTable>& table, Executor& executor) {
     using namespace resident_overlap_detail;
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     std::vector<std::array<int, 3>> formats{{0, 0, 0}, {0, 1, 0}, {1, 1, 1}};
     for (const auto& format : formats) {
         std::weak_ptr<weights::RoutedExpertCache> lifetime;
@@ -47,15 +47,17 @@ void verify_routed_transfer_chain(const std::shared_ptr<TqTable>& table, Executo
             for (const auto& weight : {gate_up[0], gate_up[1], down})
                 budget += weights::routed_upload_stride(weights::expert_images(weight, device)->bytes(0));
             auto input = cuda::full({tokens, width}, .0125, options);
-            auto first_ids = cuda::zeros({tokens, 1}, options.dtype(kInt32));
+            auto first_ids = cuda::zeros({tokens, 1}, options.dtype(tensor::kInt32));
             auto second_ids = first_ids.clone();
-            auto scores = cuda::full({tokens, 1}, .3, options.dtype(kFloat32));
+            auto scores = cuda::full({tokens, 1}, .3, options.dtype(tensor::kFloat32));
             auto output = cuda::empty_like(input);
-            const auto layer = [&](const DenseTensor& value, const DenseTensor& ids, int visit) {
+            const auto layer = [&](const tensor::DenseTensor& value, const tensor::DenseTensor& ids, int visit) {
                 auto pairs = ::tyloi::ops::routed_activated_pairs(
                     gate_up, down, ids, value,
-                    [](const DenseTensor& gate, const DenseTensor& up) { return cuda::silu(gate) * up; }, 0, tokens,
-                    visit, 2);
+                    [](const tensor::DenseTensor& gate, const tensor::DenseTensor& up) {
+                        return cuda::silu(gate) * up;
+                    },
+                    0, tokens, visit, 2);
                 require(pairs.defined(), "transfer chain did not use public routed projections");
                 return moe_weighted_reduce_cuda(pairs, scores);
             };

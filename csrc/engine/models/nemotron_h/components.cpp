@@ -1,15 +1,23 @@
-#include "engine/models/nemotron_h/components.h"
-
+#include "engine/models/common/mtp.h"
+#include "engine/models/nemotron_h/vision.h"
 #include "engine/models/source/model_config.h"
 #include "engine/models/nemotron_h/forward.h"
 #include "engine/models/nemotron_h/mtp.h"
 #include "engine/models/nemotron_h/state.h"
 #include "engine/models/load.h"
 
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace tyloi::cuda::nemotron_h {
+
+struct Components {
+    std::optional<Vision> vision;
+    std::unique_ptr<tyloi::models::Mtp> mtp;
+};
 
 Model::Model() = default;
 Model::~Model() = default;
@@ -18,7 +26,7 @@ Model& Model::operator=(Model&&) noexcept = default;
 
 tyloi::models::Info Model::info() const { return tyloi::models::model_info(metadata); }
 
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     const bool vision = parts && parts->vision.has_value();
     return {graph.architecture,
             graph.has_component("text"),
@@ -58,7 +66,7 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 }
 
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>& tokens,
-                                                            const MfqMultimodalInput& media,
+                                                            const engine::MultimodalInput& media,
                                                             tyloi::models::State& state_value) const {
     auto* state = dynamic_cast<State*>(&state_value);
     if (!state || !state->belongs_to(*this))
@@ -82,7 +90,7 @@ Components load_components(Model& model, const tyloi::weights::Loader& weights, 
         return result;
     if (!supports_speculation(model))
         throw std::runtime_error("invalid Nemotron-H predictor model");
-    auto predictor = Mtp::load_if_present(weights, model.config, model.embed);
+    auto predictor = Mtp::load_if_present(weights, model);
     if (!predictor)
         throw std::runtime_error("Nemotron-H graph declares the predictor component but the source has no MTP weights");
     result.mtp = std::make_unique<Mtp>(std::move(*predictor));
@@ -90,12 +98,14 @@ Components load_components(Model& model, const tyloi::weights::Loader& weights, 
 }
 
 void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
-          std::string_view definition, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          std::string_view definition, const tyloi::weights::Loader& weights, weights::LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options) {
     if (!options.cpu_offload_layers.empty())
         throw std::invalid_argument("Nemotron-H does not support --cpu-offload-layers");
     owner = std::make_unique<Model>(read(std::move(source), definition, options.context));
     auto* model = static_cast<Model*>(owner.get());
+    model->preallocate_kv = options.preallocate;
+    model->kv_quantization = options.kv_quantization;
     load(*model, weights, placement, options.gpu_layers, options.expert_parallel);
     model->parts = std::make_unique<Components>(
         load_components(*model, weights, options.optional_components, options.native_predictor));

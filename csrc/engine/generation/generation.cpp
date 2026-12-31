@@ -13,7 +13,7 @@
 #include "engine/models/common/mtp.h"
 #include "engine/models/input.h"
 #include "engine/models/session/snapshot.h"
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
 #include "engine/scheduler/request.h"
 #include "engine/models/source/model.h"
 #include "engine/state/session/sessions.h"
@@ -33,10 +33,6 @@ state::SessionRestore take_live_session(models::State& state, const state::Sessi
                                         std::size_t limit, const std::string& input_key, models::Mtp* mtp,
                                         std::span<const MediaSpan> media) {
     auto saved = std::exchange(state.live_session, std::nullopt);
-    if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
-        std::fprintf(stderr, "runtime_live_session retained=%d position=%lld tokens=%zu limit=%zu speculative=%d\n",
-                     int(saved.has_value()), static_cast<long long>(state.position()), saved ? saved->tokens.size() : 0,
-                     limit, int(mtp != nullptr));
     if (!saved || state.speculating() ||
         (mtp && (!state.predictor || !state.predictor->belongs_to(*mtp) ||
                  !mtp->session_boundary(state.position(), state.predictor->position()))) ||
@@ -48,14 +44,9 @@ state::SessionRestore take_live_session(models::State& state, const state::Sessi
 
 void retain_live_session(models::State& state, const state::Sessions& sessions, const std::string& session,
                          const std::vector<std::int64_t>& history, const std::string& input_key, models::Mtp* mtp,
-                         const Tensor& last_hidden, std::span<const MediaSpan> media) {
+                         const tensor::Tensor& last_hidden, std::span<const MediaSpan> media) {
     state.live_session.reset();
     const auto position = state.position();
-    if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
-        std::fprintf(stderr, "runtime_live_session action=save target=%lld predictor=%lld hidden=%d\n",
-                     static_cast<long long>(position),
-                     static_cast<long long>(mtp && state.predictor ? state.predictor->position() : -1),
-                     int(bool(last_hidden)));
     if (position <= 0 || std::uint64_t(position) > history.size() || state.speculating() ||
         (!media.empty() && media.front().begin >= static_cast<std::size_t>(position)) ||
         (mtp && (!state.predictor || !state.predictor->belongs_to(*mtp) || !last_hidden ||
@@ -79,17 +70,11 @@ double session_ms(SessionClock::time_point start, SessionClock::time_point end) 
     return std::chrono::duration<double, std::milli>(end - start).count();
 }
 
-bool trace_session_timing(const Config& config) {
-    const auto* level =
-        config.session_cache.trace ? environment_value("TYLOINFER_RUNTIME_TRACE_SESSION_CACHE") : nullptr;
-    return level && level[0] == '2' && level[1] == '\0';
-}
-
 } // namespace
 
 std::size_t save_session(models::State& state, state::Sessions& sessions, const std::string& session,
                          const std::vector<std::int64_t>& history, const std::string& input_key, models::Mtp* mtp,
-                         const Tensor& last_hidden, std::span<const MediaSpan> media, const char* timing_phase) {
+                         const tensor::Tensor& last_hidden, std::span<const MediaSpan> media) {
     const auto position = state.position();
     if (position <= 0 || static_cast<std::size_t>(position) > history.size())
         return 0;
@@ -99,7 +84,6 @@ std::size_t save_session(models::State& state, state::Sessions& sessions, const 
         return 0;
     if (!sessions.snapshot_enabled())
         return 0;
-    const auto started = timing_phase ? SessionClock::now() : SessionClock::time_point{};
     try {
         std::vector<std::int64_t> tokens(history.begin(), history.begin() + position);
         const bool host =
@@ -122,14 +106,7 @@ std::size_t save_session(models::State& state, state::Sessions& sessions, const 
                 saved.mtp = mtp->capture_session_state(*state.predictor, position, last_hidden);
             saved.bytes += saved.mtp->bytes;
         }
-        const auto captured = timing_phase ? SessionClock::now() : SessionClock::time_point{};
         sessions.store(session, std::move(saved));
-        if (timing_phase) {
-            const auto stored = SessionClock::now();
-            std::cerr << "runtime_session_timing action=save phase=" << timing_phase << " tokens=" << position
-                      << " capture_ms=" << session_ms(started, captured) << " store_ms=" << session_ms(captured, stored)
-                      << '\n';
-        }
         return static_cast<std::size_t>(position);
     } catch (const std::exception& error) {
         std::cerr << "runtime_session_cache action=skip error=" << error.what() << '\n';
@@ -154,16 +131,16 @@ struct Plain {
     InferenceOutput& output;
     const std::optional<models::Prepared>& prepared;
     int64_t chunk_size;
-    Tensor full_ids;
+    tensor::Tensor full_ids;
     Sampler sampler;
     bool penalties;
-    Tensor pending;
+    tensor::Tensor pending;
     std::int64_t pending_host = 0;
     bool graph_active = false;
     bool graph_prepared = false;
     bool dense_restore_pending = false;
 
-    Tensor project(const Tensor& hidden, bool capped) {
+    tensor::Tensor project(const tensor::Tensor& hidden, bool capped) {
         auto last = ops::contiguous(ops::select(hidden, 1, -1));
         return model.logits(last, capped);
     }
@@ -192,11 +169,6 @@ struct Plain {
         if (!output.stopped() && completes_prompt)
             pending = sample_logits(sampler, project(hidden, true), graph.counts, input.token_constraint);
         const auto ms = result.elapsed_ms;
-        if (config.decode_graph.trace)
-            std::cerr << "runtime_prefill_chunk offset=" << chunk.offset << " tokens=" << chunk.count
-                      << " layer_major=" << (result.mode == models::Prefill::Mode::layered)
-                      << " short_windows=" << (result.mode == models::Prefill::Mode::windows)
-                      << " compute_chunk=" << chunk_size << " elapsed_ms=" << ms << " timing=before_cache_restore\n";
         return ms;
     }
     int64_t first_token() {
@@ -233,7 +205,7 @@ struct Plain {
             models::Input model_input;
             model_input.ids = ops::reshape(pending, {1, 1});
             const std::vector<std::int64_t> host{pending_host};
-            model_input.host_ids = ops::reshape(ops::tensor(host, Device(kCPU)), {1, 1});
+            model_input.host_ids = ops::reshape(ops::tensor(host, tensor::Device(tensor::kCPU)), {1, 1});
             model_input.advance = true;
             budget.reserve(state.graph_exit_growth());
             auto policy = model_graph_policy(info, config.decode_graph.enabled);
@@ -270,7 +242,6 @@ struct Plain {
             if (restore_dense)
                 budget.restore_dense(config.device, state.growth(model_input, forward_options));
             reserve(model_input);
-            auto profile = config.profile_decode ? executor.profile("runtime.decode") : nullptr;
             auto hidden = info.streamed_weights ? engine::prefill(model, state, executor, weights, budget,
                                                                   forward_options, std::move(model_input), 1, output)
                                                       .hidden
@@ -280,8 +251,6 @@ struct Plain {
             pending =
                 sample_logits(sampler, project(hidden, !(sampler.greedy() && !penalties && !input.token_constraint)),
                               graph.counts, input.token_constraint);
-            if (profile)
-                profile->finish({pending});
             pending_host = ops::item(pending);
             return pending_host;
         }
@@ -351,10 +320,6 @@ struct Plain {
                     throw;
                 }
             }
-            if (config.decode_graph.trace)
-                std::cerr << "runtime_cuda_graph action=" << (hit ? "reuse" : "capture")
-                          << " requested_len=" << requested << " planned_len=" << planned
-                          << " captures=" << graph.captures << " reuses=" << graph.reuses << std::endl;
             graph_prepared = true;
         }
         if (!sampler.greedy())
@@ -368,7 +333,7 @@ struct Plain {
 
 struct Native {
     using Prepared = models::Prepared;
-    using Hidden = Tensor;
+    using Hidden = tensor::Tensor;
     models::CausalModel& model;
     models::State& state;
     tyloi::Executor& executor;
@@ -386,11 +351,6 @@ struct Native {
     std::size_t prefix_boundary = 0;
     std::optional<Prepared> prepared;
 
-    void trace_expert_cache(const char* boundary, bool wait = true) {
-        if (!config.trace_moe || std::uncaught_exceptions())
-            return;
-        weights.trace(boundary, wait, source);
-    }
     void reset() {
         state.live_session.reset();
         exit_unmanaged_graph(state, weights, budget);
@@ -404,7 +364,6 @@ struct Native {
         }
     }
     void release() {
-        trace_expert_cache("end");
         try {
             if (!state.live_session || std::uncaught_exceptions())
                 reset();
@@ -429,7 +388,8 @@ struct Native {
                 [&](std::int64_t count) {
                     auto demand = count == chunk_size ? workspace : state.prefill_workspace_bytes(count);
                     models::Input shape;
-                    shape.ids = ops::empty({1, count}, TensorOptions().device(kCPU).dtype(kInt64));
+                    shape.ids =
+                        ops::empty({1, count}, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kInt64));
                     for (const auto& [placement, bytes] : state.growth(shape, forward_options))
                         if (placement == config.device)
                             demand.ordinary = prefill_budget_add(demand.ordinary, bytes);
@@ -440,9 +400,6 @@ struct Native {
         }
         const double elapsed = session_ms(started, SessionClock::now());
         const double borrow_ms = weights.dense_bytes_borrowed() == borrowed ? 0.0 : elapsed;
-        if (trace_session_timing(config))
-            std::cerr << "runtime_session_timing action=prefill_plan tokens=" << rows << " compute_chunk=" << chunk_size
-                      << " ms=" << elapsed << " accounted_ms=" << borrow_ms << '\n';
         return {chunk_size, borrow_ms};
     }
     Generation plain(InferenceRequest& input, InferenceOutput& output, std::size_t reused, std::size_t stable) {
@@ -507,8 +464,8 @@ struct Native {
                 token = plain.advance();
         }
     }
-    Generation speculate(InferenceRequest& input, InferenceOutput& output, std::size_t reused, const Tensor& restored,
-                         Hidden* last_hidden) {
+    Generation speculate(InferenceRequest& input, InferenceOutput& output, std::size_t reused,
+                         const tensor::Tensor& restored, Hidden* last_hidden) {
         if (!predictor_execution)
             throw std::invalid_argument("predictor executor is unavailable");
         const auto [chunk_size, borrow_ms] = plan_prefill(input.prompt.size() - reused);
@@ -516,7 +473,7 @@ struct Native {
                                                 prepared && prepared->transformed());
         return generate_mtp(model, state, executor, *predictor_execution, weights, budget, source, mtp_state, input,
                             output, logical_chunk, chunk_size, borrow_ms, prepared ? &*prepared : nullptr, reused,
-                            restored, last_hidden, prefix_boundary, config.device, forward_options, config.profile_mtp,
+                            restored, last_hidden, prefix_boundary, config.device, forward_options,
                             config.decode_graph.enabled);
     }
 };
@@ -539,7 +496,6 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
                          plan.stable_prefix_tokens > 0 &&
                          (!cache_plan.session_id.empty() || session_cache.persistent_prefix_enabled());
     const bool use_mtp = mtp && needs_mtp(sampling);
-    const bool trace_timing = caching && trace_session_timing(ops.config);
     // Prefix restore leaves one prompt token to recover the next logits.
     // Recurrent models therefore need a checkpoint at that same boundary.
     const auto prefix_boundary = caching ? std::min(plan.stable_prefix_tokens, prompt.size() - 1) : 0;
@@ -547,7 +503,6 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     state::SessionRestore restored;
     bool continued = false;
     if (caching) {
-        const auto started = trace_timing ? SessionClock::now() : SessionClock::time_point{};
         const auto system = std::min(cache_plan.system_prefix_tokens, prefix_boundary);
         if (system && media.empty())
             session_cache.touch_prefix(std::span(prompt).first(system), input_key);
@@ -558,53 +513,38 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
             restored = session_cache.restore_best(state, ops.executor, ops.weights, ops.budget, use_mtp ? mtp : nullptr,
                                                   cache_plan.session_id, prompt, plan.stable_prefix_tokens, input_key,
                                                   {}, media);
-        if (trace_timing) {
-            const auto finished = SessionClock::now();
-            std::cerr << "runtime_session_timing action=restore requested_tokens=" << prompt.size()
-                      << " reused_tokens=" << restored.tokens << " ms=" << session_ms(started, finished) << '\n';
-        }
     }
-    const auto required = prepared ? prepared->required_prefix_tokens : 0;
-    require_cached_prefix(std::max(cache_plan.minimum_cached_tokens, required), restored.tokens);
+    require_cached_prefix(cache_plan.minimum_cached_tokens, restored.tokens);
     output.metrics.cached_tokens = restored.tokens;
     if (!continued && (restored.tokens || use_mtp))
         ops.graph.invalidate();
     if (!restored.tokens)
         ops.reset();
     std::vector<int64_t> history = prompt;
-    Tensor last_target_hidden;
+    tensor::Tensor last_target_hidden;
     std::size_t last_snapshot = 0;
-    const auto snapshot = [&](const char* phase) {
+    const auto snapshot = [&]() {
         const auto position = state.position();
         if (!caching || output.result.cancelled || static_cast<std::size_t>(position) == last_snapshot)
             return;
-        const auto saved =
-            save_session(state, session_cache, cache_plan.session_id, history, input_key, use_mtp ? mtp : nullptr,
-                         last_target_hidden, media, trace_timing ? phase : nullptr);
+        const auto saved = save_session(state, session_cache, cache_plan.session_id, history, input_key,
+                                        use_mtp ? mtp : nullptr, last_target_hidden, media);
         if (saved)
             last_snapshot = saved;
     };
     auto sequence =
         use_mtp ? ops.speculate(request, output, restored.tokens, restored.mtp_last_target_hidden, &last_target_hidden)
                 : ops.plain(request, output, restored.tokens, prefix_boundary);
-    bool traced_decode_boundary = false;
     while (auto step = sequence.next()) {
         auto& event = step.value;
         if (auto* progress = event ? std::get_if<PrefillProgress>(&*event) : nullptr;
             progress && progress->session_boundary && caching) {
-            snapshot(traced_decode_boundary ? "after_first_token" : "before_first_token");
+            snapshot();
         }
         if (auto* delta = event ? std::get_if<OutputDelta>(&*event) : nullptr) {
-            if (!traced_decode_boundary && !delta->token_ids.empty()) {
-                ops.trace_expert_cache("decode_begin", false);
-                traced_decode_boundary = true;
-            }
             history.insert(history.end(), delta->token_ids.begin(), delta->token_ids.end());
         }
         co_yield std::move(step);
-    }
-    if (traced_decode_boundary) {
-        ops.trace_expert_cache("decode_end", false);
     }
     // Flush parser-held text before a final session snapshot can copy or evict
     // a large cache. The scheduler's terminal finish remains idempotent and
@@ -614,7 +554,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         if (!tail.diffs.empty())
             co_yield std::move(tail);
     }
-    snapshot(traced_decode_boundary ? "after_first_token" : "finish_without_token");
+    snapshot();
     if (caching && !output.result.cancelled)
         retain_live_session(state, session_cache, cache_plan.session_id, history, input_key, use_mtp ? mtp : nullptr,
                             last_target_hidden, media);
@@ -643,7 +583,6 @@ Generation generate_request(Native& ops, InferenceRequest& request, InferenceOut
         ops.mtp_state.stats.available = true;
     }
     ExecutionCleanup cleanup{output.cleanup_failure, [&] { ops.release(); }};
-    ops.trace_expert_cache("begin");
     {
         auto sequence = generate_session(ops, request, output, plan);
         while (auto step = sequence.next())
@@ -662,9 +601,7 @@ Generation generate_prepared(Native ops, InferenceRequest& input, InferenceOutpu
         if (output.stopped())
             co_return;
         const auto elapsed = output.metrics.multimodal_ms;
-        // A missing video prefix must be reported before any visible progress.
-        if (!prepared->required_prefix_tokens)
-            co_yield PrefillProgress{{0, 0.0, elapsed, elapsed}};
+        co_yield PrefillProgress{{0, 0.0, elapsed, elapsed}};
     }
     if (output.stopped())
         co_return;
@@ -690,9 +627,9 @@ StepSequence<EventData> Engine::generate(const RequestId& id, Request& request) 
             throw std::logic_error("batch generation is unavailable");
         return batch_->generate(id, request.input, *request.output);
     }
-    return generate_prepared(Native{*model_, *request.state, *executor_, *budget_, *graph_, executor_->residency(), model_info_,
-                                    config_, forward_options_, source_.get(), *cache_, mtp_state_, model_->predictor(),
-                                    predictor_execution_.get()},
+    return generate_prepared(Native{*model_, *request.state, *executor_, *budget_, *graph_, executor_->residency(),
+                                    model_info_, config_, forward_options_, source_.get(), *cache_, mtp_state_,
+                                    model_->predictor(), predictor_execution_.get()},
                              request.input, *request.output);
 }
 

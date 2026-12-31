@@ -9,7 +9,8 @@ import { readLoadContext, saveLoadContext } from './loadContextDefaults';
 import { setApiBaseUrl } from '../../api/client';
 import { modelsApi } from '../../api/models';
 import { runtimeApi } from '../../api/runtime';
-import type { ModelArtifact, ModelCacheProfile, RuntimeStatus } from '@contracts/api';
+import type { ModelArtifact, RuntimeStatus } from '@contracts/api';
+import type { CacheProfile, LoadPlan } from '@contracts/api/native';
 
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (zh: string) => zh }),
@@ -24,6 +25,13 @@ beforeEach(() => {
     model_overrides: {},
     fallback_context_size: 32768,
   });
+  vi.spyOn(modelsApi, 'loadPlan').mockImplementation((_id, options = {}) =>
+    Promise.resolve({
+      ...nativePlan,
+      contextSize: options.contextSize ?? nativePlan.contextSize,
+      settings: options,
+    }),
+  );
 });
 interface FormProps {
   models?: ModelArtifact[];
@@ -189,7 +197,7 @@ const model: ModelArtifact = {
   loadable: true,
   modified_at: '2026-10-15T00:00:00Z',
 };
-const profile: ModelCacheProfile = {
+const profile: CacheProfile = {
   max_context: 131072,
   fixed_bytes: GiB,
   fixed_components: [{ group: 'GDN', name: 'recurrent_state', bytes: GiB }],
@@ -204,11 +212,35 @@ const profile: ModelCacheProfile = {
       tokens_per_row: 1,
       allocation: 'exact',
       minimum_rows: 16,
+      row_rounding: 'ceil',
+      active_after: 0,
     },
   ],
 };
+const nativePlan: LoadPlan = {
+  contextSize: 32768,
+  maxContext: 131072,
+  precision: 8,
+  weightsBytes: 8 * GiB,
+  expertRamBytes: null,
+  expertSsdBytes: null,
+  kvBytes: 3 * GiB,
+  gpuBudgetBytes: 3 * GiB,
+  ramRequiredBytes: 8 * GiB,
+  ramWorkingSetBytes: 11 * GiB,
+  ramBudgetBytes: 15 * GiB,
+  ssdCapacityBytes: null,
+  ssdRequiredBytes: null,
+  ssdAvailableBytes: null,
+  cacheMode: 'legacy',
+  residentBytes: 11 * GiB,
+  availableBytes: 15 * GiB,
+  usable: true,
+  components: [],
+  settings: {},
+};
 
-it('shows zero backend headroom even when the OS still reports three GiB available', () => {
+it('does not synthesize backend headroom without a native plan', () => {
   render(
     <Form
       runtime={{
@@ -218,12 +250,13 @@ it('shows zero backend headroom even when the OS still reports three GiB availab
       }}
     />,
   );
-  expect(screen.getByText(/当前剩余/)).toHaveTextContent('0 GiB');
+  expect(screen.getByText(/当前剩余/)).toHaveTextContent('—');
 });
 
-it('uses the selected model directly and updates estimates without loading or asking for its architecture', async () => {
+it('uses the selected model and displays native plan values without loading it', async () => {
   const cache = vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
   const load = vi.spyOn(modelsApi, 'loadModel');
+  const plan = vi.mocked(modelsApi.loadPlan);
   render(
     <Form
       models={[model]}
@@ -235,22 +268,44 @@ it('uses the selected model directly and updates estimates without loading or as
     />,
   );
   expect(screen.queryByRole('combobox', { name: '估算模型' })).not.toBeInTheDocument();
-  expect(screen.getByText(/当前剩余/)).toHaveTextContent('15 GiB');
+  await waitFor(() => expect(screen.getByText(/当前剩余/)).toHaveTextContent('15 GiB'));
   await waitFor(() => {
     expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB');
   });
   expect(cache).toHaveBeenCalledWith(model.id, expect.any(AbortSignal));
+  expect(plan).toHaveBeenCalledWith(
+    model.id,
+    expect.objectContaining({ automaticContext: true }),
+    expect.any(AbortSignal),
+  );
+  expect(plan.mock.calls[0]?.[1]).not.toHaveProperty('contextSize');
   fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '65536' } });
-  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('10 GiB');
+  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB'));
+  expect(plan).toHaveBeenLastCalledWith(
+    model.id,
+    expect.objectContaining({ automaticContext: false, contextSize: 65536 }),
+    expect.any(AbortSignal),
+  );
   expect(screen.queryByRole('button', { name: '稀疏注意力模型' })).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole('combobox', { name: 'KV 精度' }), { target: { value: '4' } });
-  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('9.5 GiB');
+  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB'));
+  expect(plan).toHaveBeenLastCalledWith(
+    model.id,
+    expect.objectContaining({ kvQuantizationBits: 4 }),
+    expect.any(AbortSignal),
+  );
   expect(cache).toHaveBeenCalledTimes(1);
   expect(load).not.toHaveBeenCalled();
 });
 
 it('marks insufficient space and clears a stale estimate when the model disappears', async () => {
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
+  vi.mocked(modelsApi.loadPlan).mockResolvedValue({
+    ...nativePlan,
+    availableBytes: 9 * GiB,
+    usable: false,
+    reason: 'memory_limit',
+  });
   const runtime: RuntimeStatus = {
     memory_architecture: 'unified',
     host_memory_available_bytes: 9 * GiB,
@@ -268,11 +323,11 @@ it('does not report a partial total when cache metadata is unavailable', async (
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(null);
   render(<Form models={[model]} />);
   await waitFor(() => {
-    expect(screen.getByLabelText('预计总占用')).toHaveTextContent('暂无法估算');
+    expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB');
   });
 });
 
-it('estimates the native default context instead of the maximum supported by the model', async () => {
+it('displays the context selected by the native default plan', async () => {
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
   render(
     <Form
@@ -286,11 +341,18 @@ it('estimates the native default context instead of the maximum supported by the
       expect.stringContaining('32,768 tokens'),
     );
   });
-  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('9.5 GiB');
+  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB');
 });
 
-it('shows and estimates the sparse default from the core while preserving a manual override', async () => {
+it('shows the native sparse default while preserving a manual override', async () => {
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue({ ...profile, max_context: 1048576 });
+  vi.mocked(modelsApi.loadPlan).mockImplementation((_id, options = {}) =>
+    Promise.resolve({
+      ...nativePlan,
+      contextSize: options.contextSize ?? 262144,
+      settings: options,
+    }),
+  );
   render(
     <Form
       models={[
@@ -315,14 +377,20 @@ it('shows and estimates the sparse default from the core while preserving a manu
     );
   });
   fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '65536' } });
-  expect(screen.getByLabelText('预计总占用')).toHaveAttribute(
-    'title',
-    expect.stringContaining('65,536 tokens'),
+  await waitFor(() =>
+    expect(screen.getByLabelText('预计总占用')).toHaveAttribute(
+      'title',
+      expect.stringContaining('65,536 tokens'),
+    ),
   );
 });
 
-it('uses a configured native context limit when estimating the load', async () => {
+it('uses a configured native context limit in the native plan', async () => {
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
+  vi.mocked(modelsApi.loadPlan).mockResolvedValue({
+    ...nativePlan,
+    contextSize: 65536,
+  });
   vi.mocked(runtimeApi.contextPolicy).mockResolvedValue({
     max_context_size: 65536,
     model_overrides: {},
@@ -335,7 +403,7 @@ it('uses a configured native context limit when estimating the load', async () =
       expect.stringContaining('65,536 tokens'),
     );
   });
-  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('10 GiB');
+  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB');
 });
 
 it('isolates stored defaults by server and tolerates blocked storage', () => {

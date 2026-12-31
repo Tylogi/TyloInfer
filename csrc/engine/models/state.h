@@ -28,11 +28,11 @@ class Restore {
   public:
     virtual ~Restore() = default;
     // Backing allocated by stage, grouped by device.
-    virtual std::vector<std::pair<Device, std::size_t>> growth() const { return {}; }
+    virtual std::vector<std::pair<tensor::Device, std::size_t>> growth() const { return {}; }
     virtual void stage() = 0;
     // Roots of the staged candidate; submit before draining and publishing.
-    virtual std::vector<Tensor> storage() const = 0;
-    virtual Tensor target_hidden() const { return {}; }
+    virtual std::vector<tensor::Tensor> storage() const = 0;
+    virtual tensor::Tensor target_hidden() const { return {}; }
     // Publish only after staged copies have completed.
     virtual void publish() noexcept = 0;
 };
@@ -46,7 +46,7 @@ class MtpState {
     bool belongs_to(const Mtp& model) const noexcept { return model_ == &model; }
     virtual std::int64_t position() const noexcept = 0;
     // Retained lazy state roots to submit before releasing the execution scope.
-    virtual std::vector<Tensor> storage() const { return {}; }
+    virtual std::vector<tensor::Tensor> storage() const { return {}; }
     virtual void release_graphs() noexcept {}
     virtual std::unique_ptr<Restore> prepare_restore(const ::MtpSessionState& snapshot);
 
@@ -68,22 +68,24 @@ class State {
     virtual std::unique_ptr<MtpState> make_predictor(const Mtp&);
     std::optional<state::LiveSession> live_session;
     virtual void preallocate() = 0;
-    virtual std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const {
+    virtual std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const {
         throw std::logic_error("state preallocation planning is not implemented");
     }
     // Additional allocations performed by reset itself, before forward growth.
-    virtual std::vector<std::pair<tyloi::Device, std::size_t>> reset_growth(std::int64_t) const { return {}; }
+    virtual std::vector<std::pair<tensor::Device, std::size_t>> reset_growth(std::int64_t) const { return {}; }
     virtual void reset(std::int64_t batch) = 0;
     // Retire graphs owned by this request; externally owned graphs are retired by their owner.
     virtual void release_graphs() {}
-    virtual std::vector<std::pair<tyloi::Device, std::size_t>> graph_exit_growth() const { return {}; }
-    virtual std::optional<std::size_t> verification_workspace_bytes(Device, std::int64_t) const { return std::nullopt; }
+    virtual std::vector<std::pair<tensor::Device, std::size_t>> graph_exit_growth() const { return {}; }
+    virtual std::optional<std::size_t> verification_workspace_bytes(tensor::Device, std::int64_t) const {
+        return std::nullopt;
+    }
     virtual std::int64_t position() const noexcept = 0;
     virtual void advance(std::int64_t tokens) noexcept = 0;
     virtual void set_position_delta(std::int64_t delta) noexcept = 0;
     // Additional backing for this input after reset(batch), including replacements and verification checkpoints.
     // Suffix setup, Graph preparation and session copies plan at their own allocation boundaries.
-    virtual std::vector<std::pair<tyloi::Device, std::size_t>> growth(const Input&, const ForwardOptions&) const {
+    virtual std::vector<std::pair<tensor::Device, std::size_t>> growth(const Input&, const ForwardOptions&) const {
         throw std::logic_error("state allocation planning is not implemented");
     }
     virtual engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t) const { return {}; }
@@ -105,9 +107,9 @@ class State {
     }
     virtual bool retains_partial_prefix(std::int64_t) const noexcept { return false; }
     // Owners keep storage alive; deduplicate using backing identity, not object identity.
-    virtual std::vector<::tyloi::Tensor> storage() const = 0;
+    virtual std::vector<tensor::Tensor> storage() const = 0;
     // Borrow writable objects from this state; their lifetime remains tied to it.
-    virtual std::vector<tyloi::Tensor*> graph_state() = 0;
+    virtual std::vector<tensor::Tensor*> graph_state() = 0;
     virtual bool supports_text_session_state() const = 0;
     virtual bool supports_paged_text_session_state() const = 0;
     virtual std::string session_cache_key() const { return {}; }

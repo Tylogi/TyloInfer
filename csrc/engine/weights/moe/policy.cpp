@@ -7,7 +7,8 @@
 #include <iterator>
 #include <new>
 
-namespace tyloi {
+namespace tyloi::weights {
+
 MoeCacheSlotBook::MoeCacheSlotBook(int capacity) : slots_(static_cast<size_t>(capacity)) {
     if (capacity <= 0) {
         throw std::invalid_argument("MoE cache capacity must be positive");
@@ -346,10 +347,6 @@ std::unordered_map<std::string, int> plan_moe_arena_slots(int64_t budget_bytes,
 
     return result;
 }
-
-} // namespace tyloi
-
-namespace tyloi::weights {
 SegmentLayout::SegmentLayout(Segments& source, std::span<const std::size_t> extents, std::size_t page) {
     if (source.experts < 1 || source.fields.empty())
         throw std::invalid_argument("expert segment layer is empty");
@@ -415,10 +412,6 @@ SegmentLayout::SegmentLayout(Segments& source, std::span<const std::size_t> exte
             layer_bytes_ += bytes;
     }
 }
-
-} // namespace tyloi::weights
-
-namespace tyloi::engine {
 RouteHistory::RouteHistory(const std::vector<Bundle>& layout, HeatMode mode, float retention)
     : mode_(mode), retention_(retention) {
     const auto mode_value = static_cast<int>(mode);
@@ -747,10 +740,6 @@ void RouteHistory::validate_keep(std::span<const std::uint8_t> keep) const {
                 if (keep[row] && !history.published[row])
                     throw std::logic_error("speculative route publication lost row alignment");
 }
-
-} // namespace tyloi::engine
-
-namespace tyloi::weights {
 PrefillRouteJournal::PrefillRouteJournal(std::span<const int> request_rows) {
     for (const auto rows : request_rows) {
         if (rows <= 0 || rows > std::numeric_limits<int>::max() - offsets_.back())
@@ -816,7 +805,7 @@ void PrefillRouteJournal::observe(std::size_t bundle, std::size_t experts, std::
     }
     static const auto tail = [] {
         std::vector<float> weights;
-        const auto decay = engine::expert_usage_decay(1);
+        const auto decay = expert_usage_decay(1);
         for (float weight = 1.f; weight >= .01f; weight *= decay)
             weights.push_back(weight);
         return weights;
@@ -846,8 +835,7 @@ PrefillRouteJournal::RefillHeat PrefillRouteJournal::refill_heat(std::size_t bun
         return {};
     const auto& sample = samples_[bundle];
     const auto rows = std::size_t(offsets_.back());
-    RefillHeat heat{std::vector<float>(sample.experts),
-                    engine::expert_replacement_margin * engine::expert_prefill_usage(1, rows)};
+    RefillHeat heat{std::vector<float>(sample.experts), expert_replacement_margin * expert_prefill_usage(1, rows)};
     for (std::size_t expert = 0; expert < sample.experts; ++expert) {
         std::uint64_t count = 0;
         float recent = 0.f;
@@ -856,13 +844,12 @@ PrefillRouteJournal::RefillHeat PrefillRouteJournal::refill_heat(std::size_t bun
             if (include_tail)
                 recent += sample.recent[index];
         }
-        heat.scores[expert] = engine::expert_prefill_usage(count, rows) + recent;
+        heat.scores[expert] = expert_prefill_usage(count, rows) + recent;
     }
     return heat;
 }
 
-bool PrefillRouteJournal::commit(engine::RouteHistory& history, std::span<const std::uint8_t> accepted,
-                                 bool seed_decode) {
+bool PrefillRouteJournal::commit(RouteHistory& history, std::span<const std::uint8_t> accepted, bool seed_decode) {
     if (empty())
         return false;
     if (accepted.size() != offsets_.size() - 1)
@@ -944,7 +931,7 @@ void select_expert_retention(std::span<ExpertRetention> items, std::size_t budge
             ++victim_count;
             if (!coldest || item.heat < coldest->heat)
                 coldest = &item;
-        } else if (item.heat >= engine::expert_min_admission_heat) {
+        } else if (item.heat >= expert_min_admission_heat) {
             ++candidate_count;
             minimum_bytes = std::min(minimum_bytes, item.bytes);
             if (!hottest || item.heat > hottest->heat)
@@ -955,16 +942,15 @@ void select_expert_retention(std::span<ExpertRetention> items, std::size_t budge
     // A stable placement needs no sorted candidate or victim storage. With
     // nonnegative heat, every larger eviction costs at least the coldest one.
     if (!rebuild &&
-        (!hottest ||
-         (budget - used < minimum_bytes &&
-          (!coldest || (coldest->heat >= 0 && hottest->heat < coldest->heat + engine::expert_replacement_margin)))))
+        (!hottest || (budget - used < minimum_bytes &&
+                      (!coldest || (coldest->heat >= 0 && hottest->heat < coldest->heat + expert_replacement_margin)))))
         return;
 
     std::vector<ExpertRetention*> candidates, victims;
     if (rebuild) {
         candidates.reserve(items.size());
         for (auto& item : items) {
-            if (item.bytes && item.heat >= engine::expert_replacement_margin)
+            if (item.bytes && item.heat >= expert_replacement_margin)
                 candidates.push_back(&item);
             else
                 item.retained = false;
@@ -986,7 +972,7 @@ void select_expert_retention(std::span<ExpertRetention> items, std::size_t budge
             continue;
         if (item.retained)
             victims.push_back(&item);
-        else if (item.heat >= engine::expert_min_admission_heat)
+        else if (item.heat >= expert_min_admission_heat)
             candidates.push_back(&item);
     }
 
@@ -1011,13 +997,12 @@ void select_expert_retention(std::span<ExpertRetention> items, std::size_t budge
     // the visited prefix so a rejected candidate leaves the same next victim.
     std::vector<ExpertRetention*> ordered;
     std::size_t first = 0, admitted = 0;
-    while (!candidates.empty() && admitted < engine::expert_replacements_per_window) {
+    while (!candidates.empty() && admitted < expert_replacements_per_window) {
         const auto* coldest = first < ordered.size() ? ordered[first] : victims.empty() ? nullptr : victims.front();
         // If every remaining candidate needs a victim and cannot pay even
         // the coldest nonnegative heat, later candidates cannot be admitted.
         if (budget - used < minimum_bytes &&
-            (!coldest ||
-             (coldest->heat >= 0 && candidates.front()->heat < coldest->heat + engine::expert_replacement_margin)))
+            (!coldest || (coldest->heat >= 0 && candidates.front()->heat < coldest->heat + expert_replacement_margin)))
             break;
         std::pop_heap(candidates.begin(), candidates.end(), cooler);
         auto* candidate = candidates.back();
@@ -1036,7 +1021,7 @@ void select_expert_retention(std::span<ExpertRetention> items, std::size_t budge
             heat += victim->heat;
             available += victim->bytes;
         }
-        if (available < candidate->bytes || candidate->heat < heat + engine::expert_replacement_margin)
+        if (available < candidate->bytes || candidate->heat < heat + expert_replacement_margin)
             continue;
         while (first < end) {
             ordered[first]->retained = false;

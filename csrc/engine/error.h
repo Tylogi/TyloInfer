@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace tyloi {
+namespace tyloi::engine {
 
 class ResourceExhausted : public std::runtime_error {
   public:
@@ -15,4 +15,4 @@ class GraphMemoryBudgetExceeded final : public ResourceExhausted {
     using ResourceExhausted::ResourceExhausted;
 };
 
-} // namespace tyloi
+} // namespace tyloi::engine

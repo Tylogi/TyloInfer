@@ -55,7 +55,6 @@ struct TemplateInputs {
     std::string json_schema;
     bool add_generation_prompt = true;
     Continuation continue_final_message = Continuation::None;
-    bool use_jinja = true;
     std::vector<Tool> tools;
     ToolChoice tool_choice = ToolChoice::Auto;
     bool parallel_tool_calls = false;
@@ -78,6 +77,13 @@ struct ChatInput {
     std::optional<bool> parallel_tool_calls;
 };
 
-struct ParserPlan;
+struct ChatTemplateCapabilities {
+    bool thinking = false;
+    std::vector<std::string> reasoning_effort_values;
+};
 
 } // namespace tyloi::engine
+
+namespace tyloi::text::chat {
+struct ParserPlan;
+}

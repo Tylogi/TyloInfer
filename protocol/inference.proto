@@ -1,0 +1,315 @@
+syntax = "proto3";
+
+package tyloi;
+
+import "common.proto";
+
+message SamplingParams {
+  optional int32 max_tokens = 1;
+  optional double temperature = 2;
+  optional int32 top_k = 3;
+  optional double top_p = 4;
+  optional double presence_penalty = 5;
+  optional double frequency_penalty = 6;
+  optional double repetition_penalty = 7;
+  optional bool enable_thinking = 8;
+  optional bool enable_vision = 9;
+  optional bool enable_mtp = 10;
+  optional int32 mtp_max_draft_tokens = 11;
+  optional uint64 seed = 12;
+  repeated string stop_sequences = 13;
+  repeated int64 stop_token_ids = 14;
+}
+
+message ChatMessage {
+  string role = 1;
+  string content = 2;
+  optional string reasoning_content = 3;
+  optional string tool_call_id = 4;
+  repeated ToolCall tool_calls = 5;
+}
+
+message ToolCall {
+  string id = 1;
+  string name = 2;
+  string arguments_json = 3;
+}
+
+message ChatInput {
+  repeated ChatMessage messages = 1;
+  string tools_json = 2;
+  string tool_choice_json = 3;
+  optional bool parallel_tool_calls = 4;
+  optional string grammar_gbnf = 5;
+  optional string json_schema = 6;
+  optional string reasoning_format = 7;
+  optional bool continuation = 8;
+  map<string, string> chat_template_kwargs = 9;
+}
+
+// Tensor data uses contiguous little-endian values with no padding.
+message MediaTensor {
+  string dtype = 1;
+  repeated int64 shape = 2;
+  bytes data = 3;
+}
+
+// Inline and streamed tensor attachments carry the same serialized payload.
+message MediaPayload {
+  string processor = 1;
+  map<string, MediaTensor> tensors = 2;
+}
+
+message MediaAttachment {
+  string mime_type = 1;
+  oneof payload {
+    bytes inline_bytes = 2;
+    string prepared_media_handle = 3;
+  }
+}
+
+message PromptCachePlan {
+  optional string session_id = 1;
+  optional string cache_salt = 2;
+  optional bool read_prefix_cache = 3;
+  optional bool write_prefix_cache = 4;
+}
+
+message GenerateRequest {
+  string instance_id = 1;
+  string request_id = 2;
+  oneof input {
+    ChatInput chat = 3;
+    string raw_prompt = 4;
+    TokenSequence token_ids = 5;
+  }
+  SamplingParams sampling = 6;
+  PromptCachePlan cache_plan = 7;
+  repeated MediaAttachment media = 8;
+}
+
+message TokenSequence {
+  repeated int64 ids = 1;
+}
+
+message PrefillProgress {
+  int32 processed_tokens = 1;
+  int32 total_tokens = 2;
+  int32 cached_tokens = 3;
+}
+
+message ToolCallDelta {
+  int32 index = 1;
+  optional string id = 2;
+  optional string name = 3;
+  optional string arguments_delta = 4;
+}
+
+message MessageDelta {
+  string content_delta = 1;
+  string reasoning_delta = 2;
+  repeated ToolCallDelta tool_call_deltas = 3;
+}
+
+message InferenceMetrics {
+  int32 prompt_tokens = 1;
+  int32 cached_tokens = 2;
+  int32 completion_tokens = 3;
+  double prefill_ms = 4;
+  double decode_ms = 5;
+  double tokens_per_second = 6;
+  int32 mtp_accepted_tokens = 7;
+  int32 mtp_proposed_tokens = 8;
+}
+
+message GenerateCompleted {
+  string finish_reason = 1;
+  InferenceMetrics metrics = 2;
+}
+
+message GenerateEvent {
+  oneof event {
+    PrefillProgress prefill = 1;
+    MessageDelta delta = 2;
+    GenerateCompleted completed = 3;
+    ErrorDetail error = 4;
+  }
+}
+
+message DecisionTextRead {
+  string prompt = 1;
+  string state = 2;
+  string instructions = 3;
+  string type = 4;
+  repeated string labels = 5;
+  repeated string option_texts = 6;
+  bool binary = 7;
+}
+
+message DecideRequest {
+  string instance_id = 1;
+  bool target_paired_decision = 2;
+  repeated DecisionTextRead reads = 3;
+  map<string, string> chat_template_kwargs = 4;
+  string cache_salt = 5;
+  bool prefix_cache = 6;
+  bool full_vocabulary = 7;
+  repeated MediaAttachment media = 8;
+  string media_prompt = 9;
+}
+
+message DecisionReadResult {
+  repeated double probabilities = 1;
+  uint64 prompt_tokens = 2;
+  uint64 cached_tokens = 3;
+  double prefill_ms = 4;
+  double confidence = 5;
+  optional double label_mass = 6;
+  optional bool argmax_is_label = 7;
+  optional double score = 8;
+}
+
+message DecideResponse {
+  repeated DecisionReadResult results = 1;
+}
+
+message DuplexSessionInit {
+  string instance_id = 1;
+  repeated int64 system_prefix = 2;
+  repeated int64 system_suffix = 3;
+  bytes reference_audio_mel_f32 = 4;
+  int32 reference_audio_frames = 5;
+  repeated int64 special_ids = 6;
+  repeated int64 forbidden_ids = 7;
+  optional bool greedy = 8;
+  optional double temperature = 9;
+  optional int32 top_k = 10;
+  optional double top_p = 11;
+  optional double listen_probability_scale = 12;
+  optional double repetition_penalty = 13;
+  optional int32 repetition_window = 14;
+  optional double tts_temperature = 15;
+  optional double tts_repetition_penalty = 16;
+  optional uint64 seed = 17;
+  optional string system_prompt = 18;
+}
+
+message DuplexStepInput {
+  bytes audio_mel_f32 = 1;
+  int32 audio_frames = 2;
+  repeated int64 text_tokens = 3;
+  int32 max_new_speak_tokens = 4;
+  bool force_listen = 5;
+  bool force_speak = 6;
+  optional string text = 7;
+  uint32 audio_prefix_extra_frames = 8;
+  uint32 audio_suffix_extra_frames = 9;
+}
+
+message RealtimeClientEvent {
+  oneof event {
+    DuplexSessionInit init = 1;
+    DuplexStepInput step = 2;
+  }
+}
+
+message DuplexStepResult {
+  string mode = 1;
+  string text_delta = 2;
+  repeated int64 audio_tokens = 3;
+  bool chunk_eos = 4;
+  bool turn_eos = 5;
+}
+
+message RealtimeServerEvent {
+  oneof event {
+    bool ready = 1;
+    DuplexStepResult step = 2;
+    ErrorDetail error = 3;
+  }
+}
+
+message CountTokensRequest {
+  string instance_id = 1;
+  oneof input {
+    ChatInput chat = 2;
+    // Count raw text without inserting special tokens.
+    string raw_prompt = 3;
+  }
+}
+
+message CountTokensResponse {
+  int32 token_count = 1;
+  int64 context_size = 2;
+}
+
+message ScoreRequest {
+  string instance_id = 1;
+  string prompt = 2;
+  repeated string continuations = 3;
+  optional bool next_token = 4;
+}
+
+message ContinuationScore {
+  // Each log probability corresponds to the token ID at the same index.
+  repeated double token_logprobs = 1;
+  double log_likelihood = 2;
+  repeated int64 token_ids = 3;
+}
+
+message ScoreResponse {
+  // Natural logarithms, in the order of the requested continuations.
+  repeated ContinuationScore scores = 1;
+  uint64 prompt_tokens = 2;
+}
+
+message ComputeMelRequest {
+  string instance_id = 1;
+  bytes pcm_f32 = 2;
+  int32 sample_rate = 3;
+  optional bool fixed_floor = 4;
+}
+
+message ComputeMelResponse {
+  bytes mel_f32 = 1;
+  int32 frames = 2;
+  int32 bins = 3;
+}
+
+// RGB24 frames or 16 kHz mono f32le, in stream order.
+message MediaItem {
+  string type = 1;
+  string role = 2;
+  uint32 size = 3;
+  int32 width = 4;
+  int32 height = 5;
+  double fps = 6;
+  double duration = 7;
+  repeated int32 indices = 8;
+  repeated double timestamps = 9;
+}
+
+message MediaInput {
+  string processor = 1;
+  repeated string texts = 2;
+  repeated MediaItem items = 3;
+  bool plan_only = 4;
+  optional uint32 video_index = 5;
+  repeated double times = 6;
+  double fps = 7;
+}
+
+message PrepareMediaChunk {
+  string instance_id = 1;
+  string mime_type = 2;
+  bytes data = 3;
+  // Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload.
+  MediaInput input = 4;
+}
+
+message PrepareMediaResponse {
+  string media_handle = 1;
+  string separator = 3;
+  repeated int32 indices = 4;
+  repeated string placeholders = 5;
+}

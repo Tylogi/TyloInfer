@@ -43,8 +43,8 @@ __global__ void index_select_dim0_contiguous_vec16_kernel(uint4* __restrict__ ou
 }
 
 template <typename Value, typename Index>
-__global__ void index_select_kernel(TensorView output, TensorView source, TensorView indices, std::int64_t elements,
-                                    int dimension) {
+__global__ void index_select_kernel(tensor::TensorView output, tensor::TensorView source, tensor::TensorView indices,
+                                    std::int64_t elements, int dimension) {
     auto* destination = static_cast<Value*>(output.data);
     const auto* input = static_cast<const Value*>(source.data);
     const auto* selected = static_cast<const Index*>(indices.data);
@@ -66,8 +66,8 @@ __global__ void index_select_kernel(TensorView output, TensorView source, Tensor
 }
 
 template <typename Value, typename Index>
-__global__ void gather_kernel(TensorView output, TensorView source, TensorView indices, std::int64_t elements,
-                              int dimension) {
+__global__ void gather_kernel(tensor::TensorView output, tensor::TensorView source, tensor::TensorView indices,
+                              std::int64_t elements, int dimension) {
     auto* destination = static_cast<Value*>(output.data);
     const auto* input = static_cast<const Value*>(source.data);
     const auto* selected = static_cast<const Index*>(indices.data);
@@ -88,7 +88,8 @@ __global__ void gather_kernel(TensorView output, TensorView source, TensorView i
     }
 }
 
-template <typename Value> __global__ void repeat_kernel(TensorView output, TensorView source, std::int64_t elements) {
+template <typename Value>
+__global__ void repeat_kernel(tensor::TensorView output, tensor::TensorView source, std::int64_t elements) {
     auto* destination = static_cast<Value*>(output.data);
     const auto* input = static_cast<const Value*>(source.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -106,8 +107,8 @@ template <typename Value> __global__ void repeat_kernel(TensorView output, Tenso
 }
 
 template <typename Value>
-__global__ void repeat_interleave_kernel(TensorView output, TensorView source, std::int64_t elements, int dimension,
-                                         std::int64_t repeats) {
+__global__ void repeat_interleave_kernel(tensor::TensorView output, tensor::TensorView source, std::int64_t elements,
+                                         int dimension, std::int64_t repeats) {
     auto* destination = static_cast<Value*>(output.data);
     const auto* input = static_cast<const Value*>(source.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -183,8 +184,8 @@ template <typename Value> __device__ void atomic_add_value(Value* destination, V
 }
 
 template <typename Value, typename Index>
-__global__ void scatter_kernel(TensorView destination, TensorView indices, TensorView source, std::int64_t elements,
-                               int dimension, bool add) {
+__global__ void scatter_kernel(tensor::TensorView destination, tensor::TensorView indices, tensor::TensorView source,
+                               std::int64_t elements, int dimension, bool add) {
     auto* output = static_cast<Value*>(destination.data);
     const auto* input = static_cast<const Value*>(source.data);
     const auto* selected = static_cast<const Index*>(indices.data);
@@ -210,8 +211,8 @@ __global__ void scatter_kernel(TensorView destination, TensorView indices, Tenso
 }
 
 template <typename Value, typename Index>
-__global__ void index_copy_kernel(TensorView destination, TensorView indices, TensorView source, std::int64_t elements,
-                                  int dimension) {
+__global__ void index_copy_kernel(tensor::TensorView destination, tensor::TensorView indices, tensor::TensorView source,
+                                  std::int64_t elements, int dimension) {
     auto* output = static_cast<Value*>(destination.data);
     const auto* input = static_cast<const Value*>(source.data);
     const auto* selected = static_cast<const Index*>(indices.data);
@@ -233,8 +234,8 @@ __global__ void index_copy_kernel(TensorView destination, TensorView indices, Te
 }
 
 template <typename Value, typename Index>
-__global__ void index_fill_kernel(TensorView destination, TensorView iteration, TensorView indices,
-                                  std::int64_t elements, int dimension, double fill) {
+__global__ void index_fill_kernel(tensor::TensorView destination, tensor::TensorView iteration,
+                                  tensor::TensorView indices, std::int64_t elements, int dimension, double fill) {
     auto* output = static_cast<Value*>(destination.data);
     const auto* selected = static_cast<const Index*>(indices.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -255,7 +256,8 @@ __global__ void index_fill_kernel(TensorView destination, TensorView iteration, 
 }
 
 template <typename Value>
-__global__ void masked_fill_kernel(TensorView destination, TensorView mask, std::int64_t elements, double fill) {
+__global__ void masked_fill_kernel(tensor::TensorView destination, tensor::TensorView mask, std::int64_t elements,
+                                   double fill) {
     auto* output = static_cast<Value*>(destination.data);
     const auto* selected = static_cast<const bool*>(mask.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -266,10 +268,10 @@ __global__ void masked_fill_kernel(TensorView destination, TensorView mask, std:
     }
 }
 
-template <typename Function> void dispatch_index_type(ScalarType type, Function&& function) {
-    if (type == kInt64)
+template <typename Function> void dispatch_index_type(tensor::ScalarType type, Function&& function) {
+    if (type == tensor::kInt64)
         function.template operator()<std::int64_t>();
-    else if (type == kInt32)
+    else if (type == tensor::kInt32)
         function.template operator()<std::int32_t>();
     else
         throw std::invalid_argument("index tensor must be int32 or int64");
@@ -285,7 +287,8 @@ void upload_decode_positions_cuda(std::int64_t* device, const std::int64_t* pack
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
-DenseTensor index_select_cuda(const DenseTensor& source, std::int64_t dimension, const DenseTensor& indices_source) {
+tensor::DenseTensor index_select_cuda(const tensor::DenseTensor& source, std::int64_t dimension,
+                                      const tensor::DenseTensor& indices_source) {
     source.require_dense();
     indices_source.require_dense();
     if (source.is_cpu())
@@ -332,7 +335,8 @@ DenseTensor index_select_cuda(const DenseTensor& source, std::int64_t dimension,
     return output;
 }
 
-DenseTensor gather_cuda(const DenseTensor& source, std::int64_t dimension, const DenseTensor& indices_source) {
+tensor::DenseTensor gather_cuda(const tensor::DenseTensor& source, std::int64_t dimension,
+                                const tensor::DenseTensor& indices_source) {
     source.require_dense();
     indices_source.require_dense();
     if (source.is_cpu())
@@ -359,7 +363,7 @@ DenseTensor gather_cuda(const DenseTensor& source, std::int64_t dimension, const
     return output;
 }
 
-DenseTensor repeat_cuda(const DenseTensor& source, std::span<const std::int64_t> repeats) {
+tensor::DenseTensor repeat_cuda(const tensor::DenseTensor& source, std::span<const std::int64_t> repeats) {
     source.require_dense();
     if (source.is_cpu())
         return host::repeat(source, repeats);
@@ -368,7 +372,7 @@ DenseTensor repeat_cuda(const DenseTensor& source, std::span<const std::int64_t>
     }
     auto aligned = source;
     while (aligned.dim() < static_cast<std::int64_t>(repeats.size()))
-        aligned = ::tyloi::unsqueeze(aligned, 0);
+        aligned = tensor::unsqueeze(aligned, 0);
     auto shape = aligned.sizes().vec();
     for (std::size_t index = 0; index < repeats.size(); ++index) {
         if (repeats[index] < 0)
@@ -387,7 +391,8 @@ DenseTensor repeat_cuda(const DenseTensor& source, std::span<const std::int64_t>
     return output;
 }
 
-DenseTensor repeat_interleave_cuda(const DenseTensor& source, std::int64_t repeats, std::int64_t dimension) {
+tensor::DenseTensor repeat_interleave_cuda(const tensor::DenseTensor& source, std::int64_t repeats,
+                                           std::int64_t dimension) {
     source.require_dense();
     if (source.is_cpu())
         return host::repeat_interleave(source, repeats, dimension);
@@ -409,8 +414,8 @@ DenseTensor repeat_interleave_cuda(const DenseTensor& source, std::int64_t repea
     return output;
 }
 
-void scatter_cuda(DenseTensor& destination, std::int64_t dimension, const DenseTensor& index_source,
-                  const DenseTensor& source_value, bool add) {
+void scatter_cuda(tensor::DenseTensor& destination, std::int64_t dimension, const tensor::DenseTensor& index_source,
+                  const tensor::DenseTensor& source_value, bool add) {
     destination.require_dense();
     index_source.require_dense();
     source_value.require_dense();
@@ -418,9 +423,9 @@ void scatter_cuda(DenseTensor& destination, std::int64_t dimension, const DenseT
         index_source.sizes() != source_value.sizes()) {
         throw std::invalid_argument("scatter tensor geometry or dtype mismatch");
     }
-    if (add && destination.scalar_type() != kInt32 && destination.scalar_type() != kInt64 &&
-        destination.scalar_type() != kFloat16 && destination.scalar_type() != kBFloat16 &&
-        destination.scalar_type() != kFloat32 && destination.scalar_type() != kFloat64) {
+    if (add && destination.scalar_type() != tensor::kInt32 && destination.scalar_type() != tensor::kInt64 &&
+        destination.scalar_type() != tensor::kFloat16 && destination.scalar_type() != tensor::kBFloat16 &&
+        destination.scalar_type() != tensor::kFloat32 && destination.scalar_type() != tensor::kFloat64) {
         throw std::invalid_argument("native scatter_add supports int32, int64, FP16, BF16, FP32, and FP64");
     }
     auto index = contiguous(copy(index_source, destination.device()));
@@ -440,8 +445,8 @@ void scatter_cuda(DenseTensor& destination, std::int64_t dimension, const DenseT
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
-void index_copy_cuda(DenseTensor& destination, std::int64_t dimension, const DenseTensor& index_source,
-                     const DenseTensor& source_value) {
+void index_copy_cuda(tensor::DenseTensor& destination, std::int64_t dimension, const tensor::DenseTensor& index_source,
+                     const tensor::DenseTensor& source_value) {
     destination.require_dense();
     index_source.require_dense();
     source_value.require_dense();
@@ -470,7 +475,8 @@ void index_copy_cuda(DenseTensor& destination, std::int64_t dimension, const Den
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
-void index_fill_cuda(DenseTensor& destination, std::int64_t dimension, const DenseTensor& index_source, double value) {
+void index_fill_cuda(tensor::DenseTensor& destination, std::int64_t dimension, const tensor::DenseTensor& index_source,
+                     double value) {
     destination.require_dense();
     index_source.require_dense();
     if (destination.is_cpu())
@@ -483,8 +489,8 @@ void index_fill_cuda(DenseTensor& destination, std::int64_t dimension, const Den
     indexed_shape[selected] = index.numel();
     const auto elements =
         std::accumulate(indexed_shape.begin(), indexed_shape.end(), std::int64_t{1}, std::multiplies<>());
-    auto indexed_view =
-        make_contiguous_view(destination.data_ptr(), indexed_shape, destination.scalar_type(), destination.device());
+    auto indexed_view = tensor::make_contiguous_view(destination.data_ptr(), indexed_shape, destination.scalar_type(),
+                                                     destination.device());
     const auto [blocks, threads] = launch_geometry(elements);
     const auto stream = current_stream(destination.get_device()).stream();
     auto launch_value = [&]<typename Value>() {
@@ -499,14 +505,14 @@ void index_fill_cuda(DenseTensor& destination, std::int64_t dimension, const Den
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
-void masked_fill_cuda(DenseTensor& destination, const DenseTensor& mask_source, double value) {
+void masked_fill_cuda(tensor::DenseTensor& destination, const tensor::DenseTensor& mask_source, double value) {
     destination.require_dense();
     mask_source.require_dense();
     if (destination.is_cpu())
         return host::masked_fill(destination, mask_source, value);
     if (!destination.is_cuda())
         throw std::invalid_argument("masked_fill requires CUDA tensor");
-    auto mask = cast(mask_source, kBool, destination.device());
+    auto mask = cast(mask_source, tensor::kBool, destination.device());
     const auto aligned = align_for_broadcast(mask, destination.sizes());
     const auto [blocks, threads] = launch_geometry(destination.numel());
     const auto stream = current_stream(destination.get_device()).stream();
@@ -518,14 +524,14 @@ void masked_fill_cuda(DenseTensor& destination, const DenseTensor& mask_source, 
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
-DenseTensor masked_select_cuda(const DenseTensor& source_value, const DenseTensor& mask_value) {
+tensor::DenseTensor masked_select_cuda(const tensor::DenseTensor& source_value, const tensor::DenseTensor& mask_value) {
     source_value.require_dense();
     mask_value.require_dense();
     if (source_value.is_cpu())
         return host::masked_select(source_value, mask_value);
     auto source = contiguous(source_value);
-    auto mask = contiguous(::tyloi::expand(cast(mask_value, kBool, source.device()), source.sizes()));
-    auto mask_host = contiguous(copy(mask, Device{kCPU, 0}));
+    auto mask = contiguous(tensor::expand(cast(mask_value, tensor::kBool, source.device()), source.sizes()));
+    auto mask_host = contiguous(copy(mask, tensor::Device{tensor::kCPU, 0}));
     const auto* flags = mask_host.data_ptr<bool>();
     std::int64_t selected = 0;
     for (std::int64_t index = 0; index < mask_host.numel(); ++index)
@@ -540,7 +546,7 @@ DenseTensor masked_select_cuda(const DenseTensor& source_value, const DenseTenso
         cub::DeviceSelect::Flagged(nullptr, temporary_bytes, source.data_ptr<Value>(), mask.data_ptr<bool>(),
                                    output.data_ptr<Value>(), static_cast<int*>(nullptr), source.numel(), stream);
         Buffer temporary(context, temporary_bytes);
-        auto selected_count = empty({1}, TensorOptions{}.dtype(kInt32).device(source.device()));
+        auto selected_count = empty({1}, tensor::TensorOptions{}.dtype(tensor::kInt32).device(source.device()));
         cub::DeviceSelect::Flagged(temporary.data(), temporary_bytes, source.data_ptr<Value>(), mask.data_ptr<bool>(),
                                    output.data_ptr<Value>(), selected_count.data_ptr<int>(), source.numel(), stream);
     };

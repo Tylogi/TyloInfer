@@ -8,7 +8,7 @@
 namespace tyloi::models::inkling2 {
 
 Config Config::from_json(std::string_view payload) {
-    const auto json = tyloi::Metadata::parse(payload);
+    const auto json = tyloi::weights::Metadata::parse(payload);
     Config result;
     auto& metadata = result.metadata;
     const auto& loop = json.at("loop");

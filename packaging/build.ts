@@ -1,29 +1,23 @@
-import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import {
-  BuildLock,
-  BuildLockedError,
-  createContext,
-  parseArguments,
-  preflight,
-  prependPath,
-  PROJECT_DIR,
-  run,
-  setEnv,
-  verifyNodeDistribution,
-  type ReleaseContext,
-} from './lib/host.ts';
-import { buildDesktop, collectInstaller, desktopConfig } from './lib/desktop.ts';
+import { createContext, parseArguments, PROJECT_DIR, type ReleaseContext } from './config.ts';
+import { prependPath, run, setEnv } from './platform/exec.ts';
+import { BuildLock, BuildLockedError } from './platform/lock.ts';
+import { preflight, verifyNodeDistribution } from './platform/preflight.ts';
+import { buildDesktop, collectInstaller, desktopConfig } from './stages/build-desktop.ts';
+import { buildNodeBundles } from './stages/build-js.ts';
 import {
   buildNative,
   cudaHostOption,
   nativeTestEnvironment,
   stageMacRuntime,
   stageWindowsRuntime,
-} from './lib/native.ts';
-import { buildPortable, nsisString, portablePayload } from './lib/portable.ts';
-import { stageAgent } from './staging/agent.ts';
-import { stageServer } from './staging/server.ts';
+} from './stages/build-native.ts';
+import { buildPortable, nsisString, portablePayload } from './stages/build-portable.ts';
+import { stageAgent, stageServer } from './stages/stage-runtime.ts';
+
+// Older Node releases silently skip every CLI guarded by import.meta.main.
+if (import.meta.main === undefined) throw new Error('Packaging requires Node.js >=24.');
 
 export {
   createContext as newContext,
@@ -37,15 +31,18 @@ export {
 };
 
 function initializeStaging(context: ReleaseContext): void {
-  const { windows, clean, build, resources, frameworks, sidecars, windowsRuntime, env } = context;
+  const { windows, clean, build, resources, frameworks, sidecars, windowsRuntime, env, stage } =
+    context;
   if (clean) {
     // Published artifacts live outside staging.
     rmSync(build, { recursive: true, force: true });
     rmSync(context.desktopBuild, { recursive: true, force: true });
   }
-  // Keep only the compiler cache between releases, never stale staged files.
-  for (const path of [resources, sidecars, frameworks, windowsRuntime]) {
-    rmSync(path, { recursive: true, force: true });
+  if (stage === 'all' || stage === 'native') {
+    // Keep only the compiler cache between releases, never stale staged files.
+    for (const path of [resources, sidecars, frameworks, windowsRuntime]) {
+      rmSync(path, { recursive: true, force: true });
+    }
   }
   for (const path of [
     context.nativeBuild,
@@ -69,57 +66,68 @@ function stageLicenses(context: ReleaseContext): void {
   mkdirSync(licenses, { recursive: true });
   copyFileSync(join(PROJECT_DIR, 'LICENSE'), join(licenses, 'TyloInfer-Apache-2.0.txt'));
   copyFileSync(join(PROJECT_DIR, 'NOTICE'), join(licenses, 'NOTICE.txt'));
-  for (const name of readdirSync(join(PROJECT_DIR, 'LICENSES'))
-    .filter((name) => name.endsWith('.txt'))
-    .sort()) {
-    copyFileSync(join(PROJECT_DIR, 'LICENSES', name), join(licenses, name));
+}
+
+async function runJsStage(context: ReleaseContext): Promise<void> {
+  const { env, app } = context;
+  run(['pnpm', 'install', '--frozen-lockfile', '--prod=false'], {
+    cwd: PROJECT_DIR,
+    env: { ...env, CI: 'true' },
+  });
+  run(['pnpm', 'run', 'check:types'], { cwd: PROJECT_DIR, env });
+  await buildNodeBundles(app);
+  if (app === 'studio') {
+    run(['pnpm', 'run', 'build:studio'], { cwd: PROJECT_DIR, env });
+  } else {
+    run(['pnpm', 'run', 'build:plugins'], { cwd: PROJECT_DIR, env });
   }
+}
+
+async function runNativeStage(context: ReleaseContext, cudaRoot?: string): Promise<void> {
+  buildNative(context, cudaRoot);
+  if (context.windows) stageWindowsRuntime(context, cudaRoot!);
+  else await stageMacRuntime(context);
+}
+
+function runReleaseTests(context: ReleaseContext): void {
+  const testEnv = nativeTestEnvironment(context);
+  const testScripts =
+    context.app === 'studio'
+      ? ['test:server', 'test:packaging', 'test:studio', 'test:electron']
+      : ['test:server', 'test:packaging', 'test:plugins:built', 'test:electron'];
+  for (const script of testScripts) {
+    run(['pnpm', 'run', script], { cwd: PROJECT_DIR, env: testEnv });
+  }
+}
+
+function runRuntimeStage(context: ReleaseContext, license: string): void {
+  if (context.app === 'studio') stageServer(context.serverDir, license, context.env);
+  else stageAgent(context.desktopBuild, license, context.env);
+}
+
+async function runDesktopStage(context: ReleaseContext): Promise<void> {
+  const { artifact, version } = buildDesktop(context);
+  console.log(`built ${await collectInstaller(context, artifact)}`);
+  if (context.windows && context.app === 'studio') await buildPortable(context, version);
 }
 
 export async function buildRelease(context: ReleaseContext): Promise<void> {
   const license = verifyNodeDistribution();
-  const { env, windows, app } = context;
+  const { env, windows, stage } = context;
   prependPath(env, dirname(process.execPath), windows);
-  const { cudaRoot } = preflight(context);
+  const { cudaRoot } = stage === 'js' ? {} : preflight(context);
 
-  // Both products write the same dist and native build tree, even without --clean.
   const lock = new BuildLock(context.buildRoot);
   try {
     initializeStaging(context);
-    stageLicenses(context);
+    if (stage === 'all' || stage === 'native' || stage === 'desktop') stageLicenses(context);
     if (!windows) env.APPLE_SIGNING_IDENTITY = context.signingIdentity;
 
-    run(['pnpm', 'install', '--frozen-lockfile', '--prod=false'], {
-      cwd: PROJECT_DIR,
-      env: { ...env, CI: 'true' },
-    });
-    run(['pnpm', 'run', 'typecheck'], { cwd: PROJECT_DIR, env });
-    if (app === 'studio') {
-      run(['pnpm', 'run', 'build:node'], { cwd: PROJECT_DIR, env });
-      run(['pnpm', 'run', 'build:studio'], { cwd: PROJECT_DIR, env });
-    } else {
-      run(['pnpm', 'run', 'build:plugins'], { cwd: PROJECT_DIR, env });
-    }
-
-    buildNative(context, cudaRoot);
-    if (windows) stageWindowsRuntime(context, cudaRoot!);
-    else stageMacRuntime(context);
-
-    const testEnv = nativeTestEnvironment(context);
-    const testScripts =
-      app === 'studio'
-        ? ['test:server', 'test:studio', 'test:electron']
-        : ['test:server', 'test:plugins:built', 'test:electron'];
-    for (const script of testScripts) {
-      run(['pnpm', 'run', script], { cwd: PROJECT_DIR, env: testEnv });
-    }
-
-    if (app === 'studio') stageServer(context.serverDir, license, env);
-    else stageAgent(context.desktopBuild, license, env);
-
-    const { artifact, version } = buildDesktop(context);
-    console.log(`built ${collectInstaller(context, artifact)}`);
-    if (windows && app === 'studio') await buildPortable(context, version);
+    if (stage === 'all' || stage === 'js') await runJsStage(context);
+    if (stage === 'all' || stage === 'native') await runNativeStage(context, cudaRoot);
+    if (stage === 'all') runReleaseTests(context);
+    if (stage === 'all' || stage === 'runtime') runRuntimeStage(context, license);
+    if (stage === 'all' || stage === 'desktop') await runDesktopStage(context);
   } finally {
     lock.release();
   }
@@ -131,14 +139,20 @@ if (import.meta.main) {
     if (args.help) {
       console.log(`Build self-contained Studio or Agent desktop releases on the target OS.
 
-Usage: node packaging/build.ts [--app studio|agent] [--target macos|windows] [--clean]
+Usage: node packaging/build.ts [--app studio|agent] [--target macos|windows] [--stage all|js|native|runtime|desktop] [--clean]
 
   --app      Desktop app to package (default: studio).
   --target   Defaults to the current macOS or Windows host.
+  --stage    Run the full pipeline or one stage (default: all).
   --clean    Rebuild staging and the native engine from scratch.`);
     } else {
       await buildRelease(
-        createContext({ app: args.app!, target: args.target!, clean: args.clean! }),
+        createContext({
+          app: args.app!,
+          target: args.target!,
+          stage: args.stage,
+          clean: args.clean!,
+        }),
       );
     }
   } catch (error) {

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::encoding {
 
 // FP8 SQ: one packed blob with per-row quantization and symbol offsets.
 class Fp8SqTensor final : public EncodedTensor {
@@ -15,9 +15,9 @@ class Fp8SqTensor final : public EncodedTensor {
 
   public:
     std::string dtype;
-    DenseTensor blob;
-    DenseTensor row_q;
-    DenseTensor row_symbol_byte_offsets;
+    tensor::DenseTensor blob;
+    tensor::DenseTensor row_q;
+    tensor::DenseTensor row_symbol_byte_offsets;
     int64_t out = 0;
     int64_t neuron_len = 0;
     int64_t block_rows = 0;
@@ -34,10 +34,12 @@ class Fp8SqTensor final : public EncodedTensor {
     double aggregate_bpw = 0.0;
     double distribution_entropy = 0.0;
 
-    std::vector<const DenseTensor*> buffers() const override { return {&blob, &row_q, &row_symbol_byte_offsets}; }
+    std::vector<const tensor::DenseTensor*> buffers() const override {
+        return {&blob, &row_q, &row_symbol_byte_offsets};
+    }
 
   protected:
-    const DenseTensor& primary() const override { return blob; }
+    const tensor::DenseTensor& primary() const override { return blob; }
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }
 };
@@ -47,10 +49,10 @@ class Mxfp4SqTensor final : public EncodedTensor {
     std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<Mxfp4SqTensor>(*this); }
 
   public:
-    DenseTensor blob;
-    DenseTensor row_q;
-    DenseTensor row_symbol_byte_offsets;
-    DenseTensor row_auxiliary;
+    tensor::DenseTensor blob;
+    tensor::DenseTensor row_q;
+    tensor::DenseTensor row_symbol_byte_offsets;
+    tensor::DenseTensor row_auxiliary;
     int64_t bits = 0;
     int64_t out = 0;
     int64_t neuron_len = 0;
@@ -61,14 +63,14 @@ class Mxfp4SqTensor final : public EncodedTensor {
     double aggregate_bpw = 0.0;
     double distribution_entropy = 0.0;
 
-    std::vector<const DenseTensor*> buffers() const override {
+    std::vector<const tensor::DenseTensor*> buffers() const override {
         return {&blob, &row_q, &row_symbol_byte_offsets, &row_auxiliary};
     }
 
   protected:
-    const DenseTensor& primary() const override { return blob; }
+    const tensor::DenseTensor& primary() const override { return blob; }
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }
 };
 
-} // namespace tyloi
+} // namespace tyloi::encoding

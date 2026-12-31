@@ -16,10 +16,10 @@ class PagedKv {
 
   public:
     struct Layout {
-        tyloi::Device device{tyloi::DeviceType::cuda, 0};
+        tensor::Device device{tensor::DeviceType::cuda, 0};
         int64_t heads = 0;
         int64_t head_dim = 0;
-        ::tyloi::ScalarType dtype = ::tyloi::kFloat16;
+        tensor::ScalarType dtype = tensor::kFloat16;
         tyloi::state::KvQuantization quantization;
     };
     struct Sequence {
@@ -35,7 +35,7 @@ class PagedKv {
         std::vector<std::uint64_t> page_generations_;
         std::shared_ptr<const Identity> owner_;
         std::shared_ptr<std::vector<std::int32_t>> host_page_table_;
-        std::vector<std::pair<Device, ::tyloi::Tensor>> page_tables_;
+        std::vector<std::pair<tensor::Device, tensor::Tensor>> page_tables_;
         std::uint64_t table_revision_ = 0;
         bool table_dirty_ = false;
     };
@@ -61,7 +61,7 @@ class PagedKv {
     PagedKv(const PagedKv&) = delete;
     PagedKv& operator=(const PagedKv&) = delete;
 
-    using Growth = std::vector<std::pair<Device, std::size_t>>;
+    using Growth = std::vector<std::pair<tensor::Device, std::size_t>>;
     using Requirements = std::vector<std::pair<const Sequence*, int64_t>>;
     static Growth construction_growth(const std::vector<Layout>& layers, int64_t context, int32_t sequences,
                                       bool preallocate);
@@ -78,8 +78,8 @@ class PagedKv {
     tyloi::state::KvView view(size_t layer, const Sequence& sequence) const;
     // Read or write packed logical KV pages without dequantizing or invoking
     // an attention kernel. The tensors have shape [1, heads, tokens, width].
-    std::pair<::tyloi::Tensor, ::tyloi::Tensor> read(const Sequence& sequence, size_t layer, int64_t tokens) const;
-    void write(const Sequence& sequence, size_t layer, const ::tyloi::Tensor& key, const ::tyloi::Tensor& value,
+    std::pair<tensor::Tensor, tensor::Tensor> read(const Sequence& sequence, size_t layer, int64_t tokens) const;
+    void write(const Sequence& sequence, size_t layer, const tensor::Tensor& key, const tensor::Tensor& value,
                int64_t tokens) const;
     Stats stats() const noexcept;
 
@@ -90,13 +90,13 @@ class PagedKv {
     struct Pool {
         Layout layout;
         int64_t key_width = 0, value_width = 0;
-        ::tyloi::ScalarType dtype = ::tyloi::kFloat16;
-        ::tyloi::Tensor k_chunk_ptrs, v_chunk_ptrs;
-        std::vector<::tyloi::Tensor> k_chunks, v_chunks;
+        tensor::ScalarType dtype = tensor::kFloat16;
+        tensor::Tensor k_chunk_ptrs, v_chunk_ptrs;
+        std::vector<tensor::Tensor> k_chunks, v_chunks;
         KvView storage;
     };
     struct Chunk {
-        ::tyloi::Tensor k, v;
+        tensor::Tensor k, v;
         KvView storage;
     };
 

@@ -55,7 +55,6 @@ class WorkingSet final : public tyloi::Executor::Work {
             if (!layer_)
                 throw std::logic_error("prefill layer is not active");
             layer_ = false;
-            enabled_ = false;
             break;
         }
     }
@@ -71,12 +70,9 @@ class WorkingSet final : public tyloi::Executor::Work {
             row_packet_.emplace();
         return &*row_packet_;
     }
-    bool enabled() const noexcept { return layer_ && enabled_; }
-
   private:
     Executor& executor_;
     bool layer_ = false;
-    bool enabled_ = false;
     tyloi::LayerEvent::Mode mode_ = tyloi::LayerEvent::Mode::single;
     std::optional<gguf::EagerRowPacket> row_packet_;
 };
@@ -86,5 +82,4 @@ std::unique_ptr<tyloi::Executor::Work> make_working_set(Executor& executor) {
     return std::make_unique<WorkingSet>(executor);
 }
 gguf::EagerRowPacket* eager_gguf_row_packet() { return active ? active->row_packet() : nullptr; }
-bool decoded_work_active() noexcept { return active && active->enabled(); }
 } // namespace tyloi::cuda

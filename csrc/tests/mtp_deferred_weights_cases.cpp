@@ -1,14 +1,16 @@
 #include "mtp_policy_cases.h"
 #include "engine/models/common/mtp.h"
 
+namespace tyloi::test {
+
 namespace {
 
 struct DeferredPredictorFixture : tyloi::models::Mtp {
     int loaded = 0;
     std::unique_ptr<tyloi::models::MtpState> make_state() const override { return {}; }
     void reset(tyloi::models::MtpState&, std::int64_t) const override {}
-    tyloi::models::MtpStep step(tyloi::models::MtpState&, const tyloi::Tensor&, const tyloi::Tensor&,
-                                const tyloi::Tensor&, const tyloi::models::ForwardOptions&) const override {
+    tyloi::models::MtpStep step(tyloi::models::MtpState&, const tyloi::tensor::Tensor&, const tyloi::tensor::Tensor&,
+                                const tyloi::tensor::Tensor&, const tyloi::models::ForwardOptions&) const override {
         return {};
     }
     void trim_cache_to(tyloi::models::MtpState&, std::int64_t) const override {}
@@ -27,7 +29,7 @@ void check_deferred_predictor_weights() {
     auto owner = std::make_shared<int>(7);
     const std::weak_ptr<int> lifetime = owner;
     predictor.defer_weights(
-        {{Device(kCPU), 4096}},
+        {{tyloi::tensor::Device(tyloi::tensor::kCPU), 4096}},
         [owner, &attempts, identity](models::Mtp& target, const std::function<void()>& before_publish) {
             require(&target == identity && !target.weights_ready());
             if (++attempts == 1)
@@ -64,3 +66,5 @@ void check_deferred_predictor_weights() {
     rejects([&] { recursive.prepare_weights(); });
     require(!recursive.weights_ready());
 }
+
+} // namespace tyloi::test

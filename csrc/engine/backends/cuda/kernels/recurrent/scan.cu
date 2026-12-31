@@ -163,16 +163,18 @@ __global__ void selective_state_scan_prefill_kernel(const Value* __restrict__ x,
 
 namespace {
 
-bool selective_scan_supported(const ::tyloi::DenseTensor& tensor) {
-    return tensor.scalar_type() == ::tyloi::kFloat32 || tensor.scalar_type() == ::tyloi::kFloat16 ||
-           tensor.scalar_type() == ::tyloi::kBFloat16;
+bool selective_scan_supported(const tyloi::tensor::DenseTensor& tensor) {
+    return tensor.scalar_type() == tyloi::tensor::kFloat32 || tensor.scalar_type() == tyloi::tensor::kFloat16 ||
+           tensor.scalar_type() == tyloi::tensor::kBFloat16;
 }
 
-void selective_scan_check_parameters(const char* name, const ::tyloi::DenseTensor& dt_bias,
-                                     const ::tyloi::DenseTensor& a_log, const ::tyloi::DenseTensor& d, int64_t heads) {
-    for (const ::tyloi::DenseTensor* parameter : {&dt_bias, &a_log, &d}) {
-        if (!(parameter->is_cuda() && parameter->is_contiguous() && parameter->scalar_type() == ::tyloi::kFloat32 &&
-              parameter->dim() == 1 && parameter->numel() == heads))
+void selective_scan_check_parameters(const char* name, const tyloi::tensor::DenseTensor& dt_bias,
+                                     const tyloi::tensor::DenseTensor& a_log, const tyloi::tensor::DenseTensor& d,
+                                     int64_t heads) {
+    for (const tyloi::tensor::DenseTensor* parameter : {&dt_bias, &a_log, &d}) {
+        if (!(parameter->is_cuda() && parameter->is_contiguous() &&
+              parameter->scalar_type() == tyloi::tensor::kFloat32 && parameter->dim() == 1 &&
+              parameter->numel() == heads))
             throw std::runtime_error(std::string(name) +
                                      ": dt_bias/A_log/D must be contiguous CUDA f32 [H] on the state device");
     }
@@ -180,13 +182,13 @@ void selective_scan_check_parameters(const char* name, const ::tyloi::DenseTenso
 
 } // namespace
 
-::tyloi::DenseTensor selective_state_scan_decode_cuda(::tyloi::DenseTensor state, ::tyloi::DenseTensor x,
-                                                      ::tyloi::DenseTensor dt, ::tyloi::DenseTensor dt_bias,
-                                                      ::tyloi::DenseTensor a_log, ::tyloi::DenseTensor b,
-                                                      ::tyloi::DenseTensor c, ::tyloi::DenseTensor d,
-                                                      double dt_limit_lo, double dt_limit_hi) {
+tyloi::tensor::DenseTensor selective_state_scan_decode_cuda(
+    tyloi::tensor::DenseTensor state, tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor dt,
+    tyloi::tensor::DenseTensor dt_bias, tyloi::tensor::DenseTensor a_log, tyloi::tensor::DenseTensor b,
+    tyloi::tensor::DenseTensor c, tyloi::tensor::DenseTensor d, double dt_limit_lo, double dt_limit_hi) {
     const char* name = "selective_state_scan_decode";
-    if (!(state.is_cuda() && state.is_contiguous() && state.scalar_type() == ::tyloi::kFloat32 && state.dim() == 4))
+    if (!(state.is_cuda() && state.is_contiguous() && state.scalar_type() == tyloi::tensor::kFloat32 &&
+          state.dim() == 4))
         throw std::runtime_error(std::string(name) + ": state must be contiguous CUDA f32 [B,H,P,N]");
     const int64_t batches = state.size(0);
     const int64_t heads = state.size(1);
@@ -210,7 +212,7 @@ void selective_scan_check_parameters(const char* name, const ::tyloi::DenseTenso
     if (!(selective_scan_supported(x) && dt.scalar_type() == x.scalar_type() && b.scalar_type() == x.scalar_type() &&
           c.scalar_type() == x.scalar_type()))
         throw std::runtime_error(std::string(name) + ": x/dt/B/C must share one of f32, f16 or bf16");
-    for (const ::tyloi::DenseTensor* tensor : {&x, &dt, &b, &c}) {
+    for (const tyloi::tensor::DenseTensor* tensor : {&x, &dt, &b, &c}) {
         if (!(tensor->device() == state.device()))
             throw std::runtime_error(std::string(name) + ": every input must live on the state device");
     }
@@ -220,7 +222,7 @@ void selective_scan_check_parameters(const char* name, const ::tyloi::DenseTenso
     if (!(dt_limit_lo <= dt_limit_hi))
         throw std::runtime_error(std::string(name) + ": dt_limit_lo must not exceed dt_limit_hi");
 
-    auto output = ::tyloi::cuda::empty({batches, heads, columns}, state.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::empty({batches, heads, columns}, state.options().dtype(tyloi::tensor::kFloat32));
     const dim3 grid((unsigned)columns, (unsigned)heads, (unsigned)batches);
     const auto launch = [&]<class Value>() {
         selective_state_scan_decode_kernel<Value>
@@ -231,9 +233,9 @@ void selective_scan_check_parameters(const char* name, const ::tyloi::DenseTenso
                 output.data_ptr<float>(), (int)heads, (int)columns, (int)state_width, (int)groups, (float)dt_limit_lo,
                 (float)dt_limit_hi);
     };
-    if (x.scalar_type() == ::tyloi::kFloat32) {
+    if (x.scalar_type() == tyloi::tensor::kFloat32) {
         launch.template operator()<float>();
-    } else if (x.scalar_type() == ::tyloi::kFloat16) {
+    } else if (x.scalar_type() == tyloi::tensor::kFloat16) {
         launch.template operator()<__half>();
     } else {
         launch.template operator()<__nv_bfloat16>();
@@ -242,12 +244,10 @@ void selective_scan_check_parameters(const char* name, const ::tyloi::DenseTenso
     return output;
 }
 
-std::vector<::tyloi::DenseTensor> selective_state_scan_prefill_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor dt,
-                                                                    ::tyloi::DenseTensor dt_bias,
-                                                                    ::tyloi::DenseTensor a_log, ::tyloi::DenseTensor b,
-                                                                    ::tyloi::DenseTensor c, ::tyloi::DenseTensor d,
-                                                                    ::tyloi::DenseTensor initial_state,
-                                                                    double dt_limit_lo, double dt_limit_hi) {
+std::vector<tyloi::tensor::DenseTensor> selective_state_scan_prefill_cuda(
+    tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor dt, tyloi::tensor::DenseTensor dt_bias,
+    tyloi::tensor::DenseTensor a_log, tyloi::tensor::DenseTensor b, tyloi::tensor::DenseTensor c,
+    tyloi::tensor::DenseTensor d, tyloi::tensor::DenseTensor initial_state, double dt_limit_lo, double dt_limit_hi) {
     const char* name = "selective_state_scan_prefill";
     if (!(x.is_cuda() && x.is_contiguous() && x.dim() == 4))
         throw std::runtime_error(std::string(name) + ": x must be contiguous CUDA [B,T,H,P]");
@@ -278,11 +278,11 @@ std::vector<::tyloi::DenseTensor> selective_state_scan_prefill_cuda(::tyloi::Den
     const bool has_initial_state = initial_state.defined();
     if (!(!has_initial_state ||
           (initial_state.is_cuda() && initial_state.is_contiguous() &&
-           initial_state.scalar_type() == ::tyloi::kFloat32 &&
+           initial_state.scalar_type() == tyloi::tensor::kFloat32 &&
            initial_state.sizes().vec() == std::vector<int64_t>({batches, heads, columns, state_width}))))
         throw std::runtime_error(std::string(name) + ": initial_state must be contiguous CUDA f32 [B,H,P,N]");
 
-    auto options = ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(x.device());
+    auto options = tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kFloat32).device(x.device());
     auto output = ::tyloi::cuda::empty({batches, tokens, heads, columns}, options);
     auto final_state = has_initial_state ? initial_state.clone()
                                          : ::tyloi::cuda::zeros({batches, heads, columns, state_width}, options);
@@ -323,9 +323,9 @@ std::vector<::tyloi::DenseTensor> selective_state_scan_prefill_cuda(::tyloi::Den
         }
         }
     };
-    if (x.scalar_type() == ::tyloi::kFloat32) {
+    if (x.scalar_type() == tyloi::tensor::kFloat32) {
         launch.template operator()<float>();
-    } else if (x.scalar_type() == ::tyloi::kFloat16) {
+    } else if (x.scalar_type() == tyloi::tensor::kFloat16) {
         launch.template operator()<__half>();
     } else {
         launch.template operator()<__nv_bfloat16>();

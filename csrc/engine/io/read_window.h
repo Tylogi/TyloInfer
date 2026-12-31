@@ -8,7 +8,7 @@
 #include <memory>
 #include <stdexcept>
 
-namespace tyloinfer {
+namespace tyloi::io {
 
 // Bounded read-ahead for sequential recovery of immutable files.
 class ScopedFileReadWindow {
@@ -75,4 +75,4 @@ class ScopedFileReadWindow {
     std::unique_ptr<State> owned_;
 };
 
-} // namespace tyloinfer
+} // namespace tyloi::io

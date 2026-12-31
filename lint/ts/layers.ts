@@ -46,11 +46,18 @@ const dependencies: Record<string, string[]> = {
   plugins: ['package.json'],
 };
 const nodePackages: Record<string, string[]> = {
-  inference: ['fflate', 'saxes', 'pdfjs-dist', 'onnxruntime-node'],
+  inference: [
+    'fflate',
+    'saxes',
+    'pdfjs-dist',
+    'onnxruntime-node',
+    '@grpc/grpc-js',
+    '@bufbuild/protobuf',
+  ],
   server: ['fastify', '@fastify/websocket', 'ws'],
   host: ['@deepseek-ai/dsh', '@deepseek-ai/dsh-llm', '@deepseek-ai/schemastery'],
   desktop: ['electron'],
-  plugins: ['vite', 'postcss', 'typescript'],
+  plugins: ['esbuild', 'vite', 'postcss'],
   'lint/ts': ['@typescript-eslint/utils', 'eslint', 'typescript'],
   'lint/cpp': [],
 };
@@ -266,14 +273,23 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     const services = ESLintUtils.getParserServices(context);
     const root = context.languageOptions.parserOptions.tsconfigRootDir ?? context.cwd;
     const appRoot = resolve(root, 'app');
+    const sharedLayers = new Set(['contracts', 'inference', 'ui']);
     const layer = (file: string) => {
       const path = relative(root, file).split(sep);
       const [top = '', sub = ''] = path;
       if (top === 'lint') return `lint/${sub}`;
       if (top !== 'app')
         return top === 'package.json' || top === 'node_modules' || top === '..' ? top : 'tooling';
+      if (sub === 'shared' && sharedLayers.has(path[2] ?? '')) return path[2]!;
       if (sub === 'plugins' && (path[2] === 'client' || path[2] === 'host')) return path[2];
-      if (sub === 'host' || sub === 'client' || !Object.hasOwn(dependencies, sub)) return 'unknown';
+      if (
+        sub === 'shared' ||
+        sharedLayers.has(sub) ||
+        sub === 'host' ||
+        sub === 'client' ||
+        !Object.hasOwn(dependencies, sub)
+      )
+        return 'unknown';
       return sub;
     };
     const path = relative(root, context.filename).split(sep);
@@ -303,7 +319,7 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       );
     }
     const agentBoot = context.filename === resolve(appRoot, 'desktop/agent/boot.mts');
-    const dataDir = resolve(appRoot, 'inference/data-dir');
+    const dataDir = resolve(appRoot, 'shared/inference/data-dir');
     function targetFile(source: TSESTree.Node, raw: string) {
       const target = services.getSymbolAtLocation(source)?.declarations?.[0]?.getSourceFile();
       if (target && !['node_modules', '..'].includes(layer(target.fileName)))
@@ -312,7 +328,7 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
         return resolve(dirname(context.filename), raw);
       // CSS, SVG and unresolved imports may have no TypeScript declaration.
       if (raw.startsWith('@ui/') || raw.startsWith('@contracts/'))
-        return resolve(appRoot, raw.slice(1));
+        return resolve(appRoot, 'shared', raw.slice(1));
       if (raw === '#manifest') return resolve(root, 'package.json');
     }
 
@@ -321,6 +337,13 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       const to = layer(file);
       const role = testRole(parts);
       if (role && (role !== test || from !== to)) return `${to} ${role} test code`;
+      if (
+        from !== 'inference' &&
+        to === 'inference' &&
+        parts[3] === 'rpc' &&
+        parts[4] === 'generated'
+      )
+        return 'inference/rpc/generated';
       if (packageLayer === 'web/api' && to === 'ui') return to;
       if (to === 'web' && (webBase || webArea === 'features')) {
         const target = parts

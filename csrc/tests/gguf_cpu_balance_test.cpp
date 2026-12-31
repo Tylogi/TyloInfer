@@ -88,27 +88,27 @@ void check_shared_worker() {
             "submitted group lost work or stopped at a failed read after owner destruction");
 }
 void check_measured_selection() {
-    using tyloi::MoeDispatchCost;
-    using tyloi::select_moe_cpu_work;
-    const tyloi::MoeDispatchRates rates{1., 0., 0.};
-    require(select_moe_cpu_work({}, rates).empty(), "empty routes scheduled CPU work");
-    require(select_moe_cpu_work({{120., 60, true}}, rates) == std::vector<bool>{false},
+    using tyloi::weights::MoeDispatchCost;
+    using tyloi::weights::select_moe_cpu_work;
+    const tyloi::weights::MoeDispatchRates rates{1., 0., 0.};
+    require(tyloi::weights::select_moe_cpu_work({}, rates).empty(), "empty routes scheduled CPU work");
+    require(tyloi::weights::select_moe_cpu_work({{120., 60, true}}, rates) == std::vector<bool>{false},
             "CPU took a sole miss whose complete GPU cost is lower");
-    const std::vector<MoeDispatchCost> costs(3, {120., 60, true});
-    require(select_moe_cpu_work(costs, rates) == std::vector<bool>{true, false, false},
+    const std::vector<tyloi::weights::MoeDispatchCost> costs(3, {120., 60, true});
+    require(tyloi::weights::select_moe_cpu_work(costs, rates) == std::vector<bool>{true, false, false},
             "measured split did not hide CPU work behind remaining uploads");
-    require(select_moe_cpu_work({{8000., 10, true}}, rates) == std::vector<bool>{false} &&
-                select_moe_cpu_work({{1., 10, true}}, rates) == std::vector<bool>{true},
+    require(tyloi::weights::select_moe_cpu_work({{8000., 10, true}}, rates) == std::vector<bool>{false} &&
+                tyloi::weights::select_moe_cpu_work({{1., 10, true}}, rates) == std::vector<bool>{true},
             "measured CPU selection did not recover after its cost fell");
-    require(select_moe_cpu_work({{1., 10, false}}, rates) == std::vector<bool>{false},
+    require(tyloi::weights::select_moe_cpu_work({{1., 10, false}}, rates) == std::vector<bool>{false},
             "unsupported host arithmetic entered the measured CPU lane");
     // This stateless cost selector does not replace the removed regression.
     // Automatic Graph uses the feedback controller tested below.
 }
 void check_feedback_and_reprobe() {
-    tyloi::MoeCpuSplit empty;
+    tyloi::weights::MoeCpuSplit empty;
     require(empty.quota(0) == 0, "empty route set scheduled CPU work");
-    tyloi::MoeCpuSplit stalled;
+    tyloi::weights::MoeCpuSplit stalled;
     stalled.observe(1, 1, 1, true, 2000., 1000., 1800.);
     for (int i = 0; i < 63; ++i)
         require(stalled.quota(1) == 0, "slow CPU lane was probed before its bounded interval");
@@ -119,7 +119,7 @@ void check_feedback_and_reprobe() {
     stalled.observe(1, 1, 1, false, 1., 1000., 0.);
     require(stalled.quota(1, false) == 1, "successful CPU recovery did not restore measured work");
 
-    tyloi::MoeCpuSplit fast, slow, incomplete;
+    tyloi::weights::MoeCpuSplit fast, slow, incomplete;
     fast.observe(8, 4, 4, true, 1., 1000., 0.);
     incomplete.observe(8, 4, 4, true, 1., 1000., 0.);
     for (int i = 0; i < 8; ++i) {
@@ -138,20 +138,20 @@ void check_feedback_and_reprobe() {
     slow.observe(6, 1, 1, false, 20'000., 300'000., 0.);
     require(slow.quota(6, false) == 1, "a successful probe did not retain its tested CPU quota");
 
-    tyloi::MoeCpuSplit balanced;
+    tyloi::weights::MoeCpuSplit balanced;
     balanced.observe(8, 4, 4, true, 1., 1000., 0.);
     for (int step = 0; step < 128; ++step) {
         const auto assigned = balanced.quota(8, false);
         require(assigned == 4, "sub-expert timing noise changed the CPU quota");
         balanced.observe(8, assigned, assigned, step % 2 != 0, 400'000., 420'000., step % 2 != 0 ? 20'000. : 0.);
     }
-    tyloi::MoeCpuSplit limited;
+    tyloi::weights::MoeCpuSplit limited;
     limited.observe(8, 4, 4, true, 400'000., 990'000., 195'000.);
     require(limited.quota(8, false) == 2,
             "CPU quota used the route publication horizon instead of the concurrent math window");
 }
 void check_cold_start() {
-    tyloi::MoeCpuSplit frozen, unassigned;
+    tyloi::weights::MoeCpuSplit frozen, unassigned;
     // A single stage can see different selected sets in discovery, validation
     // and replay. None of those unobserved calls can expand the initial test.
     for (int repeat = 0; repeat < 32; ++repeat)
@@ -161,11 +161,11 @@ void check_cold_start() {
             require(unassigned.quota(missing) == 1, "unassigned CPU lane fabricated a measured share");
             unassigned.observe(missing, 1, 0, false, 0., 30'000., 0.);
         }
-    tyloi::MoeCpuSplit partial;
+    tyloi::weights::MoeCpuSplit partial;
     partial.observe(8, 4, 1, false, 20'000., 30'000., 0.);
     require(partial.quota(8, false) == 1, "partial first CPU assignment calibrated its uncompleted target quota");
 
-    tyloi::MoeCpuSplit single;
+    tyloi::weights::MoeCpuSplit single;
     single.observe(1, 1, 1, false, 20'000., 30'000., 0.);
     for (const std::size_t missing : {8u, 64u, 1024u})
         require(single.quota(missing, false) == 1, "one measured CPU expert expanded with an increased miss count");
@@ -173,7 +173,7 @@ void check_cold_start() {
         single.observe(1, single.quota(1), 1, false, 20'000., 30'000., 0.);
     require(single.quota(64, false) == 1, "demand-limited CPU observations grew an untested larger quota");
 
-    tyloi::MoeCpuSplit reduced;
+    tyloi::weights::MoeCpuSplit reduced;
     reduced.observe(8, 4, 4, true, 20'000., 30'000., 0.);
     for (int repeat = 0; repeat < 16; ++repeat)
         for (const std::size_t missing : {0u, 1u, 2u, 3u}) {
@@ -188,7 +188,7 @@ void check_cold_start() {
     require(reduced.quota(64, false) == 0, "an overrun in a smaller CPU batch retained an unaffordable larger quota");
 
     for (const std::size_t missing : {2u, 8u, 64u, 1024u}) {
-        tyloi::MoeCpuSplit productive, expensive;
+        tyloi::weights::MoeCpuSplit productive, expensive;
         require(productive.quota(missing, false) == 1 && expensive.quota(missing, false) == 1,
                 "fresh CPU lane did not start with one expert");
         // A valid first assignment establishes only its real one-expert share.
@@ -245,7 +245,7 @@ void check_cpu_completion_feedback() {
     // publication can still lose a short race, producing a positive final
     // wait. Repeated handoff latency must not reject a productive CPU lane.
     for (const std::size_t missing : {1u, 3u, 8u}) {
-        tyloi::MoeCpuSplit completed, still_busy;
+        tyloi::weights::MoeCpuSplit completed, still_busy;
         const auto initial = completed.quota(missing, false);
         for (int step = 0; step < 256; ++step) {
             const auto assigned = completed.quota(missing, false);
@@ -261,7 +261,7 @@ void check_cpu_completion_feedback() {
     }
 }
 void check_probe_cost_isolation() {
-    tyloi::MoeCpuSplit large_batch, small_batch;
+    tyloi::weights::MoeCpuSplit large_batch, small_batch;
     large_batch.observe(8, 4, 4, true, 1., 30'000., 0.);
     small_batch.observe(8, 4, 4, true, 1., 30'000., 0.);
     // Equal overlap feedback must reach the same recovery point even when
@@ -294,8 +294,8 @@ void check_probe_cost_isolation() {
 }
 void check_probe_cost_budget() {
     constexpr double gpu_ns = 30'000., slow_cpu_ns = 8'010'000., extra_ns = slow_cpu_ns - gpu_ns;
-    tyloi::MoeCpuSplit model;
-    const auto measure_probe = [&](tyloi::MoeCpuSplit& split) {
+    tyloi::weights::MoeCpuSplit model;
+    const auto measure_probe = [&](tyloi::weights::MoeCpuSplit& split) {
         // Reject ordinary work, then measure the first actual one-expert
         // recovery. Its unknown cost cannot be predicted in advance; its
         // full wait must become debt before any subsequent exploration.
@@ -320,7 +320,7 @@ void check_probe_cost_budget() {
                 "rejected CPU wake probes exceeded their measured exploration budget");
     }
     require(probes > 0, "cost protection permanently disabled CPU recovery");
-    tyloi::MoeCpuSplit frozen;
+    tyloi::weights::MoeCpuSplit frozen;
     measure_probe(frozen);
     for (int i = 0; i < 20'000; ++i)
         require(frozen.quota(1, false) == 0 && frozen.quota(0) == 0,
@@ -338,7 +338,7 @@ void check_probe_cost_budget() {
     }
     require(recovered, "a previously expensive CPU lane did not recover after load changed");
 
-    tyloi::MoeCpuSplit waiting, shared_delay, gpu_delay;
+    tyloi::weights::MoeCpuSplit waiting, shared_delay, gpu_delay;
     waiting.observe(1, 1, 1, true, 2'000'000., 100'000., 1'900'000.);
     shared_delay.observe(1, 1, 1, false, 2'000'000., 3'000'000., 0.);
     gpu_delay.observe(1, 1, 1, false, 1000., 3'000'000., 0.);
@@ -347,7 +347,7 @@ void check_probe_cost_budget() {
 
     // An unexpectedly more costly probe creates debt, which survives future
     // observations and blocks repeats until actual GPU time pays for it.
-    tyloi::MoeCpuSplit overrun;
+    tyloi::weights::MoeCpuSplit overrun;
     overrun.observe(1, 1, 1, true, 2000., 1000., 1800.);
     for (int i = 0; i < 63; ++i)
         require(overrun.quota(1) == 0, "probe interval shortened");
@@ -360,8 +360,8 @@ void check_probe_cost_budget() {
 }
 
 void check_total_routed_cost() {
-    const tyloi::MoeCpuWorkload large{8'000'000, 4}, small{2'000'000, 1};
-    tyloi::MoeCpuSplit split;
+    const tyloi::weights::MoeCpuWorkload large{8'000'000, 4}, small{2'000'000, 1};
+    tyloi::weights::MoeCpuSplit split;
     split.observe(4, 0, 0, false, 0., 300'000., 0., large);
     // The CPU misses the join deadline but avoids a more expensive upload.
     // Its complete 250 us stage beats the measured 300 us GPU-only stage.
@@ -382,7 +382,7 @@ void check_total_routed_cost() {
     split.observe(4, 1, 1, true, 8'000'000., 130'000., 7'950'000., large);
     require(split.quota(4, false, large) == 0, "stale fast observations prevented rejection after CPU load increased");
 
-    tyloi::MoeCpuSplit stale;
+    tyloi::weights::MoeCpuSplit stale;
     stale.observe(4, 0, 0, false, 0., 300'000., 0., large);
     stale.observe(4, 1, 1, true, 100'000., 180'000., 70'000., large);
     stale.observe(1, 1, 1, true, 100'000., 25'000., 90'000., small);
@@ -390,13 +390,13 @@ void check_total_routed_cost() {
         stale.observe(1, 0, 0, false, 0., 30'000., 0., small);
     require(stale.quota(4, false, large) == 0, "expired workload costs bypassed the bounded CPU recovery policy");
 
-    tyloi::MoeCpuSplit overhead;
+    tyloi::weights::MoeCpuSplit overhead;
     overhead.observe(4, 0, 0, false, 0., 100'000., 0., large);
     overhead.observe(4, 1, 1, false, 20'000., 200'000., 0., large);
     require(overhead.quota(4, false, large) == 0,
             "CPU selection overhead was ignored when math itself needed no join wait");
 
-    tyloi::MoeCpuSplit sustained;
+    tyloi::weights::MoeCpuSplit sustained;
     sustained.observe(4, 0, 0, false, 0., 300'000., 0., large);
     int refreshed = 0, cpu_steps = 0;
     for (int i = 0; i < 256; ++i) {

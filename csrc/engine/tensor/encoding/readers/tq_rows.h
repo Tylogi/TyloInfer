@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::encoding {
 using TqRead = std::function<void(std::uint64_t, std::byte*, std::size_t)>;
 
 inline constexpr std::uint16_t kTqRelative[]{0x3400, 0x34d0, 0x35ca, 0x36f7, 0x3830, 0x390a, 0x3a10, 0x3b4b,
@@ -419,4 +419,4 @@ inline std::vector<std::int64_t> tq_tensor_shape(std::size_t bytes, const TqRead
         throw std::invalid_argument("TQ logical rows differ");
     return logical;
 }
-} // namespace tyloi
+} // namespace tyloi::encoding

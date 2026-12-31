@@ -18,8 +18,8 @@ void run_mmq_swiglu_quantize() {
     using namespace tyloi;
     namespace mmq = tyloi::cuda::gguf::mmq;
     const auto stream = mfq_current_cuda_stream();
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
-    const auto same = [](const DenseTensor& a, const DenseTensor& b) {
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
+    const auto same = [](const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b) {
         const auto x = a.cpu().contiguous(), y = b.cpu().contiguous();
         if (!tyloi::cuda::test::same_host_tensor(x, y))
             throw std::runtime_error("MMQ fused SwiGLU changed Q8 payload/scales/sums/zero guard");
@@ -28,7 +28,7 @@ void run_mmq_swiglu_quantize() {
         std::vector<float> values(size_t(rows) * width * 2);
         for (size_t i = 0; i < values.size(); ++i)
             values[i] = i % 53 == 0 ? 0.f : std::sin(float(i) * .073f + salt) * (i % 47 == 0 ? 90.f : 3.f);
-        return cuda::tensor(values).reshape({rows, 2 * width}).to(kCUDA);
+        return cuda::tensor(values).reshape({rows, 2 * width}).to(tyloi::tensor::kCUDA);
     };
     int cases = 0;
     for (auto type : {GGML_TYPE_Q2_0, GGML_TYPE_Q2_K, GGML_TYPE_IQ1_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS,
@@ -44,7 +44,7 @@ void run_mmq_swiglu_quantize() {
                         gu.zero_();
                     auto hidden = cuda::empty({rows, width}, options);
                     const auto bytes = mmq::activation_bytes(rows, width);
-                    auto expected = cuda::empty({int64_t(bytes)}, options.dtype(kUInt8)),
+                    auto expected = cuda::empty({int64_t(bytes)}, options.dtype(tyloi::tensor::kUInt8)),
                          actual = cuda::empty_like(expected);
                     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemsetAsync(expected.data_ptr(), 0xa5, bytes, stream));
                     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemsetAsync(actual.data_ptr(), 0x5a, bytes, stream));
@@ -61,14 +61,15 @@ void run_mmq_swiglu_quantize() {
             for (float limit : {0.f, 1.5f}) {
                 constexpr int rows = 5, width = 256;
                 const auto gu = input(rows, width, 703);
-                const auto half = gu.to(kFloat16);
+                const auto half = gu.to(tyloi::tensor::kFloat16);
                 const auto gate = half.narrow(1, 0, width).contiguous();
                 const auto up = half.narrow(1, width, width).contiguous();
                 const auto hidden = (rounding == mmq::SwigluRounding::fp16_separate_sigmoid && limit == 0.f
                                          ? (gate * cuda::sigmoid(gate)) * up
                                          : cuda::expert_activation(ops::MlpActivation::silu_gated, gate, up, limit))
-                                        .to(kFloat32);
-                auto expected = cuda::empty({int64_t(mmq::activation_bytes(rows, width))}, options.dtype(kUInt8));
+                                        .to(tyloi::tensor::kFloat32);
+                auto expected =
+                    cuda::empty({int64_t(mmq::activation_bytes(rows, width))}, options.dtype(tyloi::tensor::kUInt8));
                 auto actual = cuda::empty_like(expected);
                 mmq::quantize(hidden.data_ptr<float>(), nullptr, expected.data_ptr(), int(type), width, rows, stream);
                 mmq::swiglu_quantize(gu.data_ptr<float>(), actual.data_ptr(), int(type), width, rows, limit, stream,
@@ -80,7 +81,7 @@ void run_mmq_swiglu_quantize() {
         constexpr int rows = 5, width = 256;
         const auto type = GGML_TYPE_Q4_K;
         auto gu = input(rows, width, 702), hidden = cuda::empty({rows, width}, options);
-        auto output = cuda::empty({int64_t(mmq::activation_bytes(rows, width))}, options.dtype(kUInt8));
+        auto output = cuda::empty({int64_t(mmq::activation_bytes(rows, width))}, options.dtype(tyloi::tensor::kUInt8));
         auto expected = cuda::empty_like(output);
         tyloi::cuda::DecodeWindow graph(stream);
         {

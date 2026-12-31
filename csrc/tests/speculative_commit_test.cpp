@@ -6,8 +6,8 @@
 #include <stdexcept>
 
 namespace {
-using tyloi::Tensor;
 using tyloi::state::Recurrent;
+using tyloi::tensor::Tensor;
 
 void check(bool condition, const char* message) {
     if (!condition)
@@ -30,13 +30,13 @@ void set(Recurrent::State& state, float convolution, float recurrent) {
 }
 
 bool values(const Recurrent::State& state, float convolution, float recurrent) {
-    const auto scalar = [](const Tensor& tensor) { return tensor.dense().data_ptr<float>()[0]; };
+    const auto scalar = [](const tyloi::tensor::Tensor& tensor) { return tensor.dense().data_ptr<float>()[0]; };
     return scalar(state.convolution) == convolution && scalar(state.recurrent) == recurrent;
 }
 
 Recurrent make_state() {
     using namespace tyloi;
-    const auto options = TensorOptions().device(kCPU).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
     Recurrent state;
     state.view() = {ops::zeros({1, 2, 1}, options), ops::zeros({1, 1, 2, 2}, options), false};
     set(state.view(), 1, 2);

@@ -1,7 +1,7 @@
 import { isKvBits } from '@contracts/rules/kv';
-import { loadJobProgress } from '../../contracts/format/load-progress.ts';
+import { loadJobProgress } from '../../shared/contracts/format/load-progress.ts';
 import type { JobProgress } from '@contracts/api';
-import type { LoadOptions, ModelDescription } from '../../contracts/api/native.ts';
+import type { LoadOptions, ModelDescription } from '../../shared/contracts/api/native.ts';
 import type { LoadContextDefaults } from '@contracts/rules/load-context';
 
 export function loadContext(settings: LoadOptions = {}): LoadContextDefaults {

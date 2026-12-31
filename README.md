@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/ui/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
+  <img src="app/shared/ui/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
 </p>
 
 <h1 align="center">TyloInfer</h1>
@@ -70,7 +70,7 @@ NVIDIA RTX 3090 Ti · 4K input · 256 output
 
 ## Quick start
 
-Install Node.js (`^24.22.3 || >=26.13.1`), pnpm, Ninja, CMake and a C++ toolchain. Media input uses FFmpeg and ffprobe. CUDA builds also require the NVIDIA CUDA Toolkit.
+Install Node.js (`>=24`), pnpm, Ninja, CMake and a C++ toolchain. Media input uses FFmpeg and ffprobe. CUDA builds also require the NVIDIA CUDA Toolkit.
 
 ```sh
 make build
@@ -111,4 +111,4 @@ TQ models are produced with [TyloQuant](https://github.com/Tylogi/TyloQuant), wh
 
 [Build](docs/guide/build.md) · [Serving](docs/guide/server.md) · [HTTP API](docs/api/http.md) · [TQ](docs/formats/tq.md) · [Runtime support](docs/runtime/support.md) · [Packaging](docs/guide/build.md#desktop-packaging)
 
-Licensed under [Apache 2.0](LICENSE). Third-party acknowledgements are in [NOTICE](NOTICE) and [LICENSES](LICENSES).
+Licensed under [Apache 2.0](LICENSE). Third-party acknowledgements are in [NOTICE](NOTICE).

@@ -26,7 +26,7 @@ struct IndexArchive {
     // Restore the active INT16 suffix directly without copying its retained
     // FP32 companion. Validate the complete archive geometry before any read.
     void read_slice_into(std::size_t at, std::uint8_t* destination, std::size_t count, std::size_t expected_bytes,
-                         std::vector<tyloi::FileReadRange>* pending = nullptr) const {
+                         std::vector<tyloi::io::FileReadRange>* pending = nullptr) const {
         if (at > expected_bytes || count > expected_bytes - at)
             throw std::out_of_range("QSA index slice exceeds archive");
         if (count && !destination)
@@ -71,7 +71,7 @@ struct Session {
     int heads = 0, kv_heads = 0, width = 0, padded = 0, index_width = 0, ram_bits = 0;
     std::shared_ptr<tyloinfer::qsa::RamKvSnapshot> kv;
     std::vector<std::shared_ptr<IndexArchive>> index;
-    ::tyloi::DenseTensor tail_keys, tail_values, tail_index;
+    tensor::DenseTensor tail_keys, tail_values, tail_index;
     std::size_t resident_bytes() const {
         std::size_t bytes = sizeof(*this) + index.size() * sizeof(IndexArchive);
         if (kv)

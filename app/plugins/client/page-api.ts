@@ -1,9 +1,9 @@
 import { readPrefixPages } from '@contracts/services/readPrefixPages';
-import type { ListenerChange, OptimizationServices } from '../../contracts/services.ts';
+import type { ListenerChange, OptimizationServices } from '../../shared/contracts/services.ts';
 import { rpcCall } from './model-api.ts';
-import type { JobProgress } from '../../contracts/api/jobs.ts';
+import type { JobProgress } from '../../shared/contracts/api/jobs.ts';
 import type { RpcConnection } from './types.ts';
-import { downloadJob, selectDownloadFiles } from '../../contracts/catalog/downloads.ts';
+import { downloadJob, selectDownloadFiles } from '../../shared/contracts/catalog/downloads.ts';
 import {
   CACHE_TEXT_LIMIT,
   isCoreResource,
@@ -13,8 +13,13 @@ import {
   type RpcInputs,
   type CoreParams,
   type StudioParams,
-} from '../../contracts/rpc/schema.ts';
-import type { CacheQuery, ModelDescription } from '../../contracts/api/native.ts';
+} from '../../shared/contracts/rpc/schema.ts';
+import type {
+  CacheQuery,
+  LoadOptions,
+  LoadPlan,
+  ModelDescription,
+} from '../../shared/contracts/api/native.ts';
 type PageParams = { status?: StudioParams; analysis?: { model: string }; downloads?: CoreParams };
 export type PageApi = ReturnType<typeof createPageApi>;
 
@@ -250,6 +255,8 @@ export function createPageApi(connection: RpcConnection) {
       ),
     cacheProfile: async (id: string, signal?: AbortSignal) =>
       (await read('cache_profile', { model: id }, signal)).profile,
+    loadPlan: (id: string, options: LoadOptions, signal?: AbortSignal): Promise<LoadPlan> =>
+      call('models/load-plan', { id, options }, signal),
     directory: (path?: string, signal?: AbortSignal) =>
       read('directory', path ? { path } : {}, signal),
     modelDirectory: (id: string, signal?: AbortSignal) => read('directory', { model: id }, signal),

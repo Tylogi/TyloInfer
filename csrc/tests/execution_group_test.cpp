@@ -3,7 +3,7 @@
 
 #include <iostream>
 
-using test_check::require;
+using tyloi::test::require;
 
 int main() {
     using Group = tyloi::engine::ExecutionGroup;

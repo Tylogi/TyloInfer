@@ -8,15 +8,15 @@
 
 namespace tyloi::metal {
 namespace affine_cache_detail {
-using Layer = std::array<tyloi::MlxAffineLayout, 3>;
+using Layer = std::array<encoding::MlxAffineLayout, 3>;
 const std::string& dtype(const MfqContainer&, const std::string&);
-const std::string& dtype(const tyloi::source::Source&, const std::string&);
+const std::string& dtype(const tyloi::weights::Source&, const std::string&);
 std::uint64_t extent(const MfqContainer&, const std::string&);
-std::uint64_t extent(const tyloi::source::Source&, const std::string&);
+std::uint64_t extent(const tyloi::weights::Source&, const std::string&);
 std::vector<std::byte> read_prefix(const MfqContainer&, const std::string&, std::size_t);
-std::vector<std::byte> read_prefix(const tyloi::source::Source&, const std::string&, std::size_t);
+std::vector<std::byte> read_prefix(const tyloi::weights::Source&, const std::string&, std::size_t);
 void prepared(const MfqContainer&, const std::string&);
-void prepared(const tyloi::source::Source&, const std::string&);
+void prepared(const tyloi::weights::Source&, const std::string&);
 struct Description {
     std::vector<Layer> layers;
     std::vector<tyloi::weights::Segments> segments;
@@ -31,10 +31,10 @@ template <class Source> Description describe(const Source& model, const std::vec
             if (dtype(model, name) != "MLX-AFFINE")
                 throw std::invalid_argument("MLX expert cache requires native affine tensors");
             auto bytes = read_prefix(model, name, 8);
-            const auto length = tyloi::MlxAffineLayout::prefix_size(bytes.data(), bytes.size());
+            const auto length = encoding::MlxAffineLayout::prefix_size(bytes.data(), bytes.size());
             bytes = read_prefix(model, name, length);
             auto& layout = layer[p];
-            layout = tyloi::MlxAffineLayout::parse(bytes.data(), bytes.size());
+            layout = encoding::MlxAffineLayout::parse(bytes.data(), bytes.size());
             if (layout.shape.size() != 3 || layout.total_bytes() != extent(model, name) ||
                 std::any_of(layout.shape.begin(), layout.shape.end(),
                             [](auto dim) { return dim < 1 || dim > INT_MAX; }))

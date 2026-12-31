@@ -6,7 +6,6 @@
 #include "engine/backends/metal/native/tensor/buffer.h"
 #include "engine/backends/metal/native/indirect.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "mlx_moe_ops.h"
 #include "ggml.h"
 
@@ -221,8 +220,7 @@ bool gather_prefill(int input, int output, int experts, std::size_t routes, cons
 }
 
 bool simd_prefill(int input, int output, int experts, std::size_t routes) {
-    return routes >= std::size_t(experts) * (output > input ? 32 : 16) &&
-           (mlx_metal_nax_disabled() || !metal_supports_nax());
+    return routes >= std::size_t(experts) * (output > input ? 32 : 16) && !metal_supports_nax();
 }
 
 array gather_prefill_input(const array& input, int experts, int routes, bool shared, const MlxGgufRoutePlan& plan) {
@@ -593,7 +591,7 @@ array MlxGgufWeight::mixed_matmul(const array& input, const array& ids, bool sha
                    0.f, false, {})
             .front();
     }
-    if (tokens > 8 && !mlx_metal_nax_disabled() && metal_supports_nax()) {
+    if (tokens > 8 && metal_supports_nax()) {
         std::optional<MlxGgufRoutePlan> owned;
         if (!plan) {
             owned = gguf_route_plan(ids, expert_count(), true);
@@ -636,7 +634,7 @@ array MlxGgufWeight::mixed_swiglu(const MlxGgufWeight& up, const array& input, c
     if (ids.shape(0) > 8) {
         std::optional<MlxGgufRoutePlan> owned;
         std::optional<array> gathered;
-        const bool nax = !mlx_metal_nax_disabled() && metal_supports_nax();
+        const bool nax = metal_supports_nax();
         if (nax || simd_prefill(input_size(), output_size(), expert_count(), ids.size())) {
             if (!plan) {
                 owned = gguf_route_plan(ids, expert_count(), true);

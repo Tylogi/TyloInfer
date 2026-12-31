@@ -14,10 +14,10 @@ int main() try {
         return 77;
     cuda::Executor executor({}, 0);
     auto execution = executor.enter();
-    const auto cpu = TensorOptions{}.device(kCPU).dtype(kFloat32);
-    const Device device(kCUDA, 0);
+    const auto cpu = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
     int cases = 0;
-    for (const auto dtype : {kFloat32, kFloat16, kBFloat16})
+    for (const auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16})
         for (const int rows : {1, 2, 5, 9})
             for (const int experts : {17, 32, 33, 65, 129, 256, 511, 512})
                 for (const int requested : {1, 8, 32})
@@ -31,14 +31,14 @@ int main() try {
                                                                       : float(std::sin(i * .137) * 9.);
                             host.data_ptr<float>()[experts - 1] = NAN;
                             auto input = host.to(device, dtype);
-                            auto ids = cuda::empty({rows, count}, input.options().dtype(kInt32));
-                            auto weights = cuda::empty({rows, count}, input.options().dtype(kFloat32));
+                            auto ids = cuda::empty({rows, count}, input.options().dtype(tyloi::tensor::kInt32));
+                            auto weights = cuda::empty({rows, count}, input.options().dtype(tyloi::tensor::kFloat32));
                             auto reference_ids = cuda::empty_like(ids);
                             auto reference_weights = cuda::empty_like(weights);
                             using namespace cuda::moe_raw;
-                            const auto numeric = dtype == kFloat16    ? cuda::NumericType::f16
-                                                 : dtype == kBFloat16 ? cuda::NumericType::bf16
-                                                                      : cuda::NumericType::f32;
+                            const auto numeric = dtype == tyloi::tensor::kFloat16    ? cuda::NumericType::f16
+                                                 : dtype == tyloi::tensor::kBFloat16 ? cuda::NumericType::bf16
+                                                                                     : cuda::NumericType::f32;
                             Router route{input.data_ptr(),
                                          nullptr,
                                          reference_ids.data_ptr<int32_t>(),

@@ -4,7 +4,6 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/weight_upload.h"
@@ -28,34 +27,37 @@
 namespace tyloi::weights {
 namespace {
 
-Tensor replace_buffers(const Tensor& tensor, const std::vector<DenseTensor>& buffers) {
-    if (const auto* ggml = tensor.representation<GgmlQuantizedTensor>(); ggml && (ggml->rotation || ggml->correction))
+tensor::Tensor replace_buffers(const tensor::Tensor& tensor, const std::vector<tensor::DenseTensor>& buffers) {
+    if (const auto* ggml = tensor.representation<encoding::GgmlQuantizedTensor>();
+        ggml && (ggml->rotation || ggml->correction))
         throw std::invalid_argument("streamed GGML layers require self-contained weights");
-    if (const auto* encoded = tensor.representation<EncodedTensor>())
+    if (const auto* encoded = tensor.representation<encoding::EncodedTensor>())
         return encoded->with_buffers(buffers);
     if (tensor.is_encoded())
         throw std::invalid_argument("unsupported streamed layer weight encoding");
     return buffers.at(0);
 }
 
-DenseTensor view(const DenseTensor& arena, const DenseTensor& source, std::size_t offset) {
-    return DenseTensor(arena.storage(),
-                       make_contiguous_view(nullptr, source.sizes(), source.scalar_type(), arena.device()), offset);
+tensor::DenseTensor view(const tensor::DenseTensor& arena, const tensor::DenseTensor& source, std::size_t offset) {
+    return tensor::DenseTensor(
+        arena.storage(), tensor::make_contiguous_view(nullptr, source.sizes(), source.scalar_type(), arena.device()),
+        offset);
 }
 
-DenseTensor vacant_arena(Device device, std::size_t bytes) {
-    auto storage = std::make_shared<TensorStorage>();
+tensor::DenseTensor vacant_arena(tensor::Device device, std::size_t bytes) {
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->device = device;
     const std::array shape{static_cast<std::int64_t>(bytes)};
-    return DenseTensor(std::move(storage), make_contiguous_view(nullptr, shape, kUInt8, device));
+    return tensor::DenseTensor(std::move(storage),
+                               tensor::make_contiguous_view(nullptr, shape, tensor::kUInt8, device));
 }
 
 } // namespace
 
 struct LayerStream::Impl {
-    struct RamImages final : HostCache {
+    struct RamImages final : memory::HostCache {
         struct Image {
-            DenseTensor bytes;
+            tensor::DenseTensor bytes;
             std::size_t file_bytes = 0;
         };
         mutable std::mutex mutex;
@@ -97,18 +99,18 @@ struct LayerStream::Impl {
     struct Fragment {
         std::size_t offset;
         std::size_t bytes;
-        DenseTensor source;
-        const FileRangeReader* reader = nullptr;
+        tensor::DenseTensor source;
+        const io::FileRangeReader* reader = nullptr;
         std::uint64_t file_offset = 0;
         std::function<void(std::uint64_t, std::byte*, std::size_t)> read;
     };
     struct Layer {
         std::size_t size;
-        DenseTensor packed;
+        tensor::DenseTensor packed;
         std::vector<Fragment> fragments;
     };
     struct Slot {
-        DenseTensor bytes;
+        tensor::DenseTensor bytes;
         std::shared_ptr<RamImages::Image> source;
         cuda::Event ready, used;
         std::size_t layer = std::numeric_limits<std::size_t>::max();
@@ -116,12 +118,12 @@ struct LayerStream::Impl {
     };
     struct Binding {
         std::size_t layer;
-        Tensor* target;
+        tensor::Tensor* target;
     };
 
-    Device device;
+    tensor::Device device;
     cuda::Stream copy;
-    std::map<std::filesystem::path, std::unique_ptr<FileRangeReader>> readers;
+    std::map<std::filesystem::path, std::unique_ptr<io::FileRangeReader>> readers;
     std::vector<Layer> layers;
     std::array<Slot, 2> slots;
     std::vector<Binding> bindings;
@@ -136,9 +138,9 @@ struct LayerStream::Impl {
     std::future<void> prefetch;
     std::shared_ptr<RamImages> ram;
 
-    Impl(Device target, bool prefetch, bool pack_host)
+    Impl(tensor::Device target, bool prefetch, bool pack_host)
         : device(target), copy(target.index), staging(target.index), slot_count(prefetch ? 2 : 1), pack_host(pack_host),
-          host_limit(cuda::env_size("TYLOINFER_MOE_HOST_PHYSICAL_BYTES", 0)) {}
+          host_limit(0) {}
 
     Slot& slot(std::size_t index) { return slots[index % slot_count]; }
     std::shared_ptr<RamImages::Image> cached(std::size_t index) {
@@ -156,15 +158,16 @@ struct LayerStream::Impl {
         const auto used = ram->bytes().first;
         if (used > ram_admission_bytes || layer.size > ram_admission_bytes - used)
             return {};
-        const auto available = optional_host_cache_room(sample_host_memory(), host_limit, maximum * slot_count);
+        const auto available =
+            memory::optional_host_cache_room(memory::sample_host_memory(), host_limit, maximum * slot_count);
         if (layer.size > available || staging.allocated_bytes() > available - layer.size)
             return {};
         auto image = std::make_shared<RamImages::Image>();
         try {
             const cuda::PinnedReclaimPause optional;
-            image->bytes =
-                cuda::empty({static_cast<std::int64_t>(layer.size)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
-        } catch (const ResourceExhausted&) {
+            image->bytes = cuda::empty({static_cast<std::int64_t>(layer.size)},
+                                       tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
+        } catch (const engine::ResourceExhausted&) {
             return {};
         } catch (const std::bad_alloc&) {
             return {};
@@ -248,7 +251,7 @@ struct LayerStream::Impl {
     }
 };
 
-LayerStream::LayerStream(Device device, bool prefetch, bool pack_host) {
+LayerStream::LayerStream(tensor::Device device, bool prefetch, bool pack_host) {
     if (!device.is_cuda())
         throw std::invalid_argument("layer weight streaming requires CUDA");
     const cuda::DeviceGuard guard(device.index);
@@ -274,7 +277,7 @@ LayerStream::~LayerStream() {
 
 namespace {
 
-std::size_t next_offset(const DenseTensor& buffer, std::size_t& bytes) {
+std::size_t next_offset(const tensor::DenseTensor& buffer, std::size_t& bytes) {
     if (!buffer.defined())
         return 0;
     if (!buffer.device().is_cpu() || !buffer.is_contiguous())
@@ -291,8 +294,9 @@ std::size_t next_offset(const DenseTensor& buffer, std::size_t& bytes) {
 
 } // namespace
 
-std::shared_ptr<LayerStream> LayerStream::prepare_payloads(Device device, bool prefetch, const PackedLayers& layers,
-                                                           const LayerFileRanges& files, bool transient) {
+std::shared_ptr<LayerStream> LayerStream::prepare_payloads(tensor::Device device, bool prefetch,
+                                                           const PackedLayers& layers, const LayerFileRanges& files,
+                                                           bool transient) {
     auto stream = std::shared_ptr<LayerStream>(new LayerStream(device, prefetch, files.empty()));
     std::vector<std::size_t> sizes;
     std::vector<std::vector<std::pair<std::size_t, std::size_t>>> layouts;
@@ -331,8 +335,9 @@ std::shared_ptr<LayerStream> LayerStream::prepare_payloads(Device device, bool p
                 next += part.nbytes();
             }
             const std::array shape{static_cast<std::int64_t>(bytes)};
-            *payload.destination = DenseTensor(stream->impl_->slot(index).bytes.storage(),
-                                               make_contiguous_view(nullptr, shape, kUInt8, device), offset);
+            *payload.destination =
+                tensor::DenseTensor(stream->impl_->slot(index).bytes.storage(),
+                                    tensor::make_contiguous_view(nullptr, shape, tensor::kUInt8, device), offset);
             stream->remember(index, *payload.destination);
         }
     }
@@ -340,7 +345,7 @@ std::shared_ptr<LayerStream> LayerStream::prepare_payloads(Device device, bool p
     return stream;
 }
 
-void LayerStream::measure(const Tensor& tensor, std::size_t& bytes) {
+void LayerStream::measure(const tensor::Tensor& tensor, std::size_t& bytes) {
     for (const auto* buffer : tensor.buffers())
         next_offset(*buffer, bytes);
 }
@@ -353,10 +358,10 @@ void LayerStream::allocate(std::span<const std::size_t> sizes, bool transient) {
     impl_->transient = transient;
     if (transient) {
         impl_->ram = std::make_shared<Impl::RamImages>();
-        register_host_cache(impl_->ram);
+        memory::register_host_cache(impl_->ram);
     }
     if (impl_->pack_host) {
-        auto available = sample_host_memory().headroom();
+        auto available = memory::sample_host_memory().headroom();
         for (const auto size : sizes) {
             if (size > available) {
                 impl_->pack_host = false;
@@ -378,11 +383,11 @@ void LayerStream::materialize() {
         return;
     const cuda::DeviceGuard guard(impl_->device.index);
     const auto allocation_stream = cuda::current_stream(impl_->device.index);
-    std::array<DenseTensor, 2> allocated;
+    std::array<tensor::DenseTensor, 2> allocated;
     // Keep the old views intact if either allocation fails.
     for (std::size_t i = 0; i < impl_->slot_count; ++i)
         allocated[i] = cuda::empty({static_cast<std::int64_t>(impl_->maximum)},
-                                   TensorOptions{}.device(impl_->device).dtype(kUInt8));
+                                   tensor::TensorOptions{}.device(impl_->device).dtype(tensor::kUInt8));
     if (impl_->needs_staging)
         impl_->staging.prepare(impl_->maximum);
     for (std::size_t i = 0; i < impl_->slot_count; ++i) {
@@ -395,8 +400,8 @@ void LayerStream::materialize() {
     impl_->resident = true;
     if (impl_->ram) {
         const auto used = impl_->ram->bytes().first;
-        const auto available =
-            optional_host_cache_room(sample_host_memory(), impl_->host_limit, impl_->maximum * impl_->slot_count);
+        const auto available = memory::optional_host_cache_room(memory::sample_host_memory(), impl_->host_limit,
+                                                                impl_->maximum * impl_->slot_count);
         // Do not repeatedly spend RAM that the OS recovers by paging earlier
         // images out. Reserve the in-flight layer images before admitting cache.
         impl_->ram_admission_bytes = used + available;
@@ -404,17 +409,17 @@ void LayerStream::materialize() {
     rebind();
 }
 
-void LayerStream::remember(std::size_t layer, Tensor& tensor) {
+void LayerStream::remember(std::size_t layer, tensor::Tensor& tensor) {
     if (impl_->transient)
         impl_->bindings.push_back({layer, &tensor});
 }
 
 void LayerStream::rebind() {
     for (const auto& binding : impl_->bindings) {
-        std::vector<DenseTensor> buffers;
+        std::vector<tensor::DenseTensor> buffers;
         for (const auto* old : binding.target->buffers())
             buffers.push_back(old->defined() ? view(impl_->slot(binding.layer).bytes, *old, old->byte_offset())
-                                             : DenseTensor{});
+                                             : tensor::DenseTensor{});
         *binding.target = replace_buffers(*binding.target, buffers);
     }
 }
@@ -452,9 +457,10 @@ void LayerStream::allocate_host(std::size_t bytes) {
     auto& layer = impl_->layers.emplace_back(LayerStream::Impl::Layer{bytes, {}, {}});
     if (impl_->pack_host) {
         try {
-            layer.packed = cuda::empty({static_cast<std::int64_t>(bytes)},
-                                       TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
-        } catch (const ResourceExhausted&) {
+            layer.packed =
+                cuda::empty({static_cast<std::int64_t>(bytes)},
+                            tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true));
+        } catch (const engine::ResourceExhausted&) {
             // The driver can reject pinning before ordinary RAM runs out.
             impl_->pack_host = false;
         }
@@ -466,7 +472,7 @@ void LayerStream::allocate_host(std::size_t bytes) {
     impl_->host += bytes;
 }
 
-void LayerStream::append(std::size_t index, std::size_t offset, const DenseTensor& buffer,
+void LayerStream::append(std::size_t index, std::size_t offset, const tensor::DenseTensor& buffer,
                          const LayerFileRanges& files) {
     auto& layer = impl_->layers.at(index);
     if (!buffer.nbytes())
@@ -477,11 +483,11 @@ void LayerStream::append(std::size_t index, std::size_t offset, const DenseTenso
         const auto mapped = files.find(buffer.data_ptr());
         if (mapped != files.end() && mapped->second.nbytes == buffer.nbytes()) {
             const auto& range = mapped->second;
-            FileRangeReader* file = nullptr;
+            io::FileRangeReader* file = nullptr;
             if (!range.read) {
                 auto& reader = impl_->readers[range.path];
                 if (!reader)
-                    reader = std::make_unique<FileRangeReader>(range.path, model_file_read_mode());
+                    reader = std::make_unique<io::FileRangeReader>(range.path, io::FileReadMode::Buffered);
                 if (range.offset > reader->size() || range.nbytes > reader->size() - range.offset)
                     throw std::out_of_range("streamed layer weight exceeds its file");
                 file = reader.get();
@@ -503,10 +509,11 @@ void LayerStream::append(std::size_t index, std::size_t offset, const DenseTenso
     }
 }
 
-Tensor LayerStream::pack(std::size_t index, const Tensor& tensor, std::size_t& bytes, const LayerFileRanges& files) {
+tensor::Tensor LayerStream::pack(std::size_t index, const tensor::Tensor& tensor, std::size_t& bytes,
+                                 const LayerFileRanges& files) {
     auto& layer = impl_->layers.at(index);
     const auto& target = impl_->slot(index).bytes;
-    std::vector<DenseTensor> buffers;
+    std::vector<tensor::DenseTensor> buffers;
     for (const auto* buffer : tensor.buffers()) {
         const auto offset = next_offset(*buffer, bytes);
         if (bytes > layer.size)
@@ -524,13 +531,6 @@ void LayerStream::bind(const std::shared_ptr<LayerStream>& stream) {
     if (stream->impl_->file > stream->impl_->host)
         throw std::logic_error("file weight bytes exceed streamed layer image sizes");
     cuda::Executor::current().bind_layer_stream(stream);
-    if (cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
-        std::fprintf(stderr,
-                     "native_layer_stream host_bytes=%zu file_bytes=%zu pinned_image_bytes=%zu staging_bytes=%zu "
-                     "device_bytes=%zu slots=%zu files=%zu\n",
-                     stream->host_bytes(), stream->file_bytes(), stream->impl_->pinned,
-                     stream->impl_->staging.allocated_bytes(), stream->device_bytes(), stream->impl_->slot_count,
-                     stream->impl_->readers.size());
 }
 
 void LayerStream::stage(std::size_t index) {
@@ -544,9 +544,6 @@ void LayerStream::stage(std::size_t index) {
     if (index >= impl_->layers.size())
         throw std::out_of_range("streamed layer index is out of range");
     materialize();
-    if (impl_->transient && cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
-        std::fprintf(stderr, "native_layer_stream stage=%zu ram_cache_bytes=%zu\n", index,
-                     impl_->ram ? impl_->ram->bytes().first : 0);
     if (impl_->prefetch.valid())
         impl_->prefetch.get();
     if (impl_->active) {

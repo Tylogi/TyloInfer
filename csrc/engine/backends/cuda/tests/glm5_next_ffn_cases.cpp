@@ -29,10 +29,10 @@
 
 namespace tyloi::cuda::test {
 
-void verify_glm5_next_routed_ffn(const std::shared_ptr<TqTable>& table, Executor& executor) {
+void verify_glm5_next_routed_ffn(const std::shared_ptr<encoding::TqTable>& table, Executor& executor) {
     using namespace resident_overlap_detail;
-    const Device device(kCUDA, 0);
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const tensor::Device device(tensor::kCUDA, 0);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     struct Case {
         std::vector<int> gate_up;
         int down;
@@ -50,32 +50,37 @@ void verify_glm5_next_routed_ffn(const std::shared_ptr<TqTable>& table, Executor
                                        : role == 0              ? "gate"
                                                                 : "up"));
         moe.down = bank(storage, tq, table, device, item.down, width, false, "down");
-        auto router = cuda::empty({experts, width}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+        auto router =
+            cuda::empty({experts, width}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
         for (int expert = 0; expert < experts; ++expert)
             for (int column = 0; column < width; ++column)
                 router.data_ptr<float>()[expert * width + column] = .001f * (expert + 1) * (column % 3 ? 1.f : -1.f);
-        moe.router = Tensor(std::make_shared<DenseTensor>(router.to(device)));
+        moe.router = tensor::Tensor(std::make_shared<tensor::DenseTensor>(router.to(device)));
         moe.top_k = routes;
-        moe.shared.gate_up() = {Tensor(std::make_shared<DenseTensor>(cuda::full({width, width}, -.0125, options))),
-                                Tensor(std::make_shared<DenseTensor>(cuda::full({width, width}, .025, options)))};
-        moe.shared.down() = Tensor(std::make_shared<DenseTensor>(cuda::full({width, width}, .01, options)));
+        moe.shared.gate_up() = {
+            tensor::Tensor(std::make_shared<tensor::DenseTensor>(cuda::full({width, width}, -.0125, options))),
+            tensor::Tensor(std::make_shared<tensor::DenseTensor>(cuda::full({width, width}, .025, options)))};
+        moe.shared.down() =
+            tensor::Tensor(std::make_shared<tensor::DenseTensor>(cuda::full({width, width}, .01, options)));
 
         for (const double limit : {0.0, .03125})
             for (const int tokens : {1, 3, 64}) {
                 moe.swiglu_limit = moe.shared.swiglu_limit = limit;
-                auto host_input = cuda::empty({tokens, width}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+                auto host_input =
+                    cuda::empty({tokens, width}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
                 for (int row = 0; row < tokens; ++row)
                     for (int column = 0; column < width; ++column)
                         host_input.data_ptr<float>()[row * width + column] =
                             .0125f + .003f * ((row * 7 + column * 3) % 19 - 8);
-                auto input = host_input.to(device).to(kFloat16).contiguous();
+                auto input = host_input.to(device).to(tensor::kFloat16).contiguous();
                 auto project = executor.projector(Executor::current_ffn());
-                const auto selected = ::tyloi::ops::topk(Tensor(project.run(moe.router, input.to(kFloat32))), routes,
-                                                         moe.routing, moe.router_bias);
+                const auto selected =
+                    ::tyloi::ops::topk(tensor::Tensor(project.run(moe.router, input.to(tensor::kFloat32))), routes,
+                                       moe.routing, moe.router_bias);
                 const auto ids = selected.ids.dense(), scores = selected.weights.dense();
                 // Preserve the former model expression as an independent numeric
                 // reference: F16 activation operations and F32 route-order sums.
-                const auto activate = [&](const DenseTensor& gate, const DenseTensor& up) {
+                const auto activate = [&](const tensor::DenseTensor& gate, const tensor::DenseTensor& up) {
                     const auto g = cuda::clamp_max(gate, limit), u = cuda::clamp(up, -limit, limit);
                     return (g * cuda::sigmoid(g)) * u;
                 };
@@ -83,16 +88,17 @@ void verify_glm5_next_routed_ffn(const std::shared_ptr<TqTable>& table, Executor
                 if (moe.gate_up.size() == 2)
                     packed = cuda::cat({packed, project.run(moe.gate_up[1], input, ids)}, -1);
                 if (limit > 0 && item.gate_up.front() == 0) {
-                    const auto projected = packed.to(kFloat32).cpu();
+                    const auto projected = packed.to(tensor::kFloat32).cpu();
                     require(std::any_of(projected.data_ptr<float>(), projected.data_ptr<float>() + projected.numel(),
                                         [&](float value) { return value > limit; }),
                             "GLM positive-limit fixture never exercises its clamp");
                 }
                 const auto hidden = activate(packed.narrow(-1, 0, width), packed.narrow(-1, width, width));
                 const auto pairs = project.run(moe.down, hidden, ids);
-                auto reduced = cuda::zeros({tokens, width}, options.dtype(kFloat32));
+                auto reduced = cuda::zeros({tokens, width}, options.dtype(tensor::kFloat32));
                 for (int route = 0; route < routes; ++route)
-                    reduced = reduced + pairs.select(1, route).to(kFloat32) * scores.select(1, route).unsqueeze(-1);
+                    reduced =
+                        reduced + pairs.select(1, route).to(tensor::kFloat32) * scores.select(1, route).unsqueeze(-1);
                 const auto shared_hidden =
                     activate(project.run(moe.shared.gate_up()[0], input), project.run(moe.shared.gate_up()[1], input));
                 const auto shared = project.run(moe.shared.down(), shared_hidden);
@@ -102,7 +108,7 @@ void verify_glm5_next_routed_ffn(const std::shared_ptr<TqTable>& table, Executor
                     const std::array request_rows{tokens};
                     weights::PrefillRouteJournal journal(request_rows);
                     storage->attach_prefill(journal);
-                    DenseTensor output;
+                    tensor::DenseTensor output;
                     try {
                         output = work();
                         executor.drain();
@@ -120,7 +126,7 @@ void verify_glm5_next_routed_ffn(const std::shared_ptr<TqTable>& table, Executor
                     const auto host_ids = ids.cpu();
                     for (int expert = 0; expert < experts; ++expert)
                         require(std::abs(heat.scores[expert] -
-                                         engine::expert_prefill_usage(
+                                         weights::expert_prefill_usage(
                                              std::count(host_ids.data_ptr<std::int32_t>(),
                                                         host_ids.data_ptr<std::int32_t>() + host_ids.numel(), expert),
                                              tokens)) < 1e-6f,
@@ -131,7 +137,7 @@ void verify_glm5_next_routed_ffn(const std::shared_ptr<TqTable>& table, Executor
                 const auto actual = observe_once("eager", run);
                 close(actual, expected);
                 if (limit == 0) {
-                    const auto values = actual.to(kFloat32).cpu();
+                    const auto values = actual.to(tensor::kFloat32).cpu();
                     for (std::int64_t i = 0; i < values.numel(); ++i)
                         require(values.data_ptr<float>()[i] == 0.f, "GLM zero limit disabled its unconditional clamp");
                 }

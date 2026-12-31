@@ -21,7 +21,7 @@ void check_captured_cat();
 void check_sampling_fallback();
 void check_sampling_storage();
 void check_tts_sampling();
-void check_gemma_composition(tyloi::Device device);
+void check_gemma_composition(tensor::Device device);
 void check_ffn_branches(TestExecution& execution);
 void check_tq_parallel(TestExecution& execution, int devices);
 void check_kv_memory(TestExecution& execution);
@@ -31,6 +31,7 @@ void check_kv_expert_loan();
 void check_kv_projection_loan();
 void check_reused_projection_observer();
 void check_workspace_loan();
+void check_residency_workspace_policy();
 void check_graph_workspace_reuse();
 void check_gelu_approximations();
 void check_dma_copy_buckets();
@@ -48,5 +49,5 @@ namespace tyloi::cuda::test::runtime_transfer_copy {
 void check_transfer_copy();
 }
 namespace tyloi::cuda::test::runtime_inline_tensor {
-void check_inline_tensors(tyloi::Device device);
+void check_inline_tensors(tensor::Device device);
 }

@@ -1,12 +1,9 @@
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "routed_snapshot.cuh"
 #include "../parameter.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include "engine/backends/cuda/kernels/system_ready.cuh"
 #include "engine/backends/cuda/kernels/shared_storage.cuh"
 #include <cuda_fp16.h>
-#include <cstdlib>
 #include <algorithm>
 #include <stdexcept>
 
@@ -722,14 +719,8 @@ void moe_snapshot_mapped(const void* table, const uint32_t* signal, void* snapsh
         snapshot_mapped<false><<<1, 256, 0, stream>>>(source, signal, target, capacity);
 }
 void moe_copy_mapped(const void* table, const uint32_t* cancelled, int blocks, int threads, cudaStream_t stream) {
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_MOE_COPY_RANGES");
-    const bool ranges = !option || option[0] == '1';
-    const auto function = ranges ? copy_mapped_ranges<-1> : copy_mapped<-1>;
-    function<<<blocks, ranges ? std::min(threads, 256) : threads, 0, stream>>>(static_cast<const uint64_t*>(table),
-                                                                               cancelled);
-    if (dispatch_trace::enabled())
-        dispatch_trace::record(stream, "moe_mapped_copy", reinterpret_cast<const void*>(function),
-                               "contiguous_ranges=" + std::to_string(ranges));
+    copy_mapped_ranges<-1><<<blocks, std::min(threads, 256), 0, stream>>>(static_cast<const uint64_t*>(table),
+                                                                           cancelled);
 }
 void moe_copy_mapped_staged(const StreamPlanSnapshot& plan, int blocks, int threads, cudaStream_t stream) {
     if (!plan.ready || !plan.snapshot || !plan.cancelled || blocks <= 0 || threads < 32 || threads > 1024 ||
@@ -737,46 +728,19 @@ void moe_copy_mapped_staged(const StreamPlanSnapshot& plan, int blocks, int thre
         throw std::invalid_argument("staged mapped copy requires final readiness and a cooperative block");
     if (plan.operator_payload.bytes && (!plan.operator_payload.mapped || !plan.operator_payload.device))
         throw std::invalid_argument("operator payload snapshot requires published source and destination");
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_MOE_COPY_RANGES");
-    const bool ranges = !option || option[0] == '1';
-    const auto launch = [&]<bool Ranges, bool Payload>() {
-        const auto function = copy_mapped_staged<Ranges, Payload>;
-        function<<<blocks, Ranges ? std::min(threads, 256) : threads, 0, stream>>>(plan);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "moe_mapped_copy_staged", reinterpret_cast<const void*>(function),
-                                   "contiguous_ranges=" + std::to_string(Ranges) + " operator_payload=" +
-                                       std::to_string(Payload) + " elected_publication=1 packet_then_final=1");
+    const auto launch = [&]<bool Payload>() {
+        copy_mapped_staged<true, Payload><<<blocks, std::min(threads, 256), 0, stream>>>(plan);
     };
-    if (ranges) {
-        if (plan.operator_payload.bytes)
-            launch.template operator()<true, true>();
-        else
-            launch.template operator()<true, false>();
-    } else {
-        if (plan.operator_payload.bytes)
-            launch.template operator()<false, true>();
-        else
-            launch.template operator()<false, false>();
-    }
+    if (plan.operator_payload.bytes)
+        launch.template operator()<true>();
+    else
+        launch.template operator()<false>();
 }
 void moe_copy_mapped_phase(const void* table, const uint32_t* cancelled, int blocks, int threads, int phase,
                            cudaStream_t stream) {
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_MOE_COPY_RANGES");
-    const bool ranges = !option || option[0] == '1';
     const auto launch = [&]<int Phase>() {
-        const void* function = nullptr;
-        if (ranges) {
-            copy_mapped_ranges<Phase>
-                <<<blocks, std::min(threads, 256), 0, stream>>>(static_cast<const uint64_t*>(table), cancelled);
-            function = reinterpret_cast<const void*>(copy_mapped_ranges<Phase>);
-        } else {
-            copy_mapped<Phase><<<blocks, threads, 0, stream>>>(static_cast<const uint64_t*>(table), cancelled);
-            function = reinterpret_cast<const void*>(copy_mapped<Phase>);
-        }
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, "moe_mapped_copy_phase", function,
-                                                "phase=" + std::to_string(Phase) + " blocks=" + std::to_string(blocks) +
-                                                    " contiguous_ranges=" + std::to_string(ranges));
+        copy_mapped_ranges<Phase>
+            <<<blocks, std::min(threads, 256), 0, stream>>>(static_cast<const uint64_t*>(table), cancelled);
     };
     if (phase == 0)
         launch.template operator()<0>();

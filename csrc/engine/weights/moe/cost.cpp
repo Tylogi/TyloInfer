@@ -23,7 +23,7 @@ std::future<double> measure_work(std::function<void()> work, double preparation_
 
 } // namespace
 
-namespace tyloi {
+namespace tyloi::weights {
 double MoeCpuCostModel::estimate(const Key& key) const {
     ++queries_;
     const auto found = history_.find(key);
@@ -271,4 +271,4 @@ double measured_pcie_share(double gbps) {
     return full_rate_share * std::min(gbps / reference_gbps, 1.0);
 }
 
-} // namespace tyloi
+} // namespace tyloi::weights

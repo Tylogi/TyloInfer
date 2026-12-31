@@ -1,25 +1,13 @@
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
 #include <barrier>
 #include <chrono>
-#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
-
-namespace {
-void set_option(const char* name, const char* value) {
-    if (value)
-        tyloi::cuda::env_set(name, value);
-    else
-        tyloi::cuda::env_clear(name);
-}
-} // namespace
 
 #ifdef TYLOINFER_NATIVE_CUDA_RUNTIME
 // A reset/drain must wait for work issued on pool streams, not only the
@@ -56,7 +44,8 @@ static void check_contexts() {
                 executor = std::make_unique<tyloi::cuda::Executor>(tyloi::cuda::Executor::Options{}, 0);
                 auto scope = executor->enter();
                 contexts[i] = default_context(0);
-                auto options = TensorOptions().device(kCUDA).dtype(kFloat32);
+                auto options =
+                    tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
                 auto input = full({32, 32}, double(i + 1), options);
                 auto weight = full({32, 32}, 1.0 / 32.0, options);
                 auto own_stream = stream_from_pool(false, 0);
@@ -70,7 +59,7 @@ static void check_contexts() {
                 }
                 Graph graph;
                 graph.prepare_memory();
-                DenseTensor output;
+                tyloi::tensor::DenseTensor output;
                 for (int warmup = 0; warmup < 2; ++warmup) {
                     output = matmul(input, weight);
                     output = {};
@@ -116,7 +105,7 @@ static void check_contexts() {
     contexts[0].reset();
     executors[0].reset();
     auto survivor = executors[1]->enter();
-    auto value = full({4}, 3.0, TensorOptions().device(kCUDA));
+    auto value = full({4}, 3.0, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA));
     if (value.sum().item<float>() != 12.0f)
         throw std::runtime_error("peer Engine teardown changed survivor");
     Graph previous;
@@ -136,56 +125,14 @@ static void check_contexts() {
 #endif
 
 int main() try {
-    using namespace tyloi::cuda::options;
-    // Presence, first-character and exact-value controls have distinct meanings.
-    set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", nullptr);
-    if (nint_route_row_workspace())
-        return 1;
-    set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", "0");
-    if (nint_route_row_workspace().value_or(true))
-        return 1;
-    set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", "10");
-    if (!nint_route_row_workspace().value_or(false))
-        return 1;
-    set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", nullptr);
-    set_option("TYLOINFER_MFE_NINT_LATE_SCALE", "10");
-    if (mfe_nint_late_scale().value_or(true))
-        return 1;
-    set_option("TYLOINFER_MFE_NINT_LATE_SCALE", "1");
-    if (!mfe_nint_late_scale().value_or(false))
-        return 1;
-    set_option("TYLOINFER_MFE_NINT_LATE_SCALE", nullptr);
-    set_option("TYLOINFER_MOE_PREFILL_EXPERT_BATCH_TOKENS", "8192");
-    if (moe_prefill_expert_batch_tokens().value_or(0) != 8192)
-        return 1;
-    set_option("TYLOINFER_MOE_PREFILL_EXPERT_BATCH_TOKENS", nullptr);
-    set_option("TYLOINFER_NVQ_DENSE_REFERENCE", "0");
-    if (!nvq_dense_reference())
-        return 1;
-    set_option("TYLOINFER_NVQ_DENSE_REFERENCE", nullptr);
-    if (nvq_dense_reference())
-        return 1;
-    // Ablation switches must remain live between calls.
-    set_option("TYLOINFER_MFE_RESIDENT_PLAN_OVERLAP", "1");
-    if (!resident_plan_overlap())
-        return 1;
-    set_option("TYLOINFER_MFE_RESIDENT_PLAN_OVERLAP", "0");
-    if (resident_plan_overlap())
-        return 1;
-    set_option("TYLOINFER_MFE_RESIDENT_PLAN_OVERLAP", nullptr);
-    set_option("TYLOINFER_MFE_EARLY_GU", "0");
-    if (early_gate_up())
-        return 1;
-    set_option("TYLOINFER_MFE_EARLY_GU", nullptr);
-    if (!early_gate_up())
-        return 1;
-
 #ifdef TYLOINFER_NATIVE_CUDA_RUNTIME
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) == cudaSuccess && devices) {
-        check_contexts();
-        check_drain();
-    }
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
+        return 77;
+    check_contexts();
+    check_drain();
+#else
+    return 77;
 #endif
     return 0;
 } catch (const std::exception& error) {

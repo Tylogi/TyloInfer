@@ -4,8 +4,6 @@
 #include "gguf_cpu_q2.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <stdexcept>
-#include <cstdlib>
-#include <cstring>
 #include <cstdio>
 #include <atomic>
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -64,33 +62,7 @@ bool available() noexcept {
     }();
     return result;
 }
-bool avx512_available() noexcept {
-#if defined(TYLOINFER_GGUF_CPU_AVX512)
-    static const bool result = [] {
-        if (!available())
-            return false;
-#if defined(_MSC_VER)
-        // F/DQ/CD/BW/VL cover the TU's /arch:AVX512 instruction set.
-        // XCR0 must preserve opmask, upper ZMM and high ZMM registers too.
-        if ((_xgetbv(0) & 0xe6) != 0xe6)
-            return false;
-        int r[4];
-        __cpuidex(r, 7, 0);
-        constexpr unsigned required = (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
-        return (unsigned(r[1]) & required) == required;
-#elif defined(__GNUC__) || defined(__clang__)
-        __builtin_cpu_init();
-        return bool(__builtin_cpu_supports("avx512f")) && bool(__builtin_cpu_supports("avx512bw")) &&
-               bool(__builtin_cpu_supports("avx512dq")) && bool(__builtin_cpu_supports("avx512vl"));
-#else
-        return false;
-#endif
-    }();
-    return result;
-#else
-    return false;
-#endif
-}
+bool avx512_available() noexcept { return false; }
 int simd::vnni_encoding() noexcept {
     static const int result = [] {
 #if defined(TYLOINFER_GGUF_CPU_AVX2) && (defined(STRATA_AVXVNNI) || defined(TYLOINFER_GGUF_VNNI_EVEX))
@@ -105,7 +77,9 @@ int simd::vnni_encoding() noexcept {
         };
         int r[4];
         cpuid(7, 0, r);
+#if defined(STRATA_AVXVNNI) && STRATA_AVXVNNI
         const int maximum = r[0];
+#endif
 #if defined(TYLOINFER_GGUF_VNNI_EVEX)
         const bool evex = (std::uint32_t(r[1]) & ((1u << 16) | (1u << 31))) == ((1u << 16) | (1u << 31)) &&
                           (r[2] & (1 << 11)); // AVX512F, VL and VNNI: Intel CPUID leaf 7.0.
@@ -312,17 +286,13 @@ void quantize_hidden(const float* x, void* y, int n, int type) {
     }
 }
 ProjectionDispatch projection_dispatch() {
-    const auto* isa = std::getenv("TYLOINFER_GGUF_CPU_ISA");
-    const bool wide = isa && std::strcmp(isa, "avx512") == 0 && avx512_available();
-    const bool allow_wide = !isa || std::strcmp(isa, "avx2") != 0;
-    const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");
-    const auto* vnni = std::getenv("TYLOINFER_GGUF_CPU_VNNI");
-    const bool use_vnni = allow_wide && (!vnni || vnni[0] != '0') && simd::vnni_encoding() != 0;
+    const bool wide = avx512_available();
+    const bool use_vnni = simd::vnni_encoding() != 0;
     bool use_iq3_register = false;
 #if defined(TYLOINFER_GGUF_CPU_IQ3_REGISTER)
-    use_iq3_register = allow_wide && iq3_register_available();
+    use_iq3_register = iq3_register_available();
 #endif
-    return {wide, trace && trace[0] == '1', use_vnni, use_iq3_register};
+    return {wide, false, use_vnni, use_iq3_register};
 }
 void project(const Projection& p, const void* const* input, int tokens, float* const* output, int begin, int end) {
     project(p, input, tokens, output, begin, end, projection_dispatch());
@@ -370,24 +340,13 @@ void project(const Projection& p, const void* const* input, int tokens, float* c
         }
 #endif
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
-        // Wider vectors did not consistently win in the complete host lane.
-        // Keep explicit ISA comparison available without changing its default.
-        const bool wide = p.type != 23 && dispatch.avx512 && avx512_available();
         if (dispatch.trace) {
             static std::atomic<unsigned> seen{0};
-            const unsigned bit = wide ? 2 : variant ? 4 : 1;
+            const unsigned bit = variant ? 4 : 1;
             if (!(seen.load(std::memory_order_relaxed) & bit) && !(seen.fetch_or(bit, std::memory_order_relaxed) & bit))
                 std::fprintf(stderr, "native_gguf_cpu_rows actual_match=1 isa=%s\n",
-                             wide      ? "avx512"
-                             : variant ? (simd::vnni_encoding() == 1 ? "avx_vnni" : "avx512_vnni_256")
-                                       : "avx2");
+                             variant ? (simd::vnni_encoding() == 1 ? "avx_vnni" : "avx512_vnni_256") : "avx2");
         }
-#if defined(TYLOINFER_GGUF_CPU_AVX512)
-        if (wide) {
-            simd::iq512_rows(p.type, p.data, p.row_bytes, p.columns, input, tokens, output, begin, end);
-            return;
-        }
-#endif
         simd::iq256_rows_v(variant, p.type, p.data, p.row_bytes, p.columns, input, tokens, output, begin, end);
         return;
 #endif

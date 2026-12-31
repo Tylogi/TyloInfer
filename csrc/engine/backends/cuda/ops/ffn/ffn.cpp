@@ -11,7 +11,6 @@
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/dma_batch.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/ffn/options.h"
 #include "engine/backends/cuda/ops/ffn/experts/host.h"
@@ -37,13 +36,10 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cassert>
 #include <climits>
 #include <cmath>
 #include <chrono>
-#include <cstdio>
-#include <cstdlib>
 #include <limits>
 #include <map>
 #include <optional>
@@ -54,12 +50,12 @@
 
 namespace tyloi::cuda {
 
-std::int64_t routed_graph_tile_rows(const Tensor&) { return options::continuous_ffn_tile(); }
+std::int64_t routed_graph_tile_rows(const tensor::Tensor&) { return options::continuous_ffn_tile(); }
 
-bool routed_graph_requirements(std::span<const Tensor> gate_up, const Tensor& down,
-                               std::optional<::tyloi::ops::MlpActivation> activation, Device device, std::int64_t rows,
-                               std::int64_t routes, std::size_t tiles, RoutedGraphRequirements* result,
-                               std::optional<HostExpertActivation> host_activation) {
+bool routed_graph_requirements(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                               std::optional<::tyloi::ops::MlpActivation> activation, tensor::Device device,
+                               std::int64_t rows, std::int64_t routes, std::size_t tiles,
+                               RoutedGraphRequirements* result, std::optional<HostExpertActivation> host_activation) {
     if (!down || !device.is_cuda() || gate_up.empty() || gate_up.size() > 2 || rows <= 0 || routes <= 0 ||
         rows > INT_MAX / routes || !tiles)
         return false;
@@ -74,15 +70,15 @@ bool routed_graph_requirements(std::span<const Tensor> gate_up, const Tensor& do
         }
     }
     if (!weights::expert_images(down, device)) {
-        const auto resident = [device](const Tensor& value) {
-            const auto* weight = value.representation<DenseTensor>();
+        const auto resident = [device](const tensor::Tensor& value) {
+            const auto* weight = value.representation<tensor::DenseTensor>();
             return weight && weight->defined() && weight->device() == device;
         };
         return resident(down) && std::ranges::all_of(gate_up, resident);
     }
     const auto count = gate_up.size() + 1;
-    const std::array<const Tensor*, 3> projection_weights{&gate_up.front(),
-                                                          gate_up.size() == 2 ? &gate_up.back() : &down, &down};
+    const std::array<const tensor::Tensor*, 3> projection_weights{&gate_up.front(),
+                                                                  gate_up.size() == 2 ? &gate_up.back() : &down, &down};
     std::array<const weights::RoutedExpertBank*, 3> banks{};
     for (std::size_t role = 0; role < count; ++role) {
         banks[role] = weights::expert_images(*projection_weights[role], device);
@@ -93,10 +89,9 @@ bool routed_graph_requirements(std::span<const Tensor> gate_up, const Tensor& do
         return true;
 
     const auto selected = std::span{banks}.first(count);
-    const bool overlap = options::routed_resident_overlap() &&
-                         std::ranges::all_of(std::span{projection_weights}.first(count), [&](const auto* weight) {
-                             return supports_indexed_expert_mask(*weight, rows, routes);
-                         });
+    const bool overlap = std::ranges::all_of(std::span{projection_weights}.first(count), [&](const auto* weight) {
+        return supports_indexed_expert_mask(*weight, rows, routes);
+    });
     // The graph entry accepts both ID widths. Its shape-only plan must cover
     // the larger mailbox before the actual route tensor is available.
     routed_stage_requirements(device, selected, rows * routes, sizeof(std::int64_t), tiles, true,
@@ -107,7 +102,8 @@ bool routed_graph_requirements(std::span<const Tensor> gate_up, const Tensor& do
     if (!host_activation && activation == ::tyloi::ops::MlpActivation::silu_gated)
         host_activation = HostExpertActivation{*activation, 0, SwiGluExpression::sigmoid_product};
     if (host_activation) {
-        const std::array<Tensor, 3> weights{*projection_weights[0], *projection_weights[1], *projection_weights[2]};
+        const std::array<tensor::Tensor, 3> weights{*projection_weights[0], *projection_weights[1],
+                                                    *projection_weights[2]};
         HostExpertMath::graph_requirements(std::span{weights}.first(count), device, rows, routes, tiles, overlap,
                                            *host_activation, *result);
     }
@@ -118,14 +114,15 @@ bool routed_graph_requirements(std::span<const Tensor> gate_up, const Tensor& do
 
 namespace tyloi::ops {
 
-std::shared_ptr<const FusedMoe> Ffn::prepare_moe(std::span<const Tensor>, const Tensor&, const Tensor&, std::int64_t,
-                                                 const MoeRouting&, std::span<const Tensor>, const Tensor&,
-                                                 const Tensor&, const ExpertSpec&) {
+std::shared_ptr<const FusedMoe> Ffn::prepare_moe(std::span<const tensor::Tensor>, const tensor::Tensor&,
+                                                 const tensor::Tensor&, std::int64_t, const MoeRouting&,
+                                                 std::span<const tensor::Tensor>, const tensor::Tensor&,
+                                                 const tensor::Tensor&, const ExpertSpec&) {
     return {};
 }
 namespace {
 
-using DenseTensor = ::tyloi::DenseTensor;
+using DenseTensor = tensor::DenseTensor;
 
 struct IndexedExperts : cuda::RoutedGraphStage {
     std::array<const GgmlExpertBank*, 3> ggml{};
@@ -162,7 +159,8 @@ struct IndexedExperts : cuda::RoutedGraphStage {
             bound = bank.cache->prepare(bank, selected, nullptr, false);
             bound.wait();
             bound.retire();
-            auto table = cuda::zeros({bank.experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
+            auto table =
+                cuda::zeros({bank.experts}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64));
             for (std::size_t j = 0; j < selected.size(); ++j)
                 table.data_ptr<std::int64_t>()[selected[j]] =
                     reinterpret_cast<std::intptr_t>(bound.images[j].data_ptr());
@@ -171,7 +169,7 @@ struct IndexedExperts : cuda::RoutedGraphStage {
         return true;
     }
 
-    weights::ExpertRows index_routes(const DenseTensor& ids, bool publish = false) {
+    weights::ExpertRows index_routes(const tensor::DenseTensor& ids, bool publish = false) {
         std::optional<weights::ExpertAddressSnapshot> snapshot;
         if (capturing && resident_table) {
             snapshot.emplace(weights::ExpertAddressSnapshot{
@@ -185,12 +183,12 @@ struct IndexedExperts : cuda::RoutedGraphStage {
 };
 
 std::shared_ptr<IndexedExperts>
-stage_experts(cuda::DecodeWindow* recording, std::span<const Tensor> gate_up, const Tensor& down,
-              const DenseTensor& ids, int row_offset, int row_total, std::int64_t visit = 0, std::int64_t visits = 1,
-              bool overlap_resident = true, const DenseTensor* cpu_input = nullptr,
+stage_experts(cuda::DecodeWindow* recording, std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+              const tensor::DenseTensor& ids, int row_offset, int row_total, std::int64_t visit = 0,
+              std::int64_t visits = 1, bool overlap_resident = true, const tensor::DenseTensor* cpu_input = nullptr,
               std::optional<weights::ExpertRows>* indexed = nullptr,
               std::optional<cuda::HostExpertActivation> host_activation = std::nullopt) {
-    const std::array<Tensor, 3> projections{gate_up[0], gate_up.size() == 2 ? gate_up[1] : down, down};
+    const std::array<tensor::Tensor, 3> projections{gate_up[0], gate_up.size() == 2 ? gate_up[1] : down, down};
     std::array<const weights::RoutedExpertBank*, 3> banks{};
     std::array<const GgmlExpertBank*, 3> ggml{};
     for (std::size_t role = 0; role < banks.size(); ++role) {
@@ -221,7 +219,7 @@ stage_experts(cuda::DecodeWindow* recording, std::span<const Tensor> gate_up, co
         stage->ggml = ggml;
         stage->split_activation = overlap_resident;
         const bool overlap =
-            overlap_resident && cuda::options::routed_resident_overlap() &&
+            overlap_resident &&
             std::ranges::all_of(std::span{projections}.first(selected_banks.size()), [&](const auto& weight) {
                 return cuda::supports_indexed_expert_mask(weight, ids.size(0), ids.size(1));
             });
@@ -241,13 +239,6 @@ stage_experts(cuda::DecodeWindow* recording, std::span<const Tensor> gate_up, co
         stage->row_offset != row_offset || stage->row_total != row_total || stage->visits != visits)
         throw std::logic_error("streamed expert graph geometry changed");
     stage->begin(window, ids);
-    if (stage->capturing && stage->resident_addresses[0].defined() &&
-        cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-        static std::atomic_flag reported{};
-        if (!reported.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr, "native_routed_resident_overlap actual_match=1 rows=%lld roles=%zu masked=1\n",
-                         static_cast<long long>(ids.size(0)), stage->count);
-    }
     const auto stream = cuda::current_stream(ids.get_device());
     auto& copy = *stage->workspace->copy;
     const auto publish_indexed = [&] { indexed->emplace(stage->index_routes(ids, true)); };
@@ -260,15 +251,16 @@ stage_experts(cuda::DecodeWindow* recording, std::span<const Tensor> gate_up, co
         // Other publication paths prepare them later and retain the host map.
         const auto prepared = indexed && indexed->has_value() && stage->resident_addresses[0].defined()
                                   ? std::span{stage->resident_addresses}.first(stage->count)
-                                  : std::span<DenseTensor>{};
+                                  : std::span<tensor::DenseTensor>{};
         stage->record_copies(ids, stream.stream(), {}, {}, prepared);
     }
     return stage;
 }
 
-DenseTensor indexed_pairs(IndexedExperts& stage, const weights::ExpertRows& rows, const DenseTensor& input,
-                          const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
-                          cuda::DecodeWindow* window, SiTUGating situ = {}) {
+tensor::DenseTensor indexed_pairs(
+    IndexedExperts& stage, const weights::ExpertRows& rows, const tensor::DenseTensor& input,
+    const std::function<tensor::DenseTensor(const tensor::DenseTensor&, const tensor::DenseTensor&)>& activate,
+    cuda::DecodeWindow* window, SiTUGating situ = {}) {
     const auto mark = [window](const char* name) {
         if (window)
             window->mark_current(name);
@@ -276,27 +268,27 @@ DenseTensor indexed_pairs(IndexedExperts& stage, const weights::ExpertRows& rows
     const cuda::ProjectionInputScope prepared_input(input);
     const auto down = stage.count - 1;
     const auto* down_image = stage.ggml[down] ? &stage.ggml[down]->image : nullptr;
-    const auto project = [&](const auto& tables, std::size_t role, const DenseTensor& source) {
+    const auto project = [&](const auto& tables, std::size_t role, const tensor::DenseTensor& source) {
         return cuda::project_indexed_experts(stage.projections[role], tables[role], rows, source);
     };
     const auto gate_up = [&](const auto& tables) {
         const auto gate = project(tables, 0, input);
-        const auto up = stage.count == 3 ? project(tables, 1, input) : DenseTensor{};
+        const auto up = stage.count == 3 ? project(tables, 1, input) : tensor::DenseTensor{};
         const auto packed =
             down_image && stage.count == 2 && situ.beta > 0
                 ? cuda::gguf::try_prepare_indexed_situ_input(*down_image, gate, situ.beta, situ.linear_beta)
-                : DenseTensor{};
-        return std::pair{packed.defined() ? DenseTensor{} : activate(gate, up), packed};
+                : tensor::DenseTensor{};
+        return std::pair{packed.defined() ? tensor::DenseTensor{} : activate(gate, up), packed};
     };
     const auto project_down = [&](const auto& tables, const auto& activation) {
         if (!activation.second.defined())
             return project(tables, down, activation.first);
-        auto pairs = cuda::empty({rows.tokens, rows.routes, down_image->out}, input.options().dtype(kFloat32));
+        auto pairs = cuda::empty({rows.tokens, rows.routes, down_image->out}, input.options().dtype(tensor::kFloat32));
         cuda::gguf::project_indexed_down(*down_image, tables[down], rows, activation.second, pairs, false);
         return pairs;
     };
-    DenseTensor resident_pairs, streamed_pairs;
-    std::pair<DenseTensor, DenseTensor> activation;
+    tensor::DenseTensor resident_pairs, streamed_pairs;
+    std::pair<tensor::DenseTensor, tensor::DenseTensor> activation;
     return cuda::execute_routed_moe(
         [&] {
             if (!stage.resident_addresses[0].defined())
@@ -334,10 +326,10 @@ DenseTensor indexed_pairs(IndexedExperts& stage, const weights::ExpertRows& rows
         });
 }
 
-DenseTensor project_rows(const DenseTensor& input, const Tensor& weight, std::int64_t rows) {
+tensor::DenseTensor project_rows(const tensor::DenseTensor& input, const tensor::Tensor& weight, std::int64_t rows) {
     if (rows <= 0 || input.size(0) <= rows)
         return ::tyloi::ops::project(input, weight).dense();
-    std::vector<DenseTensor> parts;
+    std::vector<tensor::DenseTensor> parts;
     parts.reserve(static_cast<std::size_t>((input.size(0) + rows - 1) / rows));
     for (std::int64_t start = 0; start < input.size(0); start += rows) {
         const auto count = std::min(rows, input.size(0) - start);
@@ -346,7 +338,7 @@ DenseTensor project_rows(const DenseTensor& input, const Tensor& weight, std::in
     return ::tyloi::cuda::cat(parts, 0);
 }
 
-template <class Work> DenseTensor tiled_rows(const DenseTensor& source, std::int64_t rows, Work work) {
+template <class Work> tensor::DenseTensor tiled_rows(const tensor::DenseTensor& source, std::int64_t rows, Work work) {
     auto& executor = cuda::Executor::current();
     auto* window = cuda::DecodeWindow::recording();
     const int previous_profile_tile = window ? window->set_profile_tile(-1) : -1;
@@ -364,7 +356,7 @@ template <class Work> DenseTensor tiled_rows(const DenseTensor& source, std::int
         }
     } scope{mode, mode.tile, mode.tiles, window, previous_profile_tile};
     mode.tiles = static_cast<int>((source.size(0) + rows - 1) / rows);
-    std::vector<DenseTensor> output;
+    std::vector<tensor::DenseTensor> output;
     output.reserve(static_cast<std::size_t>(mode.tiles));
     for (std::int64_t start = 0; start < source.size(0); start += rows) {
         mode.tile = static_cast<int>(start / rows);
@@ -382,11 +374,12 @@ template <class Work> DenseTensor tiled_rows(const DenseTensor& source, std::int
 
 } // namespace
 
-DenseTensor routed_graph_pairs(std::span<const Tensor> gate_up, const Tensor& down, const DenseTensor& ids,
-                               const DenseTensor& input,
-                               const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
-                               int row_offset, int row_total, std::int64_t visit, std::int64_t visits, SiTUGating situ,
-                               bool split_activation, std::optional<cuda::HostExpertActivation> host_activation) {
+tensor::DenseTensor routed_graph_pairs(
+    std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, const tensor::DenseTensor& ids,
+    const tensor::DenseTensor& input,
+    const std::function<tensor::DenseTensor(const tensor::DenseTensor&, const tensor::DenseTensor&)>& activate,
+    int row_offset, int row_total, std::int64_t visit, std::int64_t visits, SiTUGating situ, bool split_activation,
+    std::optional<cuda::HostExpertActivation> host_activation) {
     auto* window = cuda::DecodeWindow::recording();
     if (!window || gate_up.empty() || !weights::expert_images(gate_up[0], input.device()) ||
         !cuda::routed_graph_requirements(gate_up, down, std::nullopt, input.device(), ids.size(0), ids.size(1), 1,
@@ -401,19 +394,20 @@ DenseTensor routed_graph_pairs(std::span<const Tensor> gate_up, const Tensor& do
     return indexed_pairs(*stage, rows, input, activate, window, situ);
 }
 
-DenseTensor routed_prefill_pairs(const Tensor& gate_up, const Tensor& down, const weights::ExpertRows& rows,
-                                 const DenseTensor& input,
-                                 const std::function<DenseTensor(const DenseTensor&)>& activate) {
+tensor::DenseTensor
+routed_prefill_pairs(const tensor::Tensor& gate_up, const tensor::Tensor& down, const weights::ExpertRows& rows,
+                     const tensor::DenseTensor& input,
+                     const std::function<tensor::DenseTensor(const tensor::DenseTensor&)>& activate) {
     return cuda::project_prefill_experts(
         std::span{&gate_up, 1}, down, rows, input,
-        [&](const DenseTensor& values, const DenseTensor&) { return activate(values); });
+        [&](const tensor::DenseTensor& values, const tensor::DenseTensor&) { return activate(values); });
 }
 
-DenseTensor routed_activated_pairs(std::span<const Tensor> gate_up, const Tensor& down, const DenseTensor& ids,
-                                   const DenseTensor& input,
-                                   const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
-                                   int row_offset, int row_total, std::int64_t visit, std::int64_t visits,
-                                   bool complete_intermediates) {
+tensor::DenseTensor routed_activated_pairs(
+    std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, const tensor::DenseTensor& ids,
+    const tensor::DenseTensor& input,
+    const std::function<tensor::DenseTensor(const tensor::DenseTensor&, const tensor::DenseTensor&)>& activate,
+    int row_offset, int row_total, std::int64_t visit, std::int64_t visits, bool complete_intermediates) {
     if (gate_up.empty() || gate_up.size() > 2 || !down || !activate || input.dim() != 2 || ids.dim() != 2 ||
         input.size(0) != ids.size(0) || input.size(0) > INT_MAX || row_offset < 0 || row_total < 0 ||
         row_offset > row_total || input.size(0) > row_total - row_offset || visit < 0 || visits <= 0 || visit >= visits)
@@ -432,62 +426,67 @@ DenseTensor routed_activated_pairs(std::span<const Tensor> gate_up, const Tensor
     if (!pairs.defined()) {
         const auto project = cuda::Executor::current().projector(cuda::Executor::current_ffn());
         auto left = project.run(gate_up[0], input, rows);
-        auto right = gate_up.size() == 2 ? project.run(gate_up[1], input, rows) : DenseTensor{};
+        auto right = gate_up.size() == 2 ? project.run(gate_up[1], input, rows) : tensor::DenseTensor{};
         auto hidden = activate(left, right);
         left = {};
         right = {};
         pairs = project.run(down, std::move(hidden), rows);
     }
-    weights::observe_expert_routes(gate_up, down, input.device(), rows.host_ids.to(kInt32), row_offset, row_total,
-                                   false, visit, visits);
+    weights::observe_expert_routes(gate_up, down, input.device(), rows.host_ids.to(tensor::kInt32), row_offset,
+                                   row_total, false, visit, visits);
     return pairs;
 }
 
-ScalarType Ffn::input_type(const Tensor& bank, ScalarType input) {
+tensor::ScalarType Ffn::input_type(const tensor::Tensor& bank, tensor::ScalarType input) {
     (void)input;
     if (!bank)
         throw std::invalid_argument("CUDA FFN input type requires an expert bank");
     // CUDA expert kernels consume their selected input in F16.  The model
     // performs this conversion before constructing ExpertBatch.
-    return kFloat16;
+    return tensor::kFloat16;
 }
 
-Tensor Ffn::project(const Tensor& input_tensor, const Tensor& weight, std::int64_t projection_rows) {
+tensor::Tensor Ffn::project(const tensor::Tensor& input_tensor, const tensor::Tensor& weight,
+                            std::int64_t projection_rows) {
     const auto& input = input_tensor.dense();
     if (!input.defined() || !weight || input.dim() < 2 || input.size(0) <= 0 || input.size(-1) <= 0)
         throw std::invalid_argument("CUDA FFN projection requires a nonempty input with a feature axis");
     std::optional<MfqCudaGuard> device_guard;
     device_guard.emplace(input.device());
-    auto project = [&](const DenseTensor& rows, std::int64_t = 0) {
+    auto project = [&](const tensor::DenseTensor& rows, std::int64_t = 0) {
         return project_rows(rows, weight, projection_rows);
     };
     const auto& mode = cuda::Executor::current_ffn();
-    DenseTensor result = mode.batch_serial && input.size(0) > 1
-                             ? tiled_rows(input, cuda::options::continuous_ffn_tile(), project)
-                             : project(input);
-    return std::make_shared<DenseTensor>(std::move(result));
+    tensor::DenseTensor result = mode.batch_serial && input.size(0) > 1
+                                     ? tiled_rows(input, cuda::options::continuous_ffn_tile(), project)
+                                     : project(input);
+    return std::make_shared<tensor::DenseTensor>(std::move(result));
 }
 
-SelectedExperts hash_route(const Tensor& logits_tensor, const Tensor& table_tensor, const Tensor& token_ids_tensor,
-                           double scale) {
+SelectedExperts hash_route(const tensor::Tensor& logits_tensor, const tensor::Tensor& table_tensor,
+                           const tensor::Tensor& token_ids_tensor, double scale) {
     const auto& logits = logits_tensor.dense();
     const auto& table = table_tensor.dense();
     const auto& token_ids = token_ids_tensor.dense();
     if (!logits.defined() || !table.defined() || !token_ids.defined() || !logits.is_cuda() ||
-        (token_ids.scalar_type() != kInt32 && token_ids.scalar_type() != kInt64) || token_ids.numel() <= 0 ||
-        table.device() != logits.device() || token_ids.device() != logits.device())
+        (token_ids.scalar_type() != tensor::kInt32 && token_ids.scalar_type() != tensor::kInt64) ||
+        token_ids.numel() <= 0 || table.device() != logits.device() || token_ids.device() != logits.device())
         throw std::invalid_argument("hash routing requires CUDA logits and token ids");
     std::optional<MfqCudaGuard> device_guard;
     device_guard.emplace(logits.device());
-    auto ids = table.index_select(0, token_ids.reshape({-1}).to(logits.device(), kInt64)).to(kInt32).contiguous();
+    auto ids = table.index_select(0, token_ids.reshape({-1}).to(logits.device(), tensor::kInt64))
+                   .to(tensor::kInt32)
+                   .contiguous();
     auto weights = moe_sqrtsoftplus_weights_cuda(logits.contiguous(), ids, 1e-20, scale);
-    return {std::make_shared<DenseTensor>(std::move(ids)), std::make_shared<DenseTensor>(std::move(weights))};
+    return {std::make_shared<tensor::DenseTensor>(std::move(ids)),
+            std::make_shared<tensor::DenseTensor>(std::move(weights))};
 }
 
-Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weights_tensor, weights::ExpertBatch& batch,
-                          std::span<const Tensor> shared_gate_up, const Tensor& shared_down,
-                          const Tensor& gate_input_tensor, const Tensor& gate_weight, const ExpertSpec& spec,
-                          std::int64_t projection_rows) {
+tensor::Tensor Ffn::routed_shared(const tensor::Tensor& input_tensor, const tensor::Tensor& route_weights_tensor,
+                                  weights::ExpertBatch& batch, std::span<const tensor::Tensor> shared_gate_up,
+                                  const tensor::Tensor& shared_down, const tensor::Tensor& gate_input_tensor,
+                                  const tensor::Tensor& gate_weight, const ExpertSpec& spec,
+                                  std::int64_t projection_rows) {
     if (!batch.impl_)
         throw std::invalid_argument("expert batch has been moved");
     if (spec.activation != MlpActivation::silu_gated || spec.swiglu_limit != 0)
@@ -499,12 +498,12 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
     const auto& gate_input = gate_input_tensor.dense();
     auto& b = *batch.impl_;
     const auto& ids = b.ids.dense();
-    if (!input.is_cuda() || input.dim() != 2 || input.scalar_type() != kFloat16 || !input.is_contiguous() ||
-        !gate_input.is_cuda() || gate_input.dim() != 2 || gate_input.scalar_type() != kFloat16 ||
+    if (!input.is_cuda() || input.dim() != 2 || input.scalar_type() != tensor::kFloat16 || !input.is_contiguous() ||
+        !gate_input.is_cuda() || gate_input.dim() != 2 || gate_input.scalar_type() != tensor::kFloat16 ||
         !input_tensor.same_view(gate_input_tensor) || gate_input.size(0) != input.size(0) ||
-        gate_input.size(1) != input.size(1) || route_weights.dim() != 2 || route_weights.scalar_type() != kFloat32 ||
-        route_weights.sizes() != ids.sizes() || ids.dim() != 2 ||
-        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) || ids.size(0) != input.size(0) ||
+        gate_input.size(1) != input.size(1) || route_weights.dim() != 2 ||
+        route_weights.scalar_type() != tensor::kFloat32 || route_weights.sizes() != ids.sizes() || ids.dim() != 2 ||
+        (ids.scalar_type() != tensor::kInt32 && ids.scalar_type() != tensor::kInt64) || ids.size(0) != input.size(0) ||
         shared_down.dim() != 2 || shared_gate_up[0].dim() != 2 || shared_gate_up[1].dim() != 2 ||
         gate_weight.dim() != 2 || gate_weight.size(0) != 1 || gate_weight.size(1) != gate_input.size(1))
         throw std::invalid_argument("routed shared geometry mismatch");
@@ -515,8 +514,9 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
     device_guard.emplace(input.device());
 
     auto& executor = cuda::Executor::current();
-    auto run = [&](weights::ExpertBatch::Impl& selected, const DenseTensor& source, const DenseTensor& weights,
-                   const DenseTensor& shared_source, const DenseTensor& selected_ids) {
+    auto run = [&](weights::ExpertBatch::Impl& selected, const tensor::DenseTensor& source,
+                   const tensor::DenseTensor& weights, const tensor::DenseTensor& shared_source,
+                   const tensor::DenseTensor& selected_ids) {
         const cuda::ProjectionInputScope prepared_input(source);
         std::shared_ptr<IndexedExperts> streamed;
         std::optional<weights::ExpertRows> indexed_rows;
@@ -549,27 +549,19 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
         shared_expert.numeric_scale = spec.shared_scale;
         const auto shared_input =
             streamed ? shared_expert.prepare_indexed_input(selected.gate_up_weights, source, projection_rows)
-                     : DenseTensor{};
+                     : tensor::DenseTensor{};
         if (window)
             window->mark_current("shared_input_end");
-        if (shared_input.defined() && streamed->capturing && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-            static std::atomic<bool> reported[2]{};
-            if (!reported[source.size(0) > 1].exchange(true))
-                std::fprintf(stderr, "native_shared_indexed_input rows=%lld captured=1\n",
-                             static_cast<long long>(source.size(0)));
-        }
         const bool reduce_pairs = streamed && selected.ggml && !selected.tq.gate;
-        const auto* scalar = gate_weight.representation<DenseTensor>();
-        const auto gate_fused = cuda::options::shared_gate_fused();
+        const auto* scalar = gate_weight.representation<tensor::DenseTensor>();
         // The reduction consumes the original activation. An interleaved
         // projection can prepare its own input and still fuse the gate.
         bool defer_gate =
-            reduce_pairs && !spec.shared_scale && shared_source.dim() == 2 && shared_source.scalar_type() == kFloat16 &&
-            shared_source.sizes() == source.sizes() && shared_source.device() == source.device() &&
-            shared_source.size(0) > 0 && shared_source.size(0) <= 32 &&
-            (projection_rows <= 0 || shared_source.size(0) <= projection_rows) && (!gate_fused || *gate_fused) &&
-            cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", true) && scalar && !scalar->is_encoded() &&
-            scalar->scalar_type() == kFloat32 && scalar->is_contiguous() && scalar->dim() == 2 &&
+            reduce_pairs && !spec.shared_scale && shared_source.dim() == 2 &&
+            shared_source.scalar_type() == tensor::kFloat16 && shared_source.sizes() == source.sizes() &&
+            shared_source.device() == source.device() && shared_source.size(0) > 0 && shared_source.size(0) <= 32 &&
+            (projection_rows <= 0 || shared_source.size(0) <= projection_rows) && scalar && !scalar->is_encoded() &&
+            scalar->scalar_type() == tensor::kFloat32 && scalar->is_contiguous() && scalar->dim() == 2 &&
             scalar->size(0) == 1 && scalar->size(1) == shared_source.size(1) && scalar->device() == source.device() &&
             shared_source.is_contiguous() && shared_source.size(1) == selected.down_weight.size(1);
         const auto project_shared = [&] {
@@ -579,18 +571,18 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
             auto output = shared_expert.unscaled(projector, shared_source, shared_input);
             if (output.is_contiguous() && output.sizes() == shared_source.sizes() &&
                 output.device() == source.device() &&
-                (output.scalar_type() == kFloat16 || output.scalar_type() == kFloat32))
+                (output.scalar_type() == tensor::kFloat16 || output.scalar_type() == tensor::kFloat32))
                 return output;
             defer_gate = false;
             return shared_expert.scale_output(projector, shared_source, output);
         };
-        DenseTensor shared;
+        tensor::DenseTensor shared;
         std::optional<cuda::SideBranch::Scope> shared_branch;
         if (window && !selected.route.prefill &&
             window->allows_managed_branches(executor.options().projection.parallel) &&
             shared_down.device() == source.device() && gate_weight.device() == source.device() &&
             std::all_of(shared_gate_up.begin(), shared_gate_up.end(),
-                        [&](const Tensor& weight) { return weight.device() == source.device(); })) {
+                        [&](const tensor::Tensor& weight) { return weight.device() == source.device(); })) {
             auto& branch = executor.branches().side(source.get_device());
             auto pool = branch.pool();
             window->prepare_branch_stream(branch.stream(), pool);
@@ -619,15 +611,6 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
             shared_branch->join(shared);
             window->mark_current("shared_join_end");
             shared_branch.reset();
-            if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
-                TYLOINFER_NATIVE_CUDA_CHECK(
-                    cudaStreamIsCapturing(cuda::current_stream(source.get_device()).stream(), &capture));
-                static std::atomic<bool> reported[2]{};
-                if (capture != cudaStreamCaptureStatusNone && !reported[source.size(0) > 1].exchange(true))
-                    std::fprintf(stderr, "native_shared_stream actual_match=1 rows=%lld fork_join=1 captured=1\n",
-                                 static_cast<long long>(source.size(0)));
-            }
         };
         if (streamed) {
             cuda::warmup_routed_stage(*streamed);
@@ -637,7 +620,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
             selected.ready();
         }
         auto project = executor.projector(cuda::Executor::current_ffn());
-        DenseTensor routed;
+        tensor::DenseTensor routed;
         bool shared_added = false;
         if (selected.tq.gate) {
             routed = executor.profiler().measure("tq.moe", [&] {
@@ -649,7 +632,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                                    spec.indexed_short, spec.stage_indexed_jobs);
             });
         } else {
-            const auto expert = [&](const Tensor& bank, DenseTensor value, std::size_t index) {
+            const auto expert = [&](const tensor::Tensor& bank, tensor::DenseTensor value, std::size_t index) {
                 if (streamed) {
                     streamed->snapshot(index, indexed_rows->device_ids);
                     return cuda::project_indexed_experts(bank, streamed->addresses[index], *indexed_rows, value);
@@ -670,14 +653,16 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 const auto& down_bank = streamed->ggml[down]->image;
                 const bool overlap = streamed->resident_addresses[0].defined();
                 const auto shape = {indexed_rows->tokens, indexed_rows->routes, down_bank.out};
-                const auto options = source.options().dtype(kFloat32);
+                const auto options = source.options().dtype(tensor::kFloat32);
                 auto values = cuda::empty(shape, options);
-                DenseTensor activation;
+                tensor::DenseTensor activation;
                 const bool paired = selected.gate_up_weights.size() == 2;
                 const auto& gate_bank = streamed->ggml[0]->image;
                 const auto& up_bank = streamed->ggml[1]->image;
-                const auto gate_input = paired ? cuda::gguf::prepare_indexed_input(gate_bank, source) : DenseTensor{};
-                const auto up_input = paired ? cuda::gguf::prepare_indexed_input(up_bank, source) : DenseTensor{};
+                const auto gate_input =
+                    paired ? cuda::gguf::prepare_indexed_input(gate_bank, source) : tensor::DenseTensor{};
+                const auto up_input =
+                    paired ? cuda::gguf::prepare_indexed_input(up_bank, source) : tensor::DenseTensor{};
                 mark("routed_input_end");
                 const auto gate_up = [&](const auto& tables) {
                     if (paired) {
@@ -695,7 +680,8 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                         cuda::project_indexed_experts(selected.gate_up_weights[0], tables[0], *indexed_rows, source);
                     return cuda::gguf::prepare_indexed_swiglu_input(down_bank, gu);
                 };
-                const auto project_down = [&](const DenseTensor& addresses, const DenseTensor& input, bool preserve) {
+                const auto project_down = [&](const tensor::DenseTensor& addresses, const tensor::DenseTensor& input,
+                                              bool preserve) {
                     if (spec.down && spec.down(selected.down_weight, addresses, *indexed_rows, input, values, preserve))
                         return;
                     cuda::gguf::project_indexed_down(down_bank, addresses, *indexed_rows, input, values, preserve);
@@ -734,20 +720,18 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                         // routed result and its F32 cast before adding. Keep both
                         // F16 rounding boundaries inside the ordered reducer.
                         const bool shared_f32 =
-                            defer_gate ||
-                            (indexed_rows->tokens == 1 && cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", true) &&
-                             source.scalar_type() == kFloat16 && shared.scalar_type() == kFloat32 &&
-                             shared.dim() == 2 && shared.size(0) == indexed_rows->tokens &&
-                             shared.size(1) == down_bank.out && shared.is_contiguous() &&
-                             shared.device() == source.device());
-                        auto result = cuda::empty({indexed_rows->tokens, down_bank.out},
-                                                  shared_f32 ? source.options().dtype(kFloat32) : source.options());
+                            defer_gate || (indexed_rows->tokens == 1 && source.scalar_type() == tensor::kFloat16 &&
+                                           shared.scalar_type() == tensor::kFloat32 && shared.dim() == 2 &&
+                                           shared.size(0) == indexed_rows->tokens && shared.size(1) == down_bank.out &&
+                                           shared.is_contiguous() && shared.device() == source.device());
+                        auto result =
+                            cuda::empty({indexed_rows->tokens, down_bank.out},
+                                        shared_f32 ? source.options().dtype(tensor::kFloat32) : source.options());
                         const auto stream = cuda::current_stream(result.get_device());
-                        shared_added =
-                            shared_f32 || (cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", false) &&
-                                           source.scalar_type() == kFloat16 && shared.scalar_type() == kFloat16 &&
-                                           shared.sizes() == result.sizes() && shared.is_contiguous() &&
-                                           shared.device() == result.device());
+                        shared_added = shared_f32 ||
+                                       (source.scalar_type() == tensor::kFloat16 &&
+                                        shared.scalar_type() == tensor::kFloat16 && shared.sizes() == result.sizes() &&
+                                        shared.is_contiguous() && shared.device() == result.device());
                         if (shared_added) {
                             join_shared();
                             shared.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
@@ -773,8 +757,8 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                         return result;
                     });
             } else {
-                DenseTensor pairs;
-                const auto activate = [&](const DenseTensor& left, const DenseTensor& right) {
+                tensor::DenseTensor pairs;
+                const auto activate = [&](const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
                     const auto gate = right.defined() ? left : left.narrow(-1, 0, width);
                     const auto up = right.defined() ? right : left.narrow(-1, width, width);
                     return cuda::expert_activation(MlpActivation::silu_gated, gate, up, 0,
@@ -804,20 +788,20 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
 
     const auto& mode = cuda::Executor::current_ffn();
     if (!mode.batch_serial || input.size(0) <= 1) {
-        return std::make_shared<DenseTensor>(run(b, input, route_weights, gate_input, ids));
+        return std::make_shared<tensor::DenseTensor>(run(b, input, route_weights, gate_input, ids));
     }
     auto output = tiled_rows(
-        input, cuda::routed_graph_tile_rows(b.down_weight), [&](const DenseTensor& source, std::int64_t start) {
+        input, cuda::routed_graph_tile_rows(b.down_weight), [&](const tensor::DenseTensor& source, std::int64_t start) {
             const auto count = source.size(0);
             auto tile_ids = ids.narrow(0, start, count).contiguous();
             std::optional<weights::ExpertBatch> tile;
             if (b.down || b.tq.gate || b.ggml || b.indexed_images)
-                tile.emplace(b.gate_up_weights, b.down_weight, Tensor{tile_ids}, b.route.row_offset + start,
+                tile.emplace(b.gate_up_weights, b.down_weight, tensor::Tensor{tile_ids}, b.route.row_offset + start,
                              b.route.row_total, b.activation, b.route.prefill);
             return run(tile ? *tile->impl_ : b, source, route_weights.narrow(0, start, count).contiguous(),
                        gate_input.narrow(0, start, count).contiguous(), tile_ids);
         });
-    return std::make_shared<DenseTensor>(std::move(output));
+    return std::make_shared<tensor::DenseTensor>(std::move(output));
 }
 
 } // namespace tyloi::ops

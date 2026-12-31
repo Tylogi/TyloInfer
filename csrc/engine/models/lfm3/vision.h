@@ -10,21 +10,21 @@
 namespace tyloi::models::lfm3::d1 {
 
 struct VisualInput {
-    ::tyloi::Tensor features;
+    tensor::Tensor features;
     std::vector<std::int64_t> indices;
 };
 
 class Vision {
   public:
-    Vision(Input& input, Device device);
+    Vision(Input& input, tensor::Device device);
     std::size_t bytes() const { return bytes_; }
-    VisualInput prepare(const MfqMultimodalInput& input, std::span<const int> prefix) const;
+    VisualInput prepare(const engine::MultimodalInput& input, std::span<const int> prefix) const;
 
   private:
     Config config_;
-    Device device_;
+    tensor::Device device_;
     std::size_t bytes_ = 0;
-    std::map<std::string, ::tyloi::Tensor> weights_;
+    std::map<std::string, tensor::Tensor> weights_;
 };
 
 } // namespace tyloi::models::lfm3::d1

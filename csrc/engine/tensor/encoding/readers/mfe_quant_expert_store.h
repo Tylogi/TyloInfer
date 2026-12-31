@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::encoding {
 class MfeQuantRangeUnsupported : public std::runtime_error {
   public:
     using std::runtime_error::runtime_error;
@@ -78,8 +78,8 @@ class MfeQuantExpertStore {
     struct Pool {
         std::string dtype;
         std::vector<std::int32_t> ids;
-        std::shared_ptr<tyloi::NintRows> nint;
-        std::shared_ptr<tyloi::NvqRows> nvq;
+        std::shared_ptr<NintRows> nint;
+        std::shared_ptr<NvqRows> nvq;
         // MXT1 stores field-major rows; retain offsets, never pool payloads.
         std::size_t mx_values = 0, mx_scales = 0;
         std::size_t offset = 0, bytes = 0;
@@ -94,11 +94,11 @@ class MfeQuantExpertStore {
     std::vector<Pool> pools_;
     std::vector<Expert> owners_;
 };
-} // namespace tyloi
+} // namespace tyloi::encoding
 
-namespace tyloi {
+namespace tyloi::encoding {
 // Present packed [experts, out, in] NINT as a virtual MFE container. Only the
 // small shape/ownership header is rewritten; compressed payloads stay in place.
 std::shared_ptr<MfeQuantExpertStore> make_packed_nint_expert_store(std::size_t bytes, MfeQuantExpertStore::Read read,
                                                                    NintRows::ReadBatch batch = {});
-} // namespace tyloi
+} // namespace tyloi::encoding

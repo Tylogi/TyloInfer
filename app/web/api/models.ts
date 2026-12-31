@@ -13,11 +13,7 @@ import type {
   ModelLoadPolicy,
   SharedModelsApi,
 } from '@contracts/services';
-import type {
-  DownloadDirectoryStatus,
-  ModelLoadPlan,
-  ModelLoadPlanQuery,
-} from '@contracts/api/load';
+import type { DownloadDirectoryStatus } from '@contracts/api/load';
 import type {
   HubModelInfo,
   OfficialModelList,
@@ -25,7 +21,6 @@ import type {
   HubDownloadReuseResponse,
   CheckpointAnalysis,
   ModelArtifact,
-  ModelCacheProfile,
   ModelDeletionPlan,
 } from '@contracts/api';
 import { recommendedCatalog, groupRecommendations } from '@contracts/catalog/recommended';
@@ -41,16 +36,14 @@ import {
   type ReuseFile,
 } from '@contracts/catalog/repository';
 import { directoryView, type Listing } from '@contracts/format/directories';
-import { defaultContextSize } from '@contracts/rules/load-context';
 import { normalizeNativeLoad } from '@contracts/services/normalizeNativeLoad';
-import { isKvBits, nativeKvPrecisions, kvBackend, QSA_PRECISIONS } from '@contracts/rules/kv';
-import type { LoadOptions } from '@contracts/api/native';
+import { kvBackend } from '@contracts/rules/kv';
+import type { CacheProfile, LoadOptions } from '@contracts/api/native';
 import {
   analysisView,
   artifactView,
   nativeLoadSettings,
   nativeCacheProfile,
-  numeric,
   record,
 } from '@contracts/format/native';
 import { operationList, startOperation } from './operations';
@@ -224,19 +217,11 @@ async function modelArtifacts(
     .map(artifactView);
 }
 async function checkpointAnalysis(id: string, signal?: AbortSignal): Promise<CheckpointAnalysis> {
-  const [model, analysis, h] = await Promise.all([
-    modelObjects.get(id, signal),
-    inspect(id, signal),
-    hardware(),
-  ]);
-  return analysisView(model, record(analysis), h.backend === 'cuda');
+  const [model, analysis] = await Promise.all([modelObjects.get(id, signal), inspect(id, signal)]);
+  return analysisView(model, record(analysis));
 }
-async function modelCacheProfile(
-  id: string,
-  signal?: AbortSignal,
-): Promise<ModelCacheProfile | null> {
-  const [inspection, h] = await Promise.all([inspect(id, signal), hardware()]);
-  return nativeCacheProfile(record(inspection), h.backend === 'cuda');
+async function modelCacheProfile(id: string, signal?: AbortSignal): Promise<CacheProfile | null> {
+  return nativeCacheProfile(record(await inspect(id, signal)));
 }
 async function modelDeletionPlan(id: string): Promise<ModelDeletionPlan> {
   const [model, plan] = await Promise.all([modelObjects.get(id), modelObjects.deletion(id)]);
@@ -268,11 +253,6 @@ async function loadMetadata(id: string, signal?: AbortSignal) {
     structured_decisions: inspection.structured_decisions === true,
     qsa_cache_supported: record(inspection.qsa_cache_layout).tokens_per_block === 4,
     sparse_attention: inspection.sparse_attention === true,
-    context_capacity: numeric(text.max_position_embeddings),
-    default_context_size:
-      typeof inspection.default_context_size === 'number'
-        ? inspection.default_context_size
-        : undefined,
     backend: kvBackend((await hardware()).backend),
   };
 }
@@ -290,67 +270,6 @@ export async function nativeLoadOptions(
     () => cached('components', (signal) => modelObjects.list(false, true, signal)),
     (id) => cached(`files:${id}`, (signal) => modelObjects.files(id, signal)),
   );
-}
-function planReason(reason?: string): ModelLoadPlan['reason'] {
-  switch (reason) {
-    case 'model_context_limit':
-    case 'model_limit':
-      return 'model_limit';
-    case 'memory_limit':
-    case 'kv_budget_below_indexer':
-    case 'kv_vram_insufficient':
-    case 'kv_memory_insufficient':
-    case 'kv_ssd_insufficient':
-      return 'memory_limit';
-    case 'device_memory_unavailable':
-    case 'host_memory_unavailable':
-    case 'kv_ssd_unavailable':
-    case 'kv_dynamic_unavailable':
-    case 'memory_unavailable':
-      return 'memory_unavailable';
-    case 'precision_unsupported':
-      return reason;
-    default:
-      return null;
-  }
-}
-async function modelLoadPlan(
-  id: string,
-  p: ModelLoadPlanQuery,
-  signal?: AbortSignal,
-): Promise<ModelLoadPlan> {
-  const precision = p.precision ?? 8;
-  if (precision !== 0 && !isKvBits(precision)) throw new Error('Invalid KV precision');
-  const options: LoadOptions = {
-    automaticContext: p.context_size === undefined,
-    reservePercent: p.reserve,
-    kvVramPreallocated: p.preallocate,
-    kvPlacement: p.ssd_kv ? 'auto_ssd' : 'auto',
-    kvRamPreallocated: p.ram_preallocated,
-    ...(p.context_size !== undefined ? { contextSize: p.context_size } : {}),
-    kvQuantizationBits: precision,
-    ...(p.streamed_jev !== undefined ? { streamLayerWeights: p.streamed_jev } : {}),
-    ...(p.device ? { deviceIds: [p.device] } : {}),
-  };
-  const details = await loadMetadata(id, signal);
-  const plan = await modelObjects.loadPlan(
-    id,
-    await nativeLoadOptions(id, options, details),
-    signal,
-  );
-  const precisions = nativeKvPrecisions(
-    details.architecture,
-    details.structured_decisions,
-    details.backend,
-  );
-  return {
-    context_size: plan.contextSize,
-    max_context: plan.maxContext ?? defaultContextSize(),
-    precision: plan.precision,
-    precisions: plan.cacheMode === 'legacy' ? precisions : [...QSA_PRECISIONS],
-    usable: plan.usable,
-    reason: planReason(plan.reason),
-  };
 }
 async function settingsForLoad(
   model: Awaited<ReturnType<typeof selectModel>>,
@@ -528,10 +447,10 @@ export const modelsApi = {
   deleteModel,
   checkpointAnalysis,
   modelCacheProfile,
+  loadPlan: modelObjects.loadPlan,
   openModelDirectory,
   registerModelDirectory,
   loadModel,
-  modelLoadPlan,
   unloadModel,
   saveModelSettings,
 

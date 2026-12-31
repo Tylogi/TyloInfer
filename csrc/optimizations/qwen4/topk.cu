@@ -2,13 +2,11 @@
 // Private Qwen4 softmax routing. Original per-lane sum order, selected-weight
 // normalization and lower-ID tie resolution are retained.
 #include "plugins/cuda/qwen4/topk.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <math_constants.h>
 #include <cfloat>
 #include <cmath>
-#include <string>
 namespace tyloi::optimizations::qwen4 {
 namespace {
 template <int Count = 32> __device__ __forceinline__ float warp_sum(float value) {
@@ -137,12 +135,6 @@ static bool select_rows(const void* logits, bool half_input, Id* ids, float* wei
     else
         launch_dependent(topk256_kernel<float, Id>, rows, 32, 0, stream, static_cast<const float*>(logits), ids,
                          weights, 1e-20f, scale);
-    if (cuda::dispatch_trace::enabled()) {
-        const void* kernel = half_input ? reinterpret_cast<const void*>(topk256_kernel<__half, Id>)
-                                        : reinterpret_cast<const void*>(topk256_kernel<float, Id>);
-        cuda::dispatch_trace::record(stream, "qwen4_package_topk", kernel,
-                                     "rows=" + std::to_string(rows) + " id_bytes=" + std::to_string(sizeof(Id)));
-    }
     return true;
 }
 bool topk256_rows_cuda(const void* logits, bool half_input, int32_t* ids, float* weights, int rows, float scale,

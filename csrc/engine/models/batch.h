@@ -21,7 +21,7 @@ namespace tyloi::models {
 class State;
 
 /** Per-device allocation requirements for batch state. */
-using BatchGrowth = std::vector<std::pair<Device, std::size_t>>;
+using BatchGrowth = std::vector<std::pair<tensor::Device, std::size_t>>;
 
 /** Configure batch layout and numerical execution policy. */
 struct BatchConfig {
@@ -34,9 +34,9 @@ struct BatchConfig {
 };
 
 struct BatchSample {
-    ::tyloi::Tensor next;
+    tensor::Tensor next;
     int64_t token = 0;
-    MfqPrefillTiming timing;
+    engine::PrefillTiming timing;
     // A non-empty value is a complete candidate round (for example, an MTP
     // accepted prefix followed by its next token). Ordinary sampling keeps
     // this empty and uses token above.
@@ -54,7 +54,7 @@ class BatchState {
     /** Return resident bytes owned by this request. */
     virtual std::size_t resident_bytes() const = 0;
     /** Return state tensors that must be submitted after numerical execution. */
-    virtual std::vector<Tensor> storage() const { return {}; }
+    virtual std::vector<tensor::Tensor> storage() const { return {}; }
     /** Return backing required before initializing this request. */
     virtual BatchGrowth initial_growth_bytes() const = 0;
     /** Initialize request backing after runtime admission. */
@@ -72,7 +72,7 @@ struct BatchRow {
     BatchState* state;
     std::int64_t token, position, remaining;
     bool eligible, greedy;
-    Tensor* raw_output = nullptr;
+    tensor::Tensor* raw_output = nullptr;
     bool short_continuation = false;
     std::int64_t maximum_verification_width = 1;
 };
@@ -105,7 +105,7 @@ inline std::size_t verification_group_size(std::span<const VerificationRow> rows
 struct BatchGrowthRow {
     BatchState* state;
     std::int64_t tokens;
-    const Tensor* verification_ids = nullptr;
+    const tensor::Tensor* verification_ids = nullptr;
     std::int64_t confirmed = 0;
     bool tree = false;
 };
@@ -176,19 +176,21 @@ class Batch {
     /** Persistent allocations and returned outputs support a scoped scratch loan. */
     virtual bool supports_prefill_workspace_loan() const { return false; }
     /** Compute independent prompt spans in row order, yielding resource boundaries. */
-    virtual StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> states, std::vector<Tensor> ids) = 0;
+    virtual StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> states,
+                                                       std::vector<tensor::Tensor> ids) = 0;
     /** Compute ragged speculative target rows from host IDs. */
-    virtual StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>, std::vector<Tensor>,
+    virtual StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>, std::vector<tensor::Tensor>,
                                                       std::span<const VerificationRow>) {
         throw std::logic_error("batched MTP verification is unsupported");
     }
     /** Compute one ordinary decode step for each supplied row. */
-    virtual Tensor decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& host_ids) = 0;
+    virtual tensor::Tensor decode(std::span<const BatchRow> rows, tensor::Tensor ids,
+                                  const tensor::Tensor& host_ids) = 0;
     /** Prepare an eligible graph layout without executing the numerical step. */
     virtual tyloi::StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow> rows, bool greedy) = 0;
     /** Execute an admitted graph, returning no result when ordinary decode is required. */
-    virtual StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow> rows, const Tensor& host_ids,
-                                                        bool greedy, const Plan& plan) = 0;
+    virtual StepSequence<std::optional<tensor::Tensor>>
+    capture(std::span<const BatchRow> rows, const tensor::Tensor& host_ids, bool greedy, const Plan& plan) = 0;
     /** Report transient backing needed to leave the captured cache layout. */
     virtual BatchGrowth graph_exit_growth() const { return {}; }
     /** Release verification workspace after the last speculative step was committed. */

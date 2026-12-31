@@ -27,25 +27,26 @@ int main(int argc, char** argv) {
         int devices = 0;
         if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
             return 77;
-        std::vector<std::shared_ptr<tyloi::TqRows>> rows;
+        std::vector<std::shared_ptr<tyloi::encoding::TqRows>> rows;
         std::vector<Bytes> expected;
         std::size_t payload = 0;
         for (unsigned i = 0; i < 8; ++i) {
             auto wire = std::make_shared<Bytes>(expert(i));
             payload += wire->size();
-            expected.push_back(tq_image(*wire, tyloi::TqLayout(wire->data(), wire->size())));
-            rows.push_back(std::make_shared<tyloi::TqRows>(
+            expected.push_back(tyloi::weights::tq_image(*wire, tyloi::encoding::TqLayout(wire->data(), wire->size())));
+            rows.push_back(std::make_shared<tyloi::encoding::TqRows>(
                 wire->size(), [wire](std::uint64_t offset, std::byte* target, std::size_t size) {
                     if (offset > wire->size() || size > wire->size() - offset)
                         throw std::out_of_range("fixture read");
                     std::memcpy(target, wire->data() + offset, size);
                 }));
         }
-        auto table = std::make_shared<tyloi::TqTable>(std::move(rows), 256, 8 * 256, payload);
+        auto table = std::make_shared<tyloi::encoding::TqTable>(std::move(rows), 256, 8 * 256, payload);
         tyloi::cuda::Executor executor({}, 0);
         auto scope = executor.enter();
         if (argc == 2 && std::string_view(argv[1]) == "--backup-host-copy-check") {
-            tyloi::cuda::test::verify_routed_backup_host_copy(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+            tyloi::cuda::test::verify_routed_backup_host_copy(
+                tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--tq-host-graph-check") {
@@ -58,7 +59,8 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--host-execution-check") {
             tyloi::cuda::test::verify_routed_host_execution(mfq_current_cuda_device());
-            tyloi::cuda::test::host_expert_math::verify_gguf(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+            tyloi::cuda::test::host_expert_math::verify_gguf(
+                tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--shared-stream-check") {
@@ -85,7 +87,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--routed-storage-contract") {
             tyloi::cuda::test::verify_gguf_routed_projection_contract(executor);
             tyloi::cuda::test::verify_routed_host_interval_contract(
-                tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+                tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--routed-image-integration-check") {
@@ -97,14 +99,16 @@ int main(int argc, char** argv) {
             return 0;
         }
         tyloi::cuda::test::verify_routed_host_execution(mfq_current_cuda_device());
-        tyloi::cuda::test::host_expert_math::verify_gguf(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+        tyloi::cuda::test::host_expert_math::verify_gguf(
+            tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
         tyloi::cuda::test::verify_routed_event_retirement(executor);
         tyloi::cuda::test::verify_tq_host_projection(executor);
         routed_host_tq(table, executor);
         tyloi::cuda::test::verify_tq_native_route_ids(table, executor);
         tyloi::cuda::test::verify_tq_compact_tail();
         tyloi::cuda::test::verify_routed_failure_lifetimes(executor);
-        tyloi::cuda::test::verify_routed_pinned_reuse(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+        tyloi::cuda::test::verify_routed_pinned_reuse(
+            tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
         tyloi::cuda::test::verify_routed_transfer_chain(table, executor);
         tyloi::cuda::test::verify_routed_shared_stream(table);
         tyloi::cuda::test::verify_routed_full_resident(table, executor);
@@ -112,15 +116,16 @@ int main(int argc, char** argv) {
         routed_graph(table, executor, true, 0, true);
         tyloi::cuda::test::verify_routed_graph_route_dtypes(table, executor);
         tyloi::cuda::test::verify_routed_readback(executor);
-        tyloi::cuda::test::verify_routed_host_leases(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-        tyloi::cuda::test::verify_routed_prefill_admission(tyloi::Device(tyloi::kCUDA, 0));
-        tyloi::cuda::test::verify_accepted_prompt_exchange(tyloi::Device(tyloi::kCUDA, 0));
+        tyloi::cuda::test::verify_routed_host_leases(
+            tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
+        tyloi::cuda::test::verify_routed_prefill_admission(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0));
+        tyloi::cuda::test::verify_accepted_prompt_exchange(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0));
         resident_upload_contiguous_ranges();
         compact_pinned_sources();
         TqCache cache(128 << 10, 320 << 10, 0, false, executor.tq());
         const auto id = cache.add(table, 256);
-        cache.prime_sources(tyloi::Device(tyloi::kCUDA, 0), 0, {});
-        cache.restore_decode(tyloi::Device(tyloi::kCUDA, 0), 0);
+        cache.prime_sources(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), 0, {});
+        cache.restore_decode(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), 0);
         const auto reads = metric(cache, "ssd_expert_read_count");
         const auto verify = [&](std::int64_t index) {
             auto value = cache.get(id, &index, 1, 0).front().image().cpu();
@@ -141,7 +146,7 @@ int main(int argc, char** argv) {
         for (int index : {0, 7, 2})
             verify(index);
         cache.resize(128 << 10);
-        cache.restore_decode(tyloi::Device(tyloi::kCUDA, 0), 0);
+        cache.restore_decode(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), 0);
         for (int index : {6, 1, 5})
             verify(index);
         check(metric(cache, "expert_cache_evictions") > 0, "test did not exercise eviction");
@@ -152,7 +157,8 @@ int main(int argc, char** argv) {
         live_route_selection();
         role_slot_graph(executor);
         resident_upload_signal_reuse();
-        tyloi::cuda::test::verify_routed_backup_host_copy(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+        tyloi::cuda::test::verify_routed_backup_host_copy(
+            tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
         resident_upload_orders_graph();
         batched_host_sources(table, expected, executor);
         live_admission(table, expected, executor);

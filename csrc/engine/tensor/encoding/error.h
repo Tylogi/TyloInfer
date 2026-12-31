@@ -5,7 +5,7 @@
 #include <string_view>
 #include <utility>
 
-namespace tyloi {
+namespace tyloi::encoding {
 
 class UnsupportedTensorFormat : public std::runtime_error {
   public:
@@ -18,4 +18,4 @@ class UnsupportedTensorFormat : public std::runtime_error {
     std::string dtype_;
 };
 
-} // namespace tyloi
+} // namespace tyloi::encoding

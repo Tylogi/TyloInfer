@@ -29,19 +29,20 @@ std::size_t resident_reservation(const std::vector<Layer>& layers);
 
 using StringMetadata = std::unordered_map<std::string, std::string>;
 const StringMetadata& metadata(const MfqContainer&);
-const StringMetadata& metadata(const tyloi::source::Source&);
+const StringMetadata& metadata(const tyloi::weights::Source&);
 const std::string& dtype(const MfqContainer&, const std::string&);
-const std::string& dtype(const tyloi::source::Source&, const std::string&);
+const std::string& dtype(const tyloi::weights::Source&, const std::string&);
 std::uint64_t extent(const MfqContainer&, const std::string&);
-std::uint64_t extent(const tyloi::source::Source&, const std::string&);
-std::vector<std::int64_t> shape(const MfqContainer&, const std::string&, tyloi::Metadata&);
-std::vector<std::int64_t> shape(const tyloi::source::Source&, const std::string&, tyloi::Metadata&);
+std::uint64_t extent(const tyloi::weights::Source&, const std::string&);
+std::vector<std::int64_t> shape(const MfqContainer&, const std::string&, tyloi::weights::Metadata&);
+std::vector<std::int64_t> shape(const tyloi::weights::Source&, const std::string&, tyloi::weights::Metadata&);
 void prepared(const MfqContainer&, const std::string&);
-void prepared(const tyloi::source::Source&, const std::string&);
-std::optional<Projection::Rotation> rotation(const MfqContainer&, const tyloi::Metadata&, const std::string&);
-std::optional<Projection::Rotation> rotation(const tyloi::source::Source&, const tyloi::Metadata&, const std::string&);
+void prepared(const tyloi::weights::Source&, const std::string&);
+std::optional<Projection::Rotation> rotation(const MfqContainer&, const tyloi::weights::Metadata&, const std::string&);
+std::optional<Projection::Rotation> rotation(const tyloi::weights::Source&, const tyloi::weights::Metadata&,
+                                             const std::string&);
 bool normalized_rotations(const MfqContainer&);
-bool normalized_rotations(const tyloi::source::Source&);
+bool normalized_rotations(const tyloi::weights::Source&);
 struct Description {
     std::vector<Layer> layers;
     std::vector<tyloi::weights::Segments> segments;
@@ -50,17 +51,17 @@ template <class Source> Description describe(const Source& model, const std::vec
     Description result;
     const StringMetadata& meta = metadata(model);
     const auto mixed = meta.find("gguf_mixed_experts");
-    const tyloi::Metadata mixed_layouts =
-        mixed == meta.end() ? tyloi::Metadata::Object{} : tyloi::Metadata::parse(mixed->second);
+    const tyloi::weights::Metadata mixed_layouts =
+        mixed == meta.end() ? tyloi::weights::Metadata::Object{} : tyloi::weights::Metadata::parse(mixed->second);
     const auto rotations = meta.find("gguf_hadamard");
-    const tyloi::Metadata rotation_layouts = rotations == meta.end() || normalized_rotations(model)
-                                                ? tyloi::Metadata::Object{}
-                                                : tyloi::Metadata::parse(rotations->second);
-    tyloi::Metadata shapes;
+    const tyloi::weights::Metadata rotation_layouts = rotations == meta.end() || normalized_rotations(model)
+                                                          ? tyloi::weights::Metadata::Object{}
+                                                          : tyloi::weights::Metadata::parse(rotations->second);
+    tyloi::weights::Metadata shapes;
     for (const auto& prefix : prefixes) {
         const auto combined_name = prefix + ".mlp.experts.gate_up.weight";
         bool combined = false;
-        if constexpr (std::is_base_of_v<tyloi::source::Source, Source>)
+        if constexpr (std::is_base_of_v<tyloi::weights::Source, Source>)
             combined = model.find_tensor(combined_name) != nullptr;
         Layer layer;
         tyloi::weights::Segments definition;

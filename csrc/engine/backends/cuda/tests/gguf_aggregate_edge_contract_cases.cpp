@@ -8,7 +8,6 @@
 #include "gguf_dense_pairs_cases.h"
 #include "routed_unique_coverage_cases.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/residency/image_provider.h"
 #include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/ops/ffn.h"
@@ -24,7 +23,8 @@ void verify_partial_batch_retry() {
     Residency owner;
     owner.begin_load();
     owner.configure(0, {}, false, {});
-    auto loader = tyloi::weights::Loader(source, owner, {}, {.target = Device(kCUDA, mfq_current_cuda_device())});
+    auto loader =
+        tyloi::weights::Loader(source, owner, {}, {.target = tensor::Device(tensor::kCUDA, mfq_current_cuda_device())});
     const auto bank = loader.routed("bank", 0, 5, 7, 256, "gate");
     const auto* images = weights::expert_images(bank, bank.device());
     require(images && images->cache, "partial-batch fixture has no public byte cache");
@@ -43,7 +43,7 @@ void verify_partial_batch_retry() {
         failed = std::string(error.what()) == "fixture batch read failure";
     }
     require(failed, "public batch reader did not propagate its partial-write failure");
-    const auto actual = project.run(bank, x, ids).to(kCPU, kFloat32).contiguous();
+    const auto actual = project.run(bank, x, ids).to(tensor::kCPU, tensor::kFloat32).contiguous();
     require(source.batch_calls() == before + 2, "public cache retained an incompletely read expert batch");
     const auto values = source.decoded("bank"), activation = x.cpu(), selected = ids.cpu();
     for (int slot = 0; slot < 3; ++slot)
@@ -69,21 +69,22 @@ void verify_projection_subsets() {
         source.add("k", {9, 256}, mixed ? GGML_TYPE_Q5_0 : GGML_TYPE_Q8_0);
         source.add("v", {11, 256}, GGML_TYPE_Q8_0);
         source.add("gate", {13, 256}, GGML_TYPE_Q8_0);
-        std::vector<Tensor> weights;
+        std::vector<tensor::Tensor> weights;
         std::vector<const void*> pointers;
         for (const auto* name : {"q", "k", "v", "gate"}) {
-            auto image = std::make_shared<GgmlQuantizedTensor>(load(source, name));
+            auto image = std::make_shared<encoding::GgmlQuantizedTensor>(load(source, name));
             pointers.push_back(image->packed.data_ptr());
             weights.emplace_back(std::move(image));
         }
         // The old arbitrary callback returned a row sum. A public dense
         // projection expresses that same operation without a private runner.
-        weights.emplace_back(cuda::ones({1, 256}, TensorOptions{}.device(kCUDA).dtype(kFloat32)));
+        weights.emplace_back(
+            cuda::ones({1, 256}, tensor::TensorOptions{}.device(tensor::kCUDA).dtype(tensor::kFloat32)));
         for (std::size_t prefix : {1u, 3u})
             for (int rows : {1, 2, 3, 4, 8, 33}) {
-                const auto x = input(rows, 1, false).to(kFloat16).reshape({1, rows, 256});
+                const auto x = input(rows, 1, false).to(tensor::kFloat16).reshape({1, rows, 256});
                 const auto actual = project.run(weights, x, prefix);
-                std::vector<DenseTensor> expected;
+                std::vector<tensor::DenseTensor> expected;
                 for (const auto& weight : weights)
                     expected.push_back(project.run(weight, x));
                 if (prefix == 3)
@@ -91,10 +92,14 @@ void verify_projection_subsets() {
                 require(actual.size() == expected.size(), "public joined Q/K/V changed output boundaries");
                 for (std::size_t i = 0; i < actual.size(); ++i)
                     require(actual[i].sizes() == expected[i].sizes() &&
-                                (actual[i].to(kFloat32) - expected[i].to(kFloat32)).abs().max().item<float>() < 1e-6f,
+                                (actual[i].to(tensor::kFloat32) - expected[i].to(tensor::kFloat32))
+                                        .abs()
+                                        .max()
+                                        .item<float>() < 1e-6f,
                             "public projection group changed a quantized member or dense auxiliary output");
                 for (std::size_t i = 0; i < pointers.size(); ++i)
-                    require(weights[i].representation<GgmlQuantizedTensor>()->packed.data_ptr() == pointers[i],
+                    require(weights[i].representation<encoding::GgmlQuantizedTensor>()->packed.data_ptr() ==
+                                pointers[i],
                             "public projection group replaced an existing weight image");
             }
     }
@@ -104,16 +109,19 @@ void verify_projection_subsets() {
             source.add("query", {33, columns}, type);
             const auto weight = load(source, "query");
             for (int rows : {2, 3, 4})
-                for (auto dtype : {kFloat16, kFloat32}) {
-                    auto host = cuda::empty({1, rows, columns}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+                for (auto dtype : {tensor::kFloat16, tensor::kFloat32}) {
+                    auto host = cuda::empty({1, rows, columns},
+                                            tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
                     for (std::int64_t i = 0; i < host.numel(); ++i)
                         host.data_ptr<float>()[i] = std::sin(i * .17f) * .3f;
-                    const auto x = host.to(kCUDA, dtype);
-                    const auto batch = gg::project(weight, x).narrow(1, rows - 1, 1).to(kCPU, kFloat32).contiguous();
-                    const auto tail = gg::project(weight, x.narrow(1, rows - 1, 1)).to(kCPU, kFloat32).contiguous();
+                    const auto x = host.to(tensor::kCUDA, dtype);
+                    const auto batch =
+                        gg::project(weight, x).narrow(1, rows - 1, 1).to(tensor::kCPU, tensor::kFloat32).contiguous();
+                    const auto tail =
+                        gg::project(weight, x.narrow(1, rows - 1, 1)).to(tensor::kCPU, tensor::kFloat32).contiguous();
                     for (std::int64_t i = 0; i < batch.numel(); ++i) {
                         const auto error = std::abs(double(batch.data_ptr<float>()[i]) - tail.data_ptr<float>()[i]);
-                        require(std::isfinite(error) && error <= (dtype == kFloat16 ? .002 : .0001) *
+                        require(std::isfinite(error) && error <= (dtype == tensor::kFloat16 ? .002 : .0001) *
                                                                      (1. + std::abs(batch.data_ptr<float>()[i])),
                                 "public query tail exceeds the original scalar/batched rounding allowance");
                     }
@@ -132,7 +140,7 @@ void verify_shared_canonical_rows() {
         source.add("b", {9, 256}, type);
         auto a = gguf_storage_test::load_canonical(source, "a", mfq_current_cuda_device());
         auto b = gguf_storage_test::load_canonical(source, "b", mfq_current_cuda_device());
-        const auto x = input(4, 1, false).to(kFloat16);
+        const auto x = input(4, 1, false).to(tensor::kFloat16);
         const auto expected = cuda::cat({gg::project(a, x), gg::project(b, x)}, -1);
         const auto original = cuda::cat({a.packed.cpu(), b.packed.cpu()}, 0).contiguous();
         gguf_dense_pairs_test::shared_rows(a, b);
@@ -161,20 +169,20 @@ void verify_direct_chain() {
         budget += weights::routed_upload_stride(weights::expert_images(weight, weight.device())->bytes(0));
     banks.cache->resize(budget);
     const auto x = input(2, 1, false);
-    auto first = cuda::zeros({2, 1}, x.options().dtype(kInt64)), second = first.clone();
+    auto first = cuda::zeros({2, 1}, x.options().dtype(tensor::kInt64)), second = first.clone();
     const auto scores = cuda::full({2, 1}, .3, x.options());
-    const auto forward = [&](const DenseTensor& value, const DenseTensor& ids, std::int64_t visit) {
+    const auto forward = [&](const tensor::DenseTensor& value, const tensor::DenseTensor& ids, std::int64_t visit) {
         // These are two ordered visits of the same weights in one window.
         const auto pairs = ::tyloi::ops::routed_activated_pairs(
             banks.gate_up, banks.down, ids, value,
-            [&](const DenseTensor& gate, const DenseTensor& up) {
+            [&](const tensor::DenseTensor& gate, const tensor::DenseTensor& up) {
                 return gguf_combined_contract_detail::activate(gate, up, value.scalar_type(), 0);
             },
             0, static_cast<int>(value.size(0)), visit, 2);
         require(pairs.defined(), "public activated pairs rejected a chained weight visit");
         return moe_weighted_reduce_cuda(pairs, scores);
     };
-    DenseTensor actual;
+    tensor::DenseTensor actual;
     DecodeWindow window(mfq_current_cuda_stream());
     gguf_storage_test::capture_window(
         window, [&] { actual = forward(forward(x, first, 0), second, 1); }, [&] { actual = {}; });
@@ -206,9 +214,9 @@ void verify_uneven_prefill() {
     Layer banks(source);
     const std::array counts{512, 384, 256, 192, 128, 96, 64, 48, 48};
     const auto tokens = std::accumulate(counts.begin(), counts.end(), 0);
-    const auto x = input(tokens, 1, false).to(kFloat16);
-    auto selected = cuda::empty({tokens, 1}, x.options().device(kCPU).dtype(kInt64));
-    const auto scores = cuda::full({tokens, 1}, .3, x.options().dtype(kFloat32));
+    const auto x = input(tokens, 1, false).to(tensor::kFloat16);
+    auto selected = cuda::empty({tokens, 1}, x.options().device(tensor::kCPU).dtype(tensor::kInt64));
+    const auto scores = cuda::full({tokens, 1}, .3, x.options().dtype(tensor::kFloat32));
     for (int rotation : {0, 1}) {
         std::int64_t offset = 0;
         for (int expert = 0; expert < 9; ++expert)
@@ -222,9 +230,7 @@ void verify_uneven_prefill() {
 }
 
 void verify_three_image_coverage() {
-    Settings settings;
-    settings.set("TYLOINFER_MOE_DIRECT_RAM", "0");
-    routed_coverage_fixture::Fixture fixture(Device(kCUDA, mfq_current_cuda_device()), 1, 1, 2, 3);
+    routed_coverage_fixture::Fixture fixture(tensor::Device(tensor::kCUDA, mfq_current_cuda_device()), 1, 1, 2, 3);
     for (const int expert : {0, 1, 2, 0, 1, 2, 0}) {
         fixture.verify(expert, true);
         if (routed_coverage_fixture::metric(*fixture.cache, "ssd_expert_read_count") >= 3)

@@ -1,5 +1,5 @@
 // Private ANE interface and dynamic MIL matmul layout adapted from maderix/ANE
-// (MIT; LICENSES/ANE-MIT.txt).
+// (MIT; NOTICE).
 #pragma once
 
 #include <memory>

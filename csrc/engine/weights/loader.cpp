@@ -14,8 +14,7 @@
 #include <unordered_map>
 #include <utility>
 
-tyloi::weights::Loader::Loader(const tyloi::source::Source& source, Residency& residency, Options options,
-                               Placement placement)
+tyloi::weights::Loader::Loader(const Source& source, Residency& residency, Options options, Placement placement)
     : source(source), residency(residency), options(std::move(options)), placement(std::move(placement)) {}
 
 const tyloi::weights::LayerFileRanges& tyloi::weights::Loader::layer_files() const noexcept {
@@ -83,12 +82,12 @@ class Workers {
 };
 } // namespace
 
-PackedRowRead read_packed_rows(const source::Source::TensorBatchReader& read, std::span<const std::int64_t> ids,
+PackedRowRead read_packed_rows(const Source::TensorBatchReader& read, std::span<const std::int64_t> ids,
                                std::size_t width) {
     if (!width || ids.size() > std::numeric_limits<std::size_t>::max() / width)
         throw std::overflow_error("Invalid packed row packet size");
     PackedRowRead packet{std::vector<std::byte>(ids.size() * width), std::vector<std::size_t>(ids.size())};
-    std::vector<ReadSpan> spans;
+    std::vector<encoding::ReadSpan> spans;
     spans.reserve(ids.size());
     std::unordered_map<std::int64_t, std::size_t> first_rows;
     first_rows.reserve(ids.size());
@@ -115,7 +114,7 @@ void submit_weight_prefetch(std::packaged_task<void()> job) {
     workers.submit(std::move(job));
 }
 
-std::future<PackedRowRead> prefetch_packed_rows(const source::Source::TensorBatchReader& read,
+std::future<PackedRowRead> prefetch_packed_rows(const Source::TensorBatchReader& read,
                                                 std::span<const std::int64_t> ids, std::size_t width) {
     constexpr auto row_metadata = sizeof(std::int64_t) + sizeof(std::size_t);
     if (!read || ids.empty() || !width || width > row_prefetch_limit - row_metadata ||
@@ -159,40 +158,41 @@ void submit_row_prefetch(const void* reader, std::packaged_task<void()> job, Row
         submit_weight_prefetch(std::move(job));
 }
 
-Tensor Loader::read_host(const std::string& name) const {
-    Tensor result(read_host_value(name));
+tensor::Tensor Loader::read_host(const std::string& name) const {
+    tensor::Tensor result(read_host_value(name));
     observe_weight(result);
     return result;
 }
 
-DenseTensor Loader::read_host_value(const std::string& name) const {
+tensor::DenseTensor Loader::read_host_value(const std::string& name) const {
     const auto& record = require_tensor(source, name);
-    ScalarType type;
+    tensor::ScalarType type;
     if (record.dtype == "F32")
-        type = kFloat32;
+        type = tensor::kFloat32;
     else if (record.dtype == "F16")
-        type = kFloat16;
+        type = tensor::kFloat16;
     else if (record.dtype == "BF16")
-        type = kBFloat16;
+        type = tensor::kBFloat16;
     else if (record.dtype == "I32")
-        type = kInt32;
+        type = tensor::kInt32;
     else if (record.dtype == "I64")
-        type = kInt64;
+        type = tensor::kInt64;
     else
         throw std::invalid_argument("expected dense weight: " + name);
-    const auto layout = read_dense_layout(source, record, scalar_size(type));
+    const auto layout = read_dense_layout(source, record, tensor::scalar_size(type));
     const auto bytes = static_cast<std::size_t>(record.nbytes) - layout.offset;
     auto payload = std::make_shared<std::vector<std::uint8_t>>(bytes);
     if (bytes)
         source.read_range_into(record.name, layout.offset, reinterpret_cast<std::byte*>(payload->data()), bytes);
     if (placement.drop_cache)
         source.drop_file_cache();
-    auto storage = std::make_shared<TensorStorage>();
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->owner = payload;
     storage->base = payload->data();
     storage->bytes = bytes;
-    storage->device = Device{};
-    return DenseTensor(storage, make_contiguous_view(storage->base, layout.shape, type, Device{}));
+    storage->device = tensor::Device{};
+    return tensor::DenseTensor(storage,
+                               tensor::make_contiguous_view(storage->base, layout.shape, type, tensor::Device{}));
 }
 
 } // namespace tyloi::weights

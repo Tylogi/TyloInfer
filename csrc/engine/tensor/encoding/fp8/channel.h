@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-namespace tyloi::channel_fp8 {
+namespace tyloi::encoding::fp8 {
 
 inline constexpr std::string_view dtype = "FP8-E4M3-CHANNEL";
 inline constexpr std::size_t header_bytes = 24;
@@ -100,4 +100,4 @@ inline float decode(std::uint8_t code) {
     return code & 128u ? -value : value;
 }
 
-} // namespace tyloi::channel_fp8
+} // namespace tyloi::encoding::fp8

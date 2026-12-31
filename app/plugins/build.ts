@@ -1,97 +1,42 @@
+import * as esbuild from 'esbuild';
 import { build } from 'vite';
 import postcss from 'postcss';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { globSync, readFileSync } from 'node:fs';
+import { globSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { join, sep } from 'node:path';
+import { sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
 import app from '../../package.json' with { type: 'json' };
 import { privacyPatch } from './dsh-privacy.ts';
 
-const dist = new URL('../../dist/', import.meta.url);
+type AppDependencyName = keyof typeof app.dependencies;
+
 const root = fileURLToPath(new URL('.', import.meta.url));
 const output = new URL('./dist/dsh/', import.meta.url);
 const clientEntry = fileURLToPath(new URL('./client/client.tsx', import.meta.url));
-const uiSource = new URL('../ui/', import.meta.url);
+const uiSource = new URL('../shared/ui/', import.meta.url);
 const uiRoot = fileURLToPath(uiSource).replaceAll('\\', '/');
+const voiceSource = new URL('../shared/inference/voice/', import.meta.url);
 const productVersion = app.version;
 
-const SERVER_EXCLUDE = [/(?:^|\/)tests(?:\/|$)/, /(?:^|\/)main\.js$/];
-const isPackagedServerSource = (source: string) => {
-  const normalized = source.replaceAll('\\', '/');
-  return (
-    !/[\\/]tests(?:[\\/]|$)/.test(source) &&
-    !normalized.endsWith('/main.js') &&
-    !normalized.endsWith('.d.ts')
-  );
-};
-
-function scanPluginDependencies(patterns: readonly string[]): Record<string, string> {
-  const distDir = fileURLToPath(dist);
-  const dependencies: Record<string, string> = {};
-  for (const pattern of patterns) {
-    const files = globSync(pattern, { cwd: distDir })
-      .map((file) => file.split(sep).join('/'))
-      .filter((file) => !SERVER_EXCLUDE.some((rule) => rule.test(file)));
-    if (!files.length) throw new Error(`No compiled files for ${pattern}`);
-    for (const file of files) {
-      const source = readFileSync(join(distDir, file), 'utf8');
-      for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
-        if (fileName.startsWith('.') || fileName.startsWith('#') || isBuiltin(fileName)) continue;
-        const name = fileName
-          .split('/')
-          .slice(0, fileName.startsWith('@') ? 2 : 1)
-          .join('/');
-        if (!Object.hasOwn(app.dependencies, name)) {
-          throw new Error(`Undeclared runtime import ${fileName} in ${file}`);
-        }
-        dependencies[name] = app.dependencies[name as keyof typeof app.dependencies];
-      }
+function collectHostDependencies(metafile: esbuild.Metafile): Record<string, string> {
+  const packages = new Set<string>();
+  for (const out of Object.values(metafile.outputs)) {
+    for (const entry of out.imports) {
+      if (!entry.external || isBuiltin(entry.path) || entry.path.startsWith('#')) continue;
+      const parts = entry.path.split('/');
+      packages.add(entry.path.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!);
     }
+  }
+  const dependencies: Record<string, string> = {};
+  for (const name of [...packages].sort()) {
+    if (!Object.hasOwn(app.dependencies, name)) {
+      throw new Error(`Undeclared runtime import ${name} in DSH plugin host`);
+    }
+    dependencies[name] = app.dependencies[name as AppDependencyName];
   }
   return dependencies;
 }
-
-const manifest = {
-  name: '@tyloinfer/dsh-plugin',
-  version: productVersion,
-  type: 'module',
-  private: true,
-  license: 'Apache-2.0',
-  engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
-  dependencies: scanPluginDependencies([
-    'plugins/host/**/*.js',
-    'contracts/**/*.js',
-    'inference/**/*.js',
-    'server/**/*.js',
-  ]),
-  imports: { '#manifest': './package.json' },
-  exports: {
-    '.': { types: './lib/index.d.ts', default: './lib/index.js' },
-    './client': './lib/client.js',
-    './locale/*.json': './host/locale/*.json',
-    './package.json': './package.json',
-  },
-  dsh: {
-    bundle: {
-      patch: './cordis.patch.yml',
-    },
-    client: {
-      platform: 'web',
-      immediately: true,
-      inject: [
-        '@deepseek-ai/dsh-client-modules',
-        '@deepseek-ai/dsh-client-connection',
-        '@deepseek-ai/dsh-client-ui-sidebar',
-        '@deepseek-ai/dsh-client-ui-settings',
-        '@deepseek-ai/dsh-client-ui-settings-general',
-        '@deepseek-ai/dsh-client-ui-conversation',
-      ],
-    },
-  },
-  peerDependencies: { react: app.dependencies.react },
-};
 
 // The Client shows the Studio presentation inside the host shell, so the shared
 // styles are scoped to one class in cascade order instead of leaking onto the host document.
@@ -154,6 +99,67 @@ for (const path of STYLE_PATHS) {
 const hasReactValueImport = (code: string) =>
   /^\s*import\s+(?!type\b)(?:React\b|\*\s+as\s+React\b)/m.test(code);
 
+await rm(output, { recursive: true, force: true });
+await mkdir(new URL('lib/', output), { recursive: true });
+
+// Compose the HTTP listener at the package entry and bundle first-party TS into one ESM module.
+const hostResult = await esbuild.build({
+  stdin: {
+    contents: [
+      "export { name, inject, Config } from './host/index.ts';",
+      "import { startHost } from './host/index.ts';",
+      "import { HttpListener } from '../server/listener.ts';",
+      'export const apply = startHost.bind(null, HttpListener);',
+    ].join('\n'),
+    resolveDir: root,
+    loader: 'ts',
+  },
+  outfile: fileURLToPath(new URL('lib/index.js', output)),
+  bundle: true,
+  platform: 'node',
+  target: 'node24',
+  format: 'esm',
+  packages: 'external',
+  external: ['#manifest'],
+  metafile: true,
+  logLevel: 'warning',
+});
+
+const manifest = {
+  name: '@tyloinfer/dsh-plugin',
+  version: productVersion,
+  type: 'module',
+  private: true,
+  license: 'Apache-2.0',
+  engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
+  dependencies: collectHostDependencies(hostResult.metafile),
+  imports: { '#manifest': './package.json' },
+  exports: {
+    '.': { default: './lib/index.js' },
+    './client': './lib/client.js',
+    './locale/*.json': './host/locale/*.json',
+    './package.json': './package.json',
+  },
+  dsh: {
+    bundle: {
+      patch: './cordis.patch.yml',
+    },
+    client: {
+      platform: 'web',
+      immediately: true,
+      inject: [
+        '@deepseek-ai/dsh-client-modules',
+        '@deepseek-ai/dsh-client-connection',
+        '@deepseek-ai/dsh-client-ui-sidebar',
+        '@deepseek-ai/dsh-client-ui-settings',
+        '@deepseek-ai/dsh-client-ui-settings-general',
+        '@deepseek-ai/dsh-client-ui-conversation',
+      ],
+    },
+  },
+  peerDependencies: { react: app.dependencies.react },
+};
+
 const result = await build({
   configFile: false,
   root,
@@ -197,8 +203,8 @@ const result = await build({
   esbuild: { jsx: 'transform' },
   resolve: {
     alias: {
-      '@contracts': fileURLToPath(new URL('../contracts', import.meta.url)),
-      '@ui': fileURLToPath(new URL('../ui', import.meta.url)),
+      '@contracts': fileURLToPath(new URL('../shared/contracts', import.meta.url)),
+      '@ui': fileURLToPath(new URL('../shared/ui', import.meta.url)),
     },
   },
   build: {
@@ -215,42 +221,11 @@ const chunks = outputs
   .filter((item) => item.type === 'chunk');
 if (chunks.length !== 1) throw new Error('Expected one self-contained Client factory');
 
-await rm(output, { recursive: true, force: true });
-await mkdir(new URL('lib/', output), { recursive: true });
 await writeFile(
   new URL(manifest.exports['./client'], output),
   `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${chunks[0]!.code}\nreturn TyloInferClient;\n} });\n`,
 );
-
-// Compose the HTTP listener at the package entry, outside the DSH host adapter.
-await writeFile(
-  new URL(manifest.exports['.'].default, output),
-  `export { name, inject, Config } from './host/index.js';
-import { startHost } from './host/index.js';
-import { HttpListener } from '../server/listener.js';
-export const apply = startHost.bind(null, HttpListener);
-`,
-);
-await writeFile(
-  new URL(manifest.exports['.'].types, output),
-  `export { name, inject, Config } from './host/index.js';
-export declare const apply: import('./host/index.js').Apply;
-`,
-);
-
-await cp(new URL('plugins/host/', dist), new URL('lib/host/', output), {
-  recursive: true,
-});
-await cp(new URL('contracts/', dist), new URL('contracts/', output), {
-  recursive: true,
-});
-await cp(new URL('inference/', dist), new URL('inference/', output), {
-  recursive: true,
-});
-await cp(new URL('server/', dist), new URL('server/', output), {
-  recursive: true,
-  filter: isPackagedServerSource,
-});
+await cp(voiceSource, new URL('lib/voice/', output), { recursive: true });
 await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), {
   recursive: true,
 });

@@ -4,6 +4,19 @@ target_include_directories(mfq-tensor PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(mfq-tensor PUBLIC cxx_std_20)
 set_target_properties(mfq-tensor PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+add_library(mfq-kv-layout STATIC state/kv/layout.cpp)
+target_include_directories(mfq-kv-layout PUBLIC ${PROJECT_SOURCE_DIR})
+target_compile_features(mfq-kv-layout PUBLIC cxx_std_20)
+set_target_properties(mfq-kv-layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(mfq-plan STATIC plan.cpp state/kv/plan.cpp models/source/cache_profile.cpp)
+target_link_libraries(mfq-plan PUBLIC mfq-kv-layout PRIVATE mfq-model-source mfq-weight-source mfq-host-memory)
+set_target_properties(mfq-plan PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(mfq-plan PRIVATE /utf-8 /EHsc)
+    target_compile_options(mfq-kv-layout PRIVATE /utf-8 /EHsc)
+endif()
+
 add_library(mfq-plugin-loader OBJECT plugins/loader.cpp)
 target_include_directories(mfq-plugin-loader PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(mfq-plugin-loader PUBLIC cxx_std_20)
@@ -31,6 +44,8 @@ add_library(mfq-engine STATIC
     generation/decode.cpp
     generation/generation.cpp
     generation/decision.cpp
+    generation/output.cpp
+    generation/policy.cpp
     generation/prefill/prefill.cpp
     generation/prefill/preparation.cpp
     generation/mtp/metrics.cpp
@@ -61,11 +76,13 @@ add_library(mfq-engine STATIC
     models/common/vision/grid_vision.cpp
     models/common/vision/grid_encoder.cpp
     models/deepseek_v4/config.cpp
+    models/deepseek_v4/prompt.cpp
     models/deepseek_v41/config.cpp
     models/gemma4/config.cpp
     models/glm5_next/config.cpp
     models/glm_dsa/config.cpp
     models/minicpmo45/config.cpp
+    models/minicpmo45/prompt.cpp
     models/nemotron_h/config.cpp
     models/nemotron_h/vision_config.cpp
     models/qwen35/config.cpp
@@ -78,20 +95,8 @@ add_library(mfq-engine STATIC
     models/qwen35/predictor.cpp
     models/qwen4_exp/config.cpp
     models/qwen4/config.cpp
-    requests/dsml.cpp
-    requests/text/constraint.cpp
-    requests/emitter.cpp
-    requests/output.cpp
-    requests/policy.cpp
-    requests/processor.cpp
-    requests/tokenizer.cpp
     models/source/tokenizer.cpp
-    requests/text/hf_tokenizer.cpp
-    requests/text/chat_runtime.cpp
-    requests/text/deepseek.cpp
-    requests/text/minicpm.cpp
-    requests/progress.cpp
-    requests/media.cpp
+    scheduler/activity.cpp
     scheduler/scheduler.cpp
     scheduler/request.cpp
     state/session/paged.cpp
@@ -102,7 +107,6 @@ add_library(mfq-engine STATIC
     state/recurrent/state.cpp
     state/recurrent/layout.cpp
     state/kv/view.cpp
-    state/kv/layout.cpp
     state/kv/paged.cpp
     state/kv/sequence.cpp
     state/kv/offload.cpp
@@ -133,16 +137,18 @@ target_compile_features(mfq-engine PUBLIC cxx_std_20)
 target_link_libraries(mfq-engine PRIVATE mfq-host-memory Threads::Threads mfq-plugin-loader mfq::json)
 target_link_libraries(mfq-engine PUBLIC
     mfq-tensor
+    mfq-kv-layout
     mfq-model-source
     mfq-model-graph
     mfq-formats
     mfq-prefix-blocks
     mfq-qsa-kv-store
     mfq-cpu-ops
+    mfq-requests
 )
 set_target_properties(mfq-engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-target_link_libraries(mfq-engine PRIVATE mfq-tokenizer)
+target_link_libraries(mfq-engine PRIVATE mfq-text mfq-tokenizer mfq-util mfq-io)
 
 if(NOT TYLOINFER_BUILD_CUDA_ENGINE AND NOT TYLOINFER_BUILD_METAL_RUNTIME)
     target_sources(mfq-engine PRIVATE backends/cpu/executor/executor.cpp)

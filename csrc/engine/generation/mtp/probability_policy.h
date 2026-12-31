@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -14,27 +13,6 @@ struct DraftProbabilityOptions {
     double chain_confidence = 0.;
     bool cost_aware = false;
     bool enabled() const noexcept { return minimum_probability > 0. || chain_confidence > 0. || cost_aware; }
-    static DraftProbabilityOptions from_environment() {
-        const auto probability = [](const char* name) {
-            const auto* text = std::getenv(name);
-            if (!text || !*text)
-                return 0.;
-            char* end = nullptr;
-            const double value = std::strtod(text, &end);
-            if (end == text || *end || !std::isfinite(value) || value < 0. || value > 1.)
-                throw std::invalid_argument(std::string(name) + " requires a probability in [0, 1]");
-            return value;
-        };
-        DraftProbabilityOptions result;
-        result.minimum_probability = probability("TYLOINFER_MTP_SPEC_MIN_P");
-        result.chain_confidence = probability("TYLOINFER_DFLASH2_DRAFT_CONF");
-        if (const auto* cost = std::getenv("TYLOINFER_MTP_SPEC_COST"); cost && *cost) {
-            if (std::string(cost) != "0" && std::string(cost) != "1")
-                throw std::invalid_argument("TYLOINFER_MTP_SPEC_COST requires 0 or 1");
-            result.cost_aware = cost[0] == '1';
-        }
-        return result;
-    }
     void validate(bool blockwise, bool greedy) const {
         if (!std::isfinite(minimum_probability) || minimum_probability < 0. || minimum_probability > 1. ||
             !std::isfinite(chain_confidence) || chain_confidence < 0. || chain_confidence > 1.)
@@ -62,7 +40,7 @@ struct DraftProbabilityOptions {
 };
 
 // Cost-aware native chain selection follows Strata DraftPolicy (MIT,
-// LICENSES/Strata-MIT.txt): calibrated draft probabilities, expected
+// NOTICE): calibrated draft probabilities, expected
 // committed tokens per measured round time, and two-step lookahead. Unknown
 // row costs use a neutral linear prior rather than a particular GPU's curve.
 class ProbabilityDepthPolicy {
@@ -71,7 +49,8 @@ class ProbabilityDepthPolicy {
         double reach = 1., expected = 1., best_value = 0.;
         int kept = 0;
     };
-    explicit ProbabilityDepthPolicy(int maximum) : maximum_(std::clamp(maximum, 1, kMaximumReportedDraftDepth)) {}
+    explicit ProbabilityDepthPolicy(int maximum)
+        : maximum_(std::clamp(maximum, 1, memory::kMaximumReportedDraftDepth)) {}
     double cost(int depth) const {
         if (depth < 0 || depth > maximum_)
             throw std::out_of_range("MTP cost depth is outside the request cap");
@@ -143,7 +122,7 @@ class ProbabilityDepthPolicy {
 
   private:
     int maximum_;
-    std::array<double, kMaximumReportedDraftDepth + 1> costs_{}, samples_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> costs_{}, samples_{};
     std::array<double, 8> accepted_{}, reached_{};
 };
 } // namespace tyloi::engine::mtp

@@ -3,11 +3,12 @@
 #include "engine/backends/cuda/kernels/hadamard/transform.h"
 
 /** Apply the signed block Hadamard transform to CUDA activations. */
-::tyloi::DenseTensor nepq_hadamard_input_cuda(::tyloi::DenseTensor input, ::tyloi::DenseTensor signs,
-                                              int64_t block_size) {
-    if (!(input.is_cuda() && input.scalar_type() == ::tyloi::kFloat16 && input.is_contiguous() && input.dim() == 2))
+tyloi::tensor::DenseTensor nepq_hadamard_input_cuda(tyloi::tensor::DenseTensor input, tyloi::tensor::DenseTensor signs,
+                                                    int64_t block_size) {
+    if (!(input.is_cuda() && input.scalar_type() == tyloi::tensor::kFloat16 && input.is_contiguous() &&
+          input.dim() == 2))
         throw std::runtime_error("NEPQ Hadamard input must be CUDA contiguous fp16 rank-2");
-    if (!(signs.is_cuda() && signs.scalar_type() == ::tyloi::kInt8 && signs.is_contiguous() && signs.dim() == 1))
+    if (!(signs.is_cuda() && signs.scalar_type() == tyloi::tensor::kInt8 && signs.is_contiguous() && signs.dim() == 1))
         throw std::runtime_error("NEPQ Hadamard signs must be CUDA contiguous int8 rank-1");
     if (!(block_size >= 2 && block_size <= 2048 && (block_size & (block_size - 1)) == 0))
         throw std::runtime_error("NEPQ Hadamard block must be a power of two in [2,2048]");
@@ -30,11 +31,12 @@
 }
 
 /** Apply the adjoint signed block Hadamard transform to CUDA activations. */
-::tyloi::DenseTensor nepq_hadamard_adjoint_cuda(::tyloi::DenseTensor input, ::tyloi::DenseTensor signs,
-                                                int64_t block_size) {
-    if (!(input.is_cuda() && input.scalar_type() == ::tyloi::kFloat16 && input.is_contiguous() && input.dim() == 2))
+tyloi::tensor::DenseTensor nepq_hadamard_adjoint_cuda(tyloi::tensor::DenseTensor input,
+                                                      tyloi::tensor::DenseTensor signs, int64_t block_size) {
+    if (!(input.is_cuda() && input.scalar_type() == tyloi::tensor::kFloat16 && input.is_contiguous() &&
+          input.dim() == 2))
         throw std::runtime_error("NEPQ Hadamard adjoint input must be CUDA contiguous fp16 rank-2");
-    if (!(signs.is_cuda() && signs.scalar_type() == ::tyloi::kInt8 && signs.is_contiguous() && signs.dim() == 1))
+    if (!(signs.is_cuda() && signs.scalar_type() == tyloi::tensor::kInt8 && signs.is_contiguous() && signs.dim() == 1))
         throw std::runtime_error("NEPQ Hadamard adjoint signs must be CUDA contiguous int8 rank-1");
     if (!(block_size >= 2 && block_size <= 2048 && (block_size & (block_size - 1)) == 0))
         throw std::runtime_error("NEPQ Hadamard adjoint block must be a power of two in [2,2048]");

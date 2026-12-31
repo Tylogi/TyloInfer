@@ -22,19 +22,20 @@ void check_pointwise_q8() {
     using namespace tyloi::cuda::dflash2;
     const auto context = tyloi::cuda::default_context();
     const auto stream = mfq_current_cuda_stream();
-    const auto bits = [](const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b) {
+    const auto bits = [](const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b) {
         const auto x = a.cpu(), y = b.cpu();
         return x.nbytes() == y.nbytes() && !std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes());
     };
     for (int rows : {1, 3, 8})
         for (int width : {32, 96, 512, 2560}) {
             const int padded = (width + 511) / 512 * 512, group = 16;
-            auto x = pattern({rows, width}).to(::tyloi::kCUDA), up = pattern({rows, width}, .7f).to(::tyloi::kCUDA);
-            auto dynamic = pattern({rows, 4 * (width / group)}, .2f).to(::tyloi::kCUDA),
-                 base = pattern({4 * width}, .9f).to(::tyloi::kCUDA);
-            auto residual = pattern({rows, width}, .3f).to(::tyloi::kCUDA);
+            auto x = pattern({rows, width}).to(tyloi::tensor::kCUDA),
+                 up = pattern({rows, width}, .7f).to(tyloi::tensor::kCUDA);
+            auto dynamic = pattern({rows, 4 * (width / group)}, .2f).to(tyloi::tensor::kCUDA),
+                 base = pattern({4 * width}, .9f).to(tyloi::tensor::kCUDA);
+            auto residual = pattern({rows, width}, .3f).to(tyloi::tensor::kCUDA);
             auto expected = ::tyloi::cuda::empty_like(x), actual = ::tyloi::cuda::empty_like(x);
-            auto expected_codes = ::tyloi::cuda::empty({8 * padded}, x.options().dtype(::tyloi::kUInt8)),
+            auto expected_codes = ::tyloi::cuda::empty({8 * padded}, x.options().dtype(tyloi::tensor::kUInt8)),
                  codes = ::tyloi::cuda::empty_like(expected_codes);
             auto expected_scales = ::tyloi::cuda::empty({8 * (padded / 32)}, x.options()),
                  scales = ::tyloi::cuda::empty_like(expected_scales);
@@ -58,7 +59,7 @@ void check_pointwise_q8() {
                 TYLOINFER_CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
                 TYLOINFER_CUDA_CHECK(cudaGraphInstantiate(&executable, graph, 0));
                 for (float scale : {0.f, .3f, 1.f}) {
-                    x.copy_(pattern({rows, width}, scale).to(::tyloi::kCUDA) * scale);
+                    x.copy_(pattern({rows, width}, scale).to(tyloi::tensor::kCUDA) * scale);
                     TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable, stream));
                     convolution(x.data_ptr<float>(), dynamic.data_ptr<float>(), base.data_ptr<float>(),
                                 finish ? residual.data_ptr<float>() : nullptr, expected.data_ptr<float>(), rows, width,
@@ -79,10 +80,11 @@ void check_rotary_table() {
     for (int dimension : {6, 64, 128, 512})
         for (int rows : {1, 4, 8})
             for (int heads : {1, 8, 32}) {
-                auto x = pattern({rows, heads, dimension}, .3f).to(::tyloi::kCUDA);
-                auto norm = pattern({dimension}, .7f).to(::tyloi::kCUDA) + 1;
+                auto x = pattern({rows, heads, dimension}, .3f).to(tyloi::tensor::kCUDA);
+                auto norm = pattern({dimension}, .7f).to(tyloi::tensor::kCUDA) + 1;
                 auto positions =
-                    ::tyloi::cuda::arange(rows, ::tyloi::TensorOptions().dtype(::tyloi::kInt64)).to(::tyloi::kCUDA) +
+                    ::tyloi::cuda::arange(rows, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64))
+                        .to(tyloi::tensor::kCUDA) +
                     131071;
                 auto table = ::tyloi::cuda::empty({rows, dimension}, x.options()),
                      actual = ::tyloi::cuda::empty_like(x), expected = ::tyloi::cuda::empty_like(x);
@@ -112,14 +114,15 @@ void check_bf16_context() {
             for (int heads : {1, 3})
                 for (int dimension : {6, 64, 128, 512}) {
                     constexpr int window = 17;
-                    auto key = pattern({rows, heads, dimension}, .1f).to(::tyloi::kCUDA),
-                         value = pattern({rows, heads, dimension}, .7f).to(::tyloi::kCUDA);
-                    auto norm = pattern({dimension}, 1.1f).to(::tyloi::kCUDA), rotated = ::tyloi::cuda::empty_like(key);
-                    auto positions = ::tyloi::cuda::arange(rows, key.options().dtype(::tyloi::kInt64));
+                    auto key = pattern({rows, heads, dimension}, .1f).to(tyloi::tensor::kCUDA),
+                         value = pattern({rows, heads, dimension}, .7f).to(tyloi::tensor::kCUDA);
+                    auto norm = pattern({dimension}, 1.1f).to(tyloi::tensor::kCUDA),
+                         rotated = ::tyloi::cuda::empty_like(key);
+                    auto positions = ::tyloi::cuda::arange(rows, key.options().dtype(tyloi::tensor::kInt64));
                     auto table = ::tyloi::cuda::empty({rows, dimension}, key.options());
                     auto actual_k = ::tyloi::cuda::empty(
                              {window, heads, dimension},
-                             key.options().dtype(compact ? ::tyloi::kBFloat16 : ::tyloi::kFloat32)),
+                             key.options().dtype(compact ? tyloi::tensor::kBFloat16 : tyloi::tensor::kFloat32)),
                          actual_v = ::tyloi::cuda::empty_like(actual_k);
                     auto expected_k = ::tyloi::cuda::empty_like(actual_k),
                          expected_v = ::tyloi::cuda::empty_like(actual_k);
@@ -140,7 +143,7 @@ void check_bf16_context() {
                             norm_rope_tabled(key.data_ptr<float>(), norm.data_ptr<float>(), table.data_ptr<float>(),
                                              rotated.data_ptr<float>(), rows, heads, dimension, 1e-6f, stream);
                             const auto slots =
-                                positions.narrow(0, 0, live).remainder(double(window)).to(::tyloi::kInt64);
+                                positions.narrow(0, 0, live).remainder(double(window)).to(tyloi::tensor::kInt64);
                             expected_k.fill_(.25);
                             expected_v.fill_(-.5);
                             actual_k.copy_(expected_k);
@@ -176,13 +179,16 @@ void check_tiled_attention() {
                          v = pattern(k.sizes().vec(), .7f);
                     auto bk = pattern({rows, kv_heads, dimension}, .5f), bv = pattern(bk.sizes().vec(), .9f);
                     if (compact) {
-                        k = k.to(::tyloi::kBFloat16).to(::tyloi::kFloat32);
-                        v = v.to(::tyloi::kBFloat16).to(::tyloi::kFloat32);
+                        k = k.to(tyloi::tensor::kBFloat16).to(tyloi::tensor::kFloat32);
+                        v = v.to(tyloi::tensor::kBFloat16).to(tyloi::tensor::kFloat32);
                     }
-                    auto gq = q.to(::tyloi::kCUDA),
-                         gk = k.to(compact ? ::tyloi::kBFloat16 : ::tyloi::kFloat32).to(::tyloi::kCUDA),
-                         gv = v.to(compact ? ::tyloi::kBFloat16 : ::tyloi::kFloat32).to(::tyloi::kCUDA),
-                         gbk = bk.to(::tyloi::kCUDA), gbv = bv.to(::tyloi::kCUDA);
+                    auto
+                        gq = q.to(tyloi::tensor::kCUDA),
+                        gk =
+                            k.to(compact ? tyloi::tensor::kBFloat16 : tyloi::tensor::kFloat32).to(tyloi::tensor::kCUDA),
+                        gv =
+                            v.to(compact ? tyloi::tensor::kBFloat16 : tyloi::tensor::kFloat32).to(tyloi::tensor::kCUDA),
+                        gbk = bk.to(tyloi::tensor::kCUDA), gbv = bv.to(tyloi::tensor::kCUDA);
                     auto output = ::tyloi::cuda::empty_like(gq),
                          partial = ::tyloi::cuda::empty({(window - 1 + rows + 127) / 128, rows, heads, dimension + 2},
                                                         gq.options());
@@ -194,7 +200,7 @@ void check_tiled_attention() {
                                       compact, causal);
                             const auto actual = output.cpu();
                             if (compact) {
-                                auto float_k = gk.to(::tyloi::kFloat32), float_v = gv.to(::tyloi::kFloat32),
+                                auto float_k = gk.to(tyloi::tensor::kFloat32), float_v = gv.to(tyloi::tensor::kFloat32),
                                      reference = ::tyloi::cuda::empty_like(output);
                                 attention(gq.data_ptr<float>(), float_k.data_ptr(), float_v.data_ptr(),
                                           gbk.data_ptr<float>(), gbv.data_ptr<float>(), partial.data_ptr<float>(),
@@ -265,8 +271,9 @@ void check_rms_q8() {
         for (int rows : {1, 2, 3, 4, 8}) {
             const int padded = (width + 511) / 512 * 512;
             auto x = pattern({rows, width}, .4f), weight = pattern({width}, .7f);
-            auto gx = x.to(::tyloi::kCUDA), gw = weight.to(::tyloi::kCUDA), normalized = ::tyloi::cuda::empty_like(gx);
-            auto codes = ::tyloi::cuda::empty({8 * padded}, gx.options().dtype(::tyloi::kUInt8)),
+            auto gx = x.to(tyloi::tensor::kCUDA), gw = weight.to(tyloi::tensor::kCUDA),
+                 normalized = ::tyloi::cuda::empty_like(gx);
+            auto codes = ::tyloi::cuda::empty({8 * padded}, gx.options().dtype(tyloi::tensor::kUInt8)),
                  scales = ::tyloi::cuda::empty({8 * (padded / 32)}, gx.options());
             rms_norm_q8(gx.data_ptr<float>(), gw.data_ptr<float>(), normalized.data_ptr<float>(), codes.data_ptr(),
                         scales.data_ptr<float>(), rows, width, 1e-6f, mfq_current_cuda_stream());
@@ -308,15 +315,15 @@ void check_rms_q8() {
 }
 void check_tiled_gemm() {
     using namespace tyloi::cuda::dflash2;
-    const auto host = ::tyloi::TensorOptions().device(::tyloi::kCPU);
+    const auto host = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU);
     for (const auto [columns, rows] :
          {std::pair{32, 1}, std::pair{544, 33}, std::pair{2560, 64}, std::pair{7680, 96}}) {
         const int pk = (columns + 511) / 512 * 512, pn = (rows + 31) / 32 * 32;
         auto source = pattern({rows, columns}, .9f);
-        auto packed = ::tyloi::cuda::empty({int64_t(rows) * (columns / 32) * 34}, host.dtype(::tyloi::kUInt8));
+        auto packed = ::tyloi::cuda::empty({int64_t(rows) * (columns / 32) * 34}, host.dtype(tyloi::tensor::kUInt8));
         quantize_row_q8_0_ref(source.data_ptr<float>(), static_cast<block_q8_0*>(packed.data_ptr()),
                               int64_t(rows) * columns);
-        auto weights = packed.to(::tyloi::kCUDA),
+        auto weights = packed.to(tyloi::tensor::kCUDA),
              tiles = ::tyloi::cuda::empty({int64_t(pn) * (pk / 32) * 34}, weights.options());
         auto restored = ::tyloi::cuda::empty_like(weights);
         q8_tile(weights.data_ptr(), tiles.data_ptr(), rows, columns, mfq_current_cuda_stream());
@@ -325,7 +332,7 @@ void check_tiled_gemm() {
         require(std::memcmp(bytes.data_ptr(), packed.data_ptr(), packed.nbytes()) == 0,
                 "DFlash2 Q8_0 tiling changed a weight code, scale, or unaligned tail");
         for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 35}) {
-            auto input = pattern({tokens, columns}, .4f), x = input.to(::tyloi::kCUDA);
+            auto input = pattern({tokens, columns}, .4f), x = input.to(tyloi::tensor::kCUDA);
             const int padded_tokens = (tokens + 7) / 8 * 8;
             auto codes = ::tyloi::cuda::empty({int64_t(padded_tokens) * pk}, weights.options()),
                  scales = ::tyloi::cuda::empty({int64_t(padded_tokens) * (pk / 32)}, x.options());
@@ -351,7 +358,7 @@ void check_tiled_gemm() {
                                 "DFlash2 Q8 activation code or padding differs");
                     }
                 }
-            std::vector<::tyloi::DenseTensor> outputs;
+            std::vector<tyloi::tensor::DenseTensor> outputs;
             Q8TiledMatrix matrices[3];
             for (int i = 0; i < 3; ++i) {
                 outputs.push_back(::tyloi::cuda::empty({tokens, rows}, x.options()));
@@ -396,21 +403,22 @@ void check_tiled_gemm() {
 }
 void check_kernels() {
     for (int width : {37, 128}) {
-        auto gate = pattern({5, width}, .3f).to(::tyloi::kCUDA).to(::tyloi::kFloat16);
-        auto up = pattern({5, width}, .7f).to(::tyloi::kCUDA).to(::tyloi::kFloat16);
+        auto gate = pattern({5, width}, .3f).to(tyloi::tensor::kCUDA).to(tyloi::tensor::kFloat16);
+        auto up = pattern({5, width}, .7f).to(tyloi::tensor::kCUDA).to(tyloi::tensor::kFloat16);
         const auto joined = ::tyloi::cuda::cat({gate, up}, -1);
         auto a = ::tyloi::cuda::empty_like(gate), b = ::tyloi::cuda::empty_like(gate);
         tyloi::cuda::dflash2::swiglu(gate.data_ptr(), up.data_ptr(), a.data_ptr(), a.numel(),
                                      mfq_current_cuda_stream());
         tyloi::cuda::dflash2::swiglu_joined(joined.data_ptr(), b.data_ptr(), b.numel(), width,
                                             mfq_current_cuda_stream());
-        require((a.to(::tyloi::kFloat32) - b.to(::tyloi::kFloat32)).abs().max().item<float>() == 0.f,
+        require((a.to(tyloi::tensor::kFloat32) - b.to(tyloi::tensor::kFloat32)).abs().max().item<float>() == 0.f,
                 "DFlash2 joined Gate/Up changed BF16 activation rounding");
     }
     using namespace tyloi::cuda::dflash2;
     for (int width : {37, 2560}) {
         auto x = pattern({7, width}), weight = pattern({width}, .3f);
-        auto gx = x.to(::tyloi::kCUDA), gw = weight.to(::tyloi::kCUDA), result = ::tyloi::cuda::empty_like(gx);
+        auto gx = x.to(tyloi::tensor::kCUDA), gw = weight.to(tyloi::tensor::kCUDA),
+             result = ::tyloi::cuda::empty_like(gx);
         rms_norm(gx.data_ptr<float>(), gw.data_ptr<float>(), result.data_ptr<float>(), 7, width, 1e-6f,
                  mfq_current_cuda_stream());
         auto actual = result.cpu();
@@ -429,16 +437,16 @@ void check_kernels() {
         }
     }
     {
-        auto gate = pattern({35}, .2f).to(::tyloi::kFloat16), up = pattern({35}, .7f).to(::tyloi::kFloat16);
-        auto gg = gate.to(::tyloi::kCUDA), gu = up.to(::tyloi::kCUDA), out = ::tyloi::cuda::empty_like(gg);
+        auto gate = pattern({35}, .2f).to(tyloi::tensor::kFloat16), up = pattern({35}, .7f).to(tyloi::tensor::kFloat16);
+        auto gg = gate.to(tyloi::tensor::kCUDA), gu = up.to(tyloi::tensor::kCUDA), out = ::tyloi::cuda::empty_like(gg);
         swiglu(gg.data_ptr(), gu.data_ptr(), out.data_ptr(), 35, mfq_current_cuda_stream());
-        auto expected = ::tyloi::cuda::empty({35}, gate.options().dtype(::tyloi::kFloat32));
-        auto g = gate.to(::tyloi::kFloat32), u = up.to(::tyloi::kFloat32);
+        auto expected = ::tyloi::cuda::empty({35}, gate.options().dtype(tyloi::tensor::kFloat32));
+        auto g = gate.to(tyloi::tensor::kFloat32), u = up.to(tyloi::tensor::kFloat32);
         for (int i = 0; i < 35; ++i)
             expected.data_ptr<float>()[i] =
                 bf16((g.data_ptr<float>()[i] / (1 + std::exp(-g.data_ptr<float>()[i]))) * u.data_ptr<float>()[i]);
-        const auto actual = out.to(::tyloi::kFloat32).cpu(),
-                   reference = expected.to(::tyloi::kFloat16).to(::tyloi::kFloat32);
+        const auto actual = out.to(tyloi::tensor::kFloat32).cpu(),
+                   reference = expected.to(tyloi::tensor::kFloat16).to(tyloi::tensor::kFloat32);
         for (int i = 0; i < 35; ++i)
             require(std::abs(actual.data_ptr<float>()[i] - reference.data_ptr<float>()[i]) < .0005f,
                     "DFlash2 fused SwiGLU changed BF16-to-FP16 rounding or its tail");
@@ -447,8 +455,8 @@ void check_kernels() {
     constexpr int64_t position = 300;
     auto x = pattern({rows, width}), dynamic = pattern({rows, width / group * 4}, .3f), base = pattern({4, width}, .8f);
     auto residual = pattern({rows, width}, 1.2f);
-    auto gx = x.to(::tyloi::kCUDA), gd = dynamic.to(::tyloi::kCUDA), gb = base.to(::tyloi::kCUDA),
-         gr = residual.to(::tyloi::kCUDA);
+    auto gx = x.to(tyloi::tensor::kCUDA), gd = dynamic.to(tyloi::tensor::kCUDA), gb = base.to(tyloi::tensor::kCUDA),
+         gr = residual.to(tyloi::tensor::kCUDA);
     auto output = ::tyloi::cuda::empty_like(gx);
     for (bool finish : {false, true}) {
         convolution(gx.data_ptr<float>(), gd.data_ptr<float>(), gb.data_ptr<float>(), gr.data_ptr<float>(),
@@ -472,8 +480,8 @@ void check_kernels() {
     auto q = pattern({rows, heads, dimension}), k = pattern({window, kv_heads, dimension}, .7f),
          v = pattern({window, kv_heads, dimension}, 1.3f);
     auto bk = pattern({rows, kv_heads, dimension}, .4f), bv = pattern({rows, kv_heads, dimension}, .9f);
-    auto gq = q.to(::tyloi::kCUDA), gk = k.to(::tyloi::kCUDA), gv = v.to(::tyloi::kCUDA), g_bk = bk.to(::tyloi::kCUDA),
-         g_bv = bv.to(::tyloi::kCUDA);
+    auto gq = q.to(tyloi::tensor::kCUDA), gk = k.to(tyloi::tensor::kCUDA), gv = v.to(tyloi::tensor::kCUDA),
+         g_bk = bk.to(tyloi::tensor::kCUDA), g_bv = bv.to(tyloi::tensor::kCUDA);
     auto partial = ::tyloi::cuda::empty({(window - 1 + rows + 127) / 128, rows, heads, dimension + 2}, gq.options());
     output = ::tyloi::cuda::empty_like(gq);
     attention(gq.data_ptr<float>(), gk.data_ptr<float>(), gv.data_ptr<float>(), g_bk.data_ptr<float>(),
@@ -509,7 +517,7 @@ void check_kernels() {
         }
     // A single captured drafter must read the updated position after every
     // committed window, including the first partial ring and wraparound.
-    auto device_position = ::tyloi::cuda::full({1}, position, gq.options().dtype(::tyloi::kInt64));
+    auto device_position = ::tyloi::cuda::full({1}, position, gq.options().dtype(tyloi::tensor::kInt64));
     auto captured_output = ::tyloi::cuda::empty_like(gq);
     cudaGraph_t graph = nullptr;
     cudaGraphExec_t executable = nullptr;
@@ -533,9 +541,10 @@ void check_kernels() {
     auto norm = pattern({dimension}, .2f);
     for (int d = 0; d < dimension; ++d)
         norm.data_ptr<float>()[d] += 1.f;
-    auto positions = ::tyloi::cuda::arange(1000000, 1000000 + rows,
-                                           ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kInt64));
-    auto gn = norm.to(::tyloi::kCUDA), gp = positions.to(::tyloi::kCUDA);
+    auto positions =
+        ::tyloi::cuda::arange(1000000, 1000000 + rows,
+                              tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64));
+    auto gn = norm.to(tyloi::tensor::kCUDA), gp = positions.to(tyloi::tensor::kCUDA);
     norm_rope(gq.data_ptr<float>(), gn.data_ptr<float>(), gp.data_ptr<int64_t>(), output.data_ptr<float>(), rows, heads,
               dimension, 10000.f, 1e-6f, mfq_current_cuda_stream());
     actual = output.cpu();

@@ -22,10 +22,10 @@ struct PreparedProjectionGroup {
     MlxProjectionBatch batch;
     // The tensors own the plan. Weak identities avoid retaining model weights
     // through a global cache or forming a tensor/plan ownership cycle.
-    std::vector<std::weak_ptr<TensorImpl>> sources;
+    std::vector<std::weak_ptr<tensor::TensorImpl>> sources;
     std::vector<std::uintptr_t> array_ids;
 
-    explicit PreparedProjectionGroup(std::span<const Tensor> weights)
+    explicit PreparedProjectionGroup(std::span<const tensor::Tensor> weights)
         : batch([&] {
               std::vector<MlxLinear> linears;
               linears.reserve(weights.size());
@@ -37,7 +37,7 @@ struct PreparedProjectionGroup {
               return MlxProjectionBatch(std::move(refs));
           }()) {}
 
-    bool matches(std::span<const Tensor> weights) const {
+    bool matches(std::span<const tensor::Tensor> weights) const {
         if (weights.size() != sources.size())
             return false;
         for (std::size_t i = 0; i < weights.size(); ++i)
@@ -51,7 +51,7 @@ struct PreparedProjectionGroup {
 namespace ops {
 namespace {
 
-const PreparedProjectionGroup* prepared(std::span<const Tensor> weights) {
+const PreparedProjectionGroup* prepared(std::span<const tensor::Tensor> weights) {
     for (const auto& weight : weights) {
         const auto* encoded = weight.representation<encoding::MetalTensor>();
         const auto group = encoded ? encoded->projection_group() : metal::projection_group(weight);
@@ -61,8 +61,8 @@ const PreparedProjectionGroup* prepared(std::span<const Tensor> weights) {
     return nullptr;
 }
 
-const mlx::core::array& input(const Tensor& value) {
-    if (!value.defined() || value.device() != Device{DeviceType::metal, 0} || value.is_encoded())
+const mlx::core::array& input(const tensor::Tensor& value) {
+    if (!value.defined() || value.device() != tensor::Device{tensor::DeviceType::metal, 0} || value.is_encoded())
         throw std::invalid_argument("projection requires a defined, unencoded Metal 0 tensor");
     return metal::as_array(value);
 }
@@ -75,7 +75,7 @@ mlx::core::Stream gpu_stream() { return mlx::core::default_stream(mlx::core::Dev
 
 } // namespace
 
-Tensor project_swiglu(const Tensor& value, std::span<const Tensor> weights, double limit) {
+tensor::Tensor project_swiglu(const tensor::Tensor& value, std::span<const tensor::Tensor> weights, double limit) {
     if (weights.size() != 2)
         throw std::invalid_argument("SwiGLU requires gate and up projections");
     if (const auto* group = prepared(weights))
@@ -84,8 +84,9 @@ Tensor project_swiglu(const Tensor& value, std::span<const Tensor> weights, doub
     return metal::tensor(MlxProjectionBatch({&gate, &up}).swiglu(input(value), float(limit)));
 }
 
-std::optional<Tensor> project_ffn(const Tensor& value, std::span<const Tensor> weights, const Tensor& down,
-                                  const Tensor& norm, double eps, double offset) {
+std::optional<tensor::Tensor> project_ffn(const tensor::Tensor& value, std::span<const tensor::Tensor> weights,
+                                          const tensor::Tensor& down, const tensor::Tensor& norm, double eps,
+                                          double offset) {
     if (weights.size() != 2)
         return std::nullopt;
     std::array<const MlxNativeGgufWeight*, 3> native{};
@@ -100,40 +101,42 @@ std::optional<Tensor> project_ffn(const Tensor& value, std::span<const Tensor> w
     auto source = value;
     if (norm) {
         const auto rows = value.numel() / value.size(-1);
-        const auto dtype = value.scalar_type() == kFloat16 && rows <= 8 ? kBFloat16 : value.scalar_type();
+        const auto dtype =
+            value.scalar_type() == tensor::kFloat16 && rows <= 8 ? tensor::kBFloat16 : value.scalar_type();
         source = rms_norm(value, norm, eps, offset, dtype);
     }
     return metal::tensor(mlx_native_gguf_ffn(*native[0], *native[1], *native[2], input(source),
                                              norm ? std::optional(input(value).dtype()) : std::nullopt));
 }
 
-std::vector<Tensor> project_group_rms(const Tensor& value, const Tensor& norm, std::span<const Tensor> weights,
-                                      double eps, double offset, Tensor& normalized) {
+std::vector<tensor::Tensor> project_group_rms(const tensor::Tensor& value, const tensor::Tensor& norm,
+                                              std::span<const tensor::Tensor> weights, double eps, double offset,
+                                              tensor::Tensor& normalized) {
     const auto* group = prepared(weights);
     if (!group)
         return {};
     const auto rows = value.numel() / value.size(-1);
-    const bool bf16 = value.scalar_type() == kFloat16 && rows <= 8 && group->batch.bfloat_input();
-    normalized = rms_norm(value, norm, eps, offset, bf16 ? kBFloat16 : value.scalar_type());
-    std::vector<Tensor> result;
+    const bool bf16 = value.scalar_type() == tensor::kFloat16 && rows <= 8 && group->batch.bfloat_input();
+    normalized = rms_norm(value, norm, eps, offset, bf16 ? tensor::kBFloat16 : value.scalar_type());
+    std::vector<tensor::Tensor> result;
     for (auto& output :
          group->batch.project(input(normalized), bf16 ? std::optional(input(value).dtype()) : std::nullopt))
         result.push_back(metal::tensor(std::move(output)));
     return result;
 }
 
-Tensor project(const Tensor& value, const Tensor& weight) {
+tensor::Tensor project(const tensor::Tensor& value, const tensor::Tensor& weight) {
     if (const auto* encoded = weight.representation<encoding::MetalTensor>())
         return metal::tensor(encoded->linear()(input(value)));
     return dense_project(value, weight);
 }
 
-Tensor embedding(const Tensor& ids, const Tensor& weight, ScalarType dtype) {
+tensor::Tensor embedding(const tensor::Tensor& ids, const tensor::Tensor& weight, tensor::ScalarType dtype) {
     const auto target = metal::dtype(dtype);
     if (!floating(target))
         throw std::invalid_argument("Metal embedding output must be floating point");
     if (const auto* encoded = weight.representation<encoding::MetalTensor>()) {
-        const auto selected = ids.is_cpu() ? metal::copy(ids, Device{DeviceType::metal, 0}) : ids;
+        const auto selected = ids.is_cpu() ? metal::copy(ids, tensor::Device{tensor::DeviceType::metal, 0}) : ids;
         return metal::tensor(encoded->embedding()(input(selected), target));
     }
     if (!floating(input(weight).dtype()))
@@ -141,7 +144,7 @@ Tensor embedding(const Tensor& ids, const Tensor& weight, ScalarType dtype) {
     return cast(dense_embedding(ids, weight), dtype);
 }
 
-Tensor linear(const Tensor& value, const Tensor& weight, const Tensor& bias) {
+tensor::Tensor linear(const tensor::Tensor& value, const tensor::Tensor& weight, const tensor::Tensor& bias) {
     const auto& source = input(value);
     auto projected = project(value, weight);
     auto output = input(projected);
@@ -151,7 +154,7 @@ Tensor linear(const Tensor& value, const Tensor& weight, const Tensor& bias) {
     return metal::tensor(mlx::core::contiguous(mlx::core::astype(output, source.dtype(), stream), false, stream));
 }
 
-Tensor affine(const Tensor& value, const Tensor& weight, const Tensor& bias) {
+tensor::Tensor affine(const tensor::Tensor& value, const tensor::Tensor& weight, const tensor::Tensor& bias) {
     auto projected = project(value, weight);
     if (!bias.defined())
         return projected;
@@ -160,7 +163,7 @@ Tensor affine(const Tensor& value, const Tensor& weight, const Tensor& bias) {
     return metal::tensor(mlx::core::add(output, mlx::core::astype(input(bias), output.dtype(), stream), stream));
 }
 
-Tensor project(const Tensor& value, const Tensor& weight, const Tensor& ids) {
+tensor::Tensor project(const tensor::Tensor& value, const tensor::Tensor& weight, const tensor::Tensor& ids) {
     if (const auto* encoded = weight.representation<encoding::MetalTensor>()) {
         const auto* gguf = encoded->linear().gguf_weight_ref();
         if (!gguf)
@@ -184,7 +187,7 @@ Tensor project(const Tensor& value, const Tensor& weight, const Tensor& ids) {
     return metal::tensor(mlx::core::squeeze(result, -1, stream));
 }
 
-Tensor head_project(const Tensor& value, const Tensor& weight) {
+tensor::Tensor head_project(const tensor::Tensor& value, const tensor::Tensor& weight) {
     const auto& x = input(value);
     const auto& w = input(weight);
     if (!floating(x.dtype()) || !floating(w.dtype()) || x.ndim() != 4 || w.ndim() != 3 || !x.size() ||
@@ -195,7 +198,7 @@ Tensor head_project(const Tensor& value, const Tensor& weight) {
     return metal::tensor(mlx::core::squeeze(mlx::core::matmul(w, source, stream), -1, stream));
 }
 
-std::vector<Tensor> prepare_projection_group(std::vector<Tensor> weights) {
+std::vector<tensor::Tensor> prepare_projection_group(std::vector<tensor::Tensor> weights) {
     if (weights.size() < 2)
         return weights;
     auto group = std::make_shared<PreparedProjectionGroup>(weights);
@@ -211,15 +214,15 @@ std::vector<Tensor> prepare_projection_group(std::vector<Tensor> weights) {
     return weights;
 }
 
-bool grouped(std::span<const Tensor> weights) {
+bool grouped(std::span<const tensor::Tensor> weights) {
     const auto* group = prepared(weights);
     return group && group->batch.grouped_projection_count() > 0;
 }
 
-std::vector<Tensor> project_group(const Tensor& value, std::span<const Tensor> weights) {
+std::vector<tensor::Tensor> project_group(const tensor::Tensor& value, std::span<const tensor::Tensor> weights) {
     if (weights.empty())
         throw std::invalid_argument("empty projection group");
-    std::vector<Tensor> outputs;
+    std::vector<tensor::Tensor> outputs;
     outputs.reserve(weights.size());
     if (const auto* group = prepared(weights)) {
         for (auto& output : group->batch(input(value)))
@@ -231,7 +234,8 @@ std::vector<Tensor> project_group(const Tensor& value, std::span<const Tensor> w
     return outputs;
 }
 
-std::vector<Tensor> project_group(const Tensor& value, std::span<const Tensor> weights, std::size_t prefix) {
+std::vector<tensor::Tensor> project_group(const tensor::Tensor& value, std::span<const tensor::Tensor> weights,
+                                          std::size_t prefix) {
     if (!prefix || prefix > weights.size())
         throw std::invalid_argument("invalid grouped projection prefix");
     auto outputs = project_group(value, weights);
@@ -239,7 +243,7 @@ std::vector<Tensor> project_group(const Tensor& value, std::span<const Tensor> w
         for (std::size_t i = 1; i < prefix; ++i)
             if (outputs[i].scalar_type() != outputs[0].scalar_type())
                 outputs[i] = cast(outputs[i], outputs[0].scalar_type());
-        auto combined = cat(std::span<const Tensor>(outputs.data(), prefix), -1);
+        auto combined = cat(std::span<const tensor::Tensor>(outputs.data(), prefix), -1);
         outputs.erase(outputs.begin(), outputs.begin() + prefix);
         outputs.insert(outputs.begin(), std::move(combined));
     }

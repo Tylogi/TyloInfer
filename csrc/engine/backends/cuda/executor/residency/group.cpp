@@ -11,7 +11,7 @@ namespace {} // namespace
 
 namespace tyloi::weights {
 
-std::vector<::tyloi::Tensor> pack_projections(std::vector<::tyloi::Tensor> weights, bool, bool cpu_layer) {
+std::vector<tensor::Tensor> pack_projections(std::vector<tensor::Tensor> weights, bool, bool cpu_layer) {
     if (weights.empty() || cpu_layer)
         return weights;
     const ::tyloi::encoding::TqTensor* first = nullptr;

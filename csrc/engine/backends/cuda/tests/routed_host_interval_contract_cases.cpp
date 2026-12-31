@@ -10,15 +10,11 @@
 #include <iostream>
 #include <stdexcept>
 
-#include <array>
 #include <cstdint>
-#include <cstring>
-#include <iostream>
-#include <stdexcept>
 
 namespace tyloi::cuda::test {
 
-void verify_routed_host_interval_contract(Device device) {
+void verify_routed_host_interval_contract(tensor::Device device) {
     const auto require = [](bool condition, const char* message) {
         if (!condition)
             throw std::runtime_error(message);

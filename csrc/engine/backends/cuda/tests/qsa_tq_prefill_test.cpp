@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
@@ -16,26 +15,27 @@
 #include <vector>
 
 namespace tq = tyloinfer::qsa;
-using Tensor = ::tyloi::DenseTensor;
+using Tensor = tyloi::tensor::DenseTensor;
 void ck(int e) {
     if (e)
         throw std::runtime_error(cudaGetErrorString(cudaError_t(e)));
 }
 Tensor upload(const void* p, size_t bytes) {
-    auto h =
-        ::tyloi::cuda::empty({int64_t(bytes)}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kUInt8));
+    auto h = ::tyloi::cuda::empty(
+        {int64_t(bytes)}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
     std::memcpy(h.data_ptr(), p, bytes);
-    return h.to(::tyloi::kCUDA);
+    return h.to(tyloi::tensor::kCUDA);
 }
 Tensor random(std::vector<int64_t> shape, unsigned seed) {
-    auto h = ::tyloi::cuda::empty(shape, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+    auto h = ::tyloi::cuda::empty(
+        shape, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (int64_t i = 0; i < h.numel(); ++i) {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
         h.data_ptr<float>()[i] = (int(seed & 65535) - 32768) * (1.f / 262144);
     }
-    return h.to(::tyloi::kCUDA);
+    return h.to(tyloi::tensor::kCUDA);
 }
 void exact(const Tensor& a, const Tensor& b, const char* label) {
     auto x = a.cpu().contiguous(), y = b.cpu().contiguous();
@@ -103,15 +103,16 @@ struct Fixture {
                 selection[q * count + i] = {i % 23 == 0 ? -1 : (i * 13 + q * 7) % (blocks - 1), i % 11 == 0 ? 5u : 15u};
         }
         selected = upload(selection.data(), selection.size() * sizeof(selection[0]));
-        pos = ::tyloi::cuda::tensor(positions, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64));
+        pos = ::tyloi::cuda::tensor(
+            positions, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kInt64));
         query = random({queries, heads, width}, 97);
         if (half)
-            query = query.to(::tyloi::kFloat16);
+            query = query.to(tyloi::tensor::kFloat16);
         gate = random({queries, heads, width}, 139);
-        const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+        const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
         signs = ::tyloi::cuda::ones({padded}, f);
-        relative = ::tyloi::cuda::ones({16}, f.dtype(::tyloi::kFloat16));
-        decoded = ::tyloi::cuda::empty({2LL * blocks * kh * 4 * padded}, f.dtype(::tyloi::kFloat16));
+        relative = ::tyloi::cuda::ones({16}, f.dtype(tyloi::tensor::kFloat16));
+        decoded = ::tyloi::cuda::empty({2LL * blocks * kh * 4 * padded}, f.dtype(tyloi::tensor::kFloat16));
         output = ::tyloi::cuda::empty({queries, heads, width}, f);
         rotated = ::tyloi::cuda::empty({queries * heads * padded}, f);
         partial = ::tyloi::cuda::empty({queries * heads * parts * padded}, f);
@@ -120,7 +121,7 @@ struct Fixture {
         norm = ::tyloi::cuda::empty({queries * heads}, f);
         hits = ::tyloi::cuda::zeros({blocks}, f);
         mass = ::tyloi::cuda::zeros({blocks}, f);
-        requested = ::tyloi::cuda::empty({blocks}, f.dtype(::tyloi::kInt32));
+        requested = ::tyloi::cuda::empty({blocks}, f.dtype(tyloi::tensor::kInt32));
     }
     void run(bool staged, const Tensor& packed = {}) {
         auto* first = static_cast<uint16_t*>(decoded.data_ptr());
@@ -137,8 +138,9 @@ struct Fixture {
             rotated.data_ptr<float>(), partial.data_ptr<float>(), stats.data_ptr<float>(), logmass.data_ptr<float>(),
             norm.data_ptr<float>(), hits.data_ptr<float>(), mass.data_ptr<float>(), queries, heads, kh, width, padded,
             count, parts, heads * width, width, mfq_current_cuda_stream(), false, gate.data_ptr(), false,
-            output.scalar_type() == ::tyloi::kFloat16, heads * width, width, query.scalar_type() == ::tyloi::kFloat16,
-            true, false, packed.defined() ? packed.data_ptr() : nullptr));
+            output.scalar_type() == tyloi::tensor::kFloat16, heads * width, width,
+            query.scalar_type() == tyloi::tensor::kFloat16, true, false,
+            packed.defined() ? packed.data_ptr() : nullptr));
     }
     void validate() {
         hits.zero_();
@@ -174,9 +176,9 @@ void check_q8_output() {
                 f.partial = ::tyloi::cuda::empty({f.queries * f.heads * f.parts * f.padded}, f.partial.options());
                 f.stats = ::tyloi::cuda::empty({f.queries * f.heads * f.parts * 2}, f.stats.options());
                 if (half)
-                    f.output = f.output.to(::tyloi::kFloat16);
+                    f.output = f.output.to(tyloi::tensor::kFloat16);
                 auto packed = ::tyloi::cuda::empty({int64_t(gguf::q8_row_bytes(f.heads * width))},
-                                                   f.output.options().dtype(::tyloi::kUInt8));
+                                                   f.output.options().dtype(tyloi::tensor::kUInt8));
                 auto reference = ::tyloi::cuda::empty_like(packed);
                 auto selection = f.selected.clone();
                 f.run(false, packed);
@@ -237,8 +239,6 @@ int main() try {
     tyloi::cuda::StreamGuard guard(stream);
     ::tyloi::cuda::NoGradGuard nograd;
     check_q8_output();
-    if (tyloi::cuda::env_value("TYLOINFER_TEST_QSA_Q8_ONLY") == "1")
-        return 0;
     int cases = 0;
     for (int w : {17, 257, 1024})
         for (int ratio : {4, 5, 8, 12})
@@ -281,7 +281,7 @@ int main() try {
         ck(cudaGraphExecDestroy(executable));
         ck(cudaGraphDestroy(graph));
     }
-    std::cout << tyloi::Metadata({{"exact_cases", cases}, {"changing_graph_replays", 3}}).dump() << std::endl;
+    std::cout << tyloi::weights::Metadata({{"exact_cases", cases}, {"changing_graph_replays", 3}}).dump() << std::endl;
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;

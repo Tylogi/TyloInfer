@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::source {
+namespace tyloi::weights {
 class Source;
 }
 namespace tyloi::metal {
@@ -32,11 +32,11 @@ class MlxGgufExpertCache final : public MlxPackedExpertCache {
         std::unique_ptr<Impl> impl_;
         friend class MlxGgufExpertCache;
     };
-    static Plan plan(const tyloi::source::Source& source, const std::vector<std::string>& prefixes);
+    static Plan plan(const tyloi::weights::Source& source, const std::vector<std::string>& prefixes);
     MlxGgufExpertCache(Plan plan, std::size_t budget, int workers = 8);
     MlxGgufExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes, std::size_t budget,
                        int workers = 8);
-    MlxGgufExpertCache(const tyloi::source::Source& source, const std::vector<std::string>& prefixes,
+    MlxGgufExpertCache(const tyloi::weights::Source& source, const std::vector<std::string>& prefixes,
                        std::size_t budget, int workers = 8);
     mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input, const mlx::core::array& ids,
                                const mlx::core::array& weights, const mlx::core::array* parallel = nullptr,

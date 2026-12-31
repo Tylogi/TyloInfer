@@ -92,10 +92,8 @@ TyloInfer/
   csrc/              # 全部原生 C++/CUDA/Metal/HIP 代码（cmake / engine / host / transport / apps / commands / plugins / optimizations / tools / tests）
   lint/              # 统一 TS / C++ 架构门禁与静态依赖检验系统（ts/ 分层规则 + cpp/ 依赖与头文件检验）
   packaging/         # 发行包构建脚本（归属根 TS 工作区）
-  scripts/           # 工程与构建辅助脚本（归属根 TS 工作区）
+  scripts/           # 工程与构建辅助脚本、在线服务验收脚本（scripts/verify-live.ts）
   docs/              # 架构与使用文档
-  tests/numerics/    # 独立离线数值验证套件
-  bench/             # 性能基准
   Makefile
 ```
 
@@ -106,7 +104,7 @@ TyloInfer/
 | `app/inference/` | Node.js 共享推理服务层（`InferenceService`、SQLite、模型管理、下载、媒体、语音与 `NativeHost`） | `make check ts` / `pnpm test:server` |
 | `app/server/` | 独立 TypeScript API 服务、认证监听与持久化会话 | `make build server` / `pnpm test:server` |
 | `app/plugins/` | DSH 插件（`host/` 与 `client/`） | `pnpm build:plugins` / `pnpm test:plugins` |
-| `app/web/` | Studio 浏览器端单页应用 | `make build ui` / `pnpm test:studio` |
+| `app/web/` | Studio 浏览器端单页应用 | `make build studio` / `pnpm test:studio` |
 | `app/desktop/` | Studio 与 Agent 的 Electron 桌面启动器 | `pnpm test:electron` |
 | `lint/` | 跨 TS / C++ 统一架构门禁（`lint/ts/` 分层与运行环境隔离、`lint/cpp/` 依赖矩阵、环检测、头文件泄漏与扇出预算检验） | `pnpm test:lint` / `make check` |
 | `packaging/` | Studio / Agent 桌面端与便携发行包拼装脚本（直接使用根 TS 工作区依赖） | `make package studio\|agent` |
@@ -120,7 +118,7 @@ TyloInfer/
 | `csrc/tools/`、`csrc/tests/` | 独立原生离线工具与原生单元测试 | `make test engine` |
 | `tests/numerics/` | 独立离线数值参考生成脚本、固定样本与比对报告（隔离 PyTorch 等外部框架） | 独立验证环境执行 |
 
-> **源码归属原则**：未修改源码的外部 C++ 库全部通过 `csrc/cmake/` 在配置期拉取，源码不入仓；经过修改、裁剪或接口改造的代码直接归属于消费它的第一方模块目录，上游出处与许可证登记在根目录 `NOTICE` 与 `LICENSES/`，不设独立的 `dependencies/` / `components/` / `third_party/` 目录。
+> **源码归属原则**：未修改源码的外部 C++ 库全部通过 `csrc/cmake/` 在配置期拉取，源码不入仓；经过修改、裁剪或接口改造的代码直接归属于消费它的第一方模块目录，上游出处与许可证登记在根目录 `NOTICE`，不设独立的 `dependencies/` / `components/` / `third_party/` 目录。
 
 ---
 

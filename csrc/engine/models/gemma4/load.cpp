@@ -22,14 +22,14 @@ struct LayerLoader {
     void output(::tyloi::models::FullAttention& attention, const std::string& name) const {
         attention.o = weights.weight(name);
     }
-    static auto shape(const ::tyloi::Tensor& value) {
+    static auto shape(const tensor::Tensor& value) {
         std::vector<int64_t> result;
         if (value)
             for (int64_t i = 0; i < value.dim(); ++i)
                 result.push_back(value.size(i));
         return result;
     }
-    static int64_t elements(const ::tyloi::Tensor& value) { return value ? value.numel() : 0; }
+    static int64_t elements(const tensor::Tensor& value) { return value ? value.numel() : 0; }
     auto rope(int64_t capacity, const tyloi::models::gemma4::LayerSpec& spec) {
         return tyloi::ops::rope_table(capacity, spec.head_dim, spec.rope_base, weights.placement.target, spec.head_dim,
                                       spec.rotary_pairs);
@@ -37,14 +37,14 @@ struct LayerLoader {
     auto ones(int64_t width) {
         const std::array<int64_t, 1> shape{width};
         auto value = tyloi::ops::full(shape, 1, weights.placement.target);
-        return tyloi::ops::cast(value, tyloi::kFloat32);
+        return tyloi::ops::cast(value, tensor::kFloat32);
     }
     auto layer_scale(const std::string& name) {
-        auto value = tyloi::ops::cast(weights.tensor(name), tyloi::kFloat16);
+        auto value = tyloi::ops::cast(weights.tensor(name), tensor::kFloat16);
         return tyloi::ops::contiguous(value);
     }
     auto router_parameter(const std::string& name) {
-        auto value = tyloi::ops::cast(weights.tensor(name), tyloi::kFloat32);
+        auto value = tyloi::ops::cast(weights.tensor(name), tensor::kFloat32);
         return tyloi::ops::contiguous(value);
     }
     auto normalized_router_parameter(const std::string& name, double divisor) {
@@ -60,16 +60,16 @@ struct LayerLoader {
     }
     auto experts(const std::string& name, int layer, const char* projection) {
         if (weights.placement.experts.enabled()) {
-            if (tyloi::is_tq_table(weights.source, name))
+            if (tyloi::weights::is_tq_table(weights.source, name))
                 throw std::runtime_error("Gemma4 expert parallelism does not support TQ expert banks: " + name);
-            const auto& dtype = tyloi::require_tensor(weights.source, name).dtype;
+            const auto& dtype = tyloi::weights::require_tensor(weights.source, name).dtype;
             if (dtype == "F32" || dtype == "F16" || dtype == "BF16")
                 throw std::runtime_error("Gemma4 expert parallelism does not support " + dtype +
                                          " expert banks: " + name);
         }
         return weights.experts(name, true, layer, projection);
     }
-    static auto expert_shape(const tyloi::Tensor& weight) {
+    static auto expert_shape(const tensor::Tensor& weight) {
         return std::array<int64_t, 3>{weight.size(0), weight.size(1), weight.size(2)};
     }
 };
@@ -84,7 +84,7 @@ void load_layer(Layer& result, const tyloi::weights::Loader& weights, const Conf
         weights, std::move(result.ffn), result.gemma4_moe ? DenseFfnRole::shared_expert : DenseFfnRole::target_layer);
 }
 
-void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement, int gpu_layers,
+void load(Model& model, const tyloi::weights::Loader& weights, weights::LayerPlacementConfig& placement, int gpu_layers,
           bool expert_parallel, bool load_layers, bool load_input_output) {
     const auto& config = model.config;
     if (expert_parallel && config.num_experts <= 0)
@@ -100,12 +100,12 @@ void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementCon
     if (load_input_output) {
         const bool separate =
             !config.tie_word_embeddings &&
-            (weights.has("model.output.weight") || tyloi::is_tq_table(weights.source, "model.output.weight"));
+            (weights.has("model.output.weight") || tyloi::weights::is_tq_table(weights.source, "model.output.weight"));
         model.embed = weights.embedding("model.token_embedding.weight", separate);
         model.output_norm = weights.tensor("model.output_norm.weight");
         if (separate || weights.placement.tensor.enabled()) {
             model.lm_head = weights.weight(separate ? "model.output.weight" : "model.token_embedding.weight",
-                                           TensorParallelAxis::Output);
+                                           weights::TensorParallelAxis::Output);
         } else {
             model.lm_head = model.embed;
         }
@@ -117,7 +117,7 @@ void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementCon
                 const auto& type = config.layer_types.at(static_cast<std::size_t>(index));
                 std::cerr << "loading layer " << index << ' ' << type << " CUDA" << std::endl;
                 auto& layer = model.layers.emplace_back();
-                load_layer(layer, weights.for_layer(::tyloi::Device(::tyloi::kCUDA, device)), config, index, type);
+                load_layer(layer, weights.for_layer(tensor::Device(tensor::kCUDA, device)), config, index, type);
             }
         }
     } else {
@@ -129,7 +129,7 @@ void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementCon
 
 void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
           std::string_view definition, std::int64_t context, const tyloi::weights::Loader& weights,
-          LayerPlacementConfig& placement, int gpu_layers, bool expert_parallel) {
+          weights::LayerPlacementConfig& placement, int gpu_layers, bool expert_parallel) {
     owner = std::make_unique<Model>(read(std::move(source), definition, context));
     auto* model = static_cast<Model*>(owner.get());
     load(*model, weights, placement, gpu_layers, expert_parallel);

@@ -181,7 +181,7 @@ struct DeviceMemoryStats {
 
 class Context final : public std::enable_shared_from_this<Context> {
   public:
-    explicit Context(int device);
+    explicit Context(int device, std::size_t memory_limit = 0);
 
     int device() const noexcept { return device_; }
     Stream& stream() noexcept { return stream_; }

@@ -193,6 +193,6 @@ stateDiagram-v2
 | 门禁项 | 校验标准 | 执行入口 |
 | --- | --- | --- |
 | **W1. 分层与零跨导门禁** | `architecture/layers` 零错误；`app/web/**` 零导入 `app/plugins/`、`app/inference/`、`app/server/`、`app/desktop/`、`node:*` 与 Node 全局符号 | `pnpm lint`（`make check ts`） |
-| **W2. 严格类型与零 `any` 门禁** | `tsc --noEmit` 零错误；ESLint 在 `app/web/**`（含 `tests/`、`features/**/*.test.*` 与 `e2e/`）下 `@typescript-eslint/no-explicit-any`、`no-unsafe-*`、`no-floating-promises`、`require-await` 全量零错误 | `pnpm typecheck && pnpm lint` |
+| **W2. 严格类型与零 `any` 门禁** | `tsc --noEmit` 零错误；ESLint 在 `app/web/**`（含 `tests/`、`features/**/*.test.*` 与 `e2e/`）下 `@typescript-eslint/no-explicit-any`、`no-unsafe-*`、`no-floating-promises`、`require-await` 全量零错误 | `pnpm check:types && pnpm lint` |
 | **W3. React、无障碍与安全门禁** | `react-hooks/*`、`react-dom/*`（禁 `dangerouslySetInnerHTML`、禁缺 `type` 按钮）、`jsx-a11y-x/*` 全量零错误；Markdown 输出经 DOMPurify 净化；外链经 `platform/studio.ts` 白名单校验 | `pnpm lint` |
 | **W4. 构建与测试门禁** | Vite 生产构建零警告；Vitest `web` 与 `ui` 项目全量通过；Playwright 核心端到端套件通过 | `pnpm build:studio && pnpm test:studio && pnpm test:e2e:studio` |

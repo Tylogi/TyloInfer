@@ -37,9 +37,7 @@ bool RoutedAdmission::fits_new_slots(const Candidate& candidate, std::size_t ava
 }
 
 RoutedAdmission::CandidateScope RoutedAdmission::candidates() {
-    candidate_started_ = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)
-                             ? std::chrono::steady_clock::now()
-                             : std::chrono::steady_clock::time_point{};
+    candidate_started_ = std::chrono::steady_clock::time_point{};
     return CandidateScope(candidates_);
 }
 
@@ -47,7 +45,7 @@ float RoutedAdmission::hottest_missing(std::span<const ExpertRetention> experts,
                                        std::span<const ResidentRoles> occupied, int device) {
     auto heat = -std::numeric_limits<float>::infinity();
     for (std::size_t i = 0; i < experts.size(); ++i)
-        if (experts[i].device == device && !occupied[i].count && experts[i].heat >= engine::expert_min_admission_heat)
+        if (experts[i].device == device && !occupied[i].count && experts[i].heat >= weights::expert_min_admission_heat)
             heat = std::max(heat, experts[i].heat);
     return heat;
 }
@@ -56,8 +54,8 @@ bool RoutedAdmission::live_candidate(const ExpertRetention& expert, std::size_t 
                                      float hottest_missing) {
     // A complete resident only participates as an exchange victim.
     if (resident == roles)
-        return hottest_missing - expert.heat >= engine::expert_replacement_margin;
-    return expert.retained || (!resident && expert.heat >= engine::expert_min_admission_heat);
+        return hottest_missing - expert.heat >= weights::expert_replacement_margin;
+    return expert.retained || (!resident && expert.heat >= weights::expert_min_admission_heat);
 }
 
 std::shared_ptr<const void>
@@ -155,7 +153,7 @@ RoutedAdmission::~RoutedAdmission() {
     }
 }
 
-bool RoutedAdmission::reuse_upload_packet(DenseTensor& packet) {
+bool RoutedAdmission::reuse_upload_packet(tensor::DenseTensor& packet) {
     if (!packet.defined())
         return false;
     for (auto& slot : slots_) {
@@ -168,8 +166,6 @@ bool RoutedAdmission::reuse_upload_packet(DenseTensor& packet) {
         if (slot.packet.defined() && slot.packet.nbytes() >= packet.nbytes())
             return false;
         std::swap(slot.packet, packet);
-        if (cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-            std::fprintf(stderr, "runtime_routed_admission_reused_packet bytes=%zu\n", slot.packet.nbytes());
         return true;
     }
     return false;
@@ -306,10 +302,10 @@ double RoutedAdmission::exchange_margin(const Candidate& incoming, const Candida
     for (const auto& image : outgoing.images)
         if (!image.source)
             overhead += double(image.bytes);
-    return engine::expert_replacement_margin + (upload ? overhead / upload : 0.);
+    return weights::expert_replacement_margin + (upload ? overhead / upload : 0.);
 }
 
-std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device device, std::size_t logical_free,
+std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, tensor::Device device, std::size_t logical_free,
                                    std::size_t physical_free, std::size_t backup_free, std::size_t host_free,
                                    Retain retain, VictimSlot victim_slot, AllocateBackup allocate_backup,
                                    Publish publish, Rollback rollback, std::size_t group_limit, bool allow_exchange,
@@ -453,7 +449,7 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
         return 0;
     const auto host_charge_before_prepare = cuda::tensor_host_bytes.load(std::memory_order_relaxed);
     const auto before_prepare = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    HostAllocationProfile backup_allocation_profile;
+    memory::HostAllocationProfile backup_allocation_profile;
     double backup_allocate_ms = 0;
     std::size_t backup_allocate_calls = 0, backup_allocate_bytes = 0;
     if (reuse_in_flight && slot->host_copy)
@@ -511,13 +507,13 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
         if (!mapping)
             continue;
         const auto& slot_plan = planned_slot(job);
-        std::array<DenseTensor, 3> targets;
+        std::array<tensor::DenseTensor, 3> targets;
         std::array<Backup, 3> prepared_backups;
         std::array<Source, 3> payloads{};
         bool prepared = true;
         bool loading_sources = false;
         try {
-            DenseTensor slot_image;
+            tensor::DenseTensor slot_image;
             std::size_t offset = 0;
             if (!outgoing) {
                 const auto bytes = fresh_bytes(slot_plan);
@@ -529,13 +525,13 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
                     try {
                         slot_image = refill_backing.allocate(device, bytes, segment_bytes);
                         refill_room -= segment_bytes;
-                    } catch (const ResourceExhausted&) {
+                    } catch (const engine::ResourceExhausted&) {
                     }
                 }
                 refill_bytes -= bytes;
                 if (!slot_image.defined()) {
-                    slot_image =
-                        cuda::empty({static_cast<std::int64_t>(bytes)}, TensorOptions{}.device(device).dtype(kUInt8));
+                    slot_image = cuda::empty({static_cast<std::int64_t>(bytes)},
+                                             tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8));
                     refill_room -= std::min(refill_room, bytes);
                 }
             }
@@ -552,7 +548,7 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
                         ++backup_allocate_calls;
                         backup_allocate_bytes += victim.bytes;
                         try {
-                            const HostAllocationProbe probe(backup_allocation_profile);
+                            const memory::HostAllocationProbe probe(backup_allocation_profile);
                             backup = allocate_backup(victim);
                         } catch (...) {
                             backup_allocate_ms +=
@@ -593,7 +589,7 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
                         }
                     }
             }
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             if (loading_sources)
                 ++source_misses;
             else
@@ -649,11 +645,6 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
         }
     }
     ends.push_back(copies.size());
-    if (allow_exchange && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-        std::fprintf(stderr,
-                     "runtime_routed_admission_prepared groups=%zu exchanges=%zu bytes=%zu "
-                     "backup_misses=%zu allocation_misses=%zu source_misses=%zu\n",
-                     submitted, exchanges, bytes, backup_misses, allocation_misses, source_misses);
     if (copies.empty())
         return 0;
     // Every pageable backup needs a pinned DMA destination before any
@@ -718,13 +709,13 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
         const auto rounded = std::bit_ceil(required_packet);
         const auto capacity = std::max(required_packet, std::min({rounded, room, limit}));
         const cuda::PinnedReclaimPause optional_packet;
-        const auto options = TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true);
+        const auto options = tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true);
         // The slot's former upload has finished. Release its packet before
         // growing it so idle staging does not compete with the new allocation.
         slot->packet = {};
         try {
             slot->packet = cuda::empty({static_cast<std::int64_t>(capacity)}, options);
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             if (capacity == required_packet) {
                 if (diagnostic)
                     ++diagnostic->packet_allocation_rejections;
@@ -732,7 +723,7 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
             }
             try {
                 slot->packet = cuda::empty({static_cast<std::int64_t>(required_packet)}, options);
-            } catch (const ResourceExhausted&) {
+            } catch (const engine::ResourceExhausted&) {
                 if (diagnostic)
                     ++diagnostic->packet_allocation_rejections;
                 return 0;
@@ -767,7 +758,7 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
         if (mapped) {
             try {
                 slot->signals = cuda::make_graph_resource<RoutedResidentSignals>(device, ends.size());
-            } catch (const ResourceExhausted&) {
+            } catch (const engine::ResourceExhausted&) {
             }
         }
     }
@@ -940,6 +931,5 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
         replaced->assign(replaced_slots.begin(), replaced_slots.end());
     return bytes;
 }
-
 
 } // namespace tyloi::weights

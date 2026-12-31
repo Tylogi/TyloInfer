@@ -1,10 +1,10 @@
 import manifest from '#manifest' with { type: 'json' };
 import { writeFileSync } from 'node:fs';
 import z from '@deepseek-ai/schemastery';
-import { dataPaths } from '../../inference/data-dir.ts';
-import { InferenceService } from '../../inference/service.ts';
+import { dataPaths } from '../../shared/inference/data-dir.ts';
+import { InferenceService } from '../../shared/inference/service.ts';
 import { EngineAdapter, PROVIDER } from './engine.ts';
-import type { GenerationDefaults } from '../../contracts/api/native.ts';
+import type { GenerationDefaults } from '../../shared/contracts/api/native.ts';
 import { createRpcHandler } from './rpc.ts';
 import { installLoopNotice, type LoopEvents } from './loop-notice.ts';
 import type { Listener, RpcPeer, RpcHandler } from './types.ts';

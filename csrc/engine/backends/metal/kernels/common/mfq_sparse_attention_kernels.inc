@@ -767,7 +767,7 @@ constexpr const char* kIndexerDecodeScoresSource = R"TI_METAL(
         uint key_index = first_group_key + local_key;
         half4x4 value;
         if (key_index < uint(decode_params[2])) {
-#if TYLOINFER_INDEXER_INPUT_BF16
+#if MFQ_INDEXER_INPUT_BF16
             uint value_base =
                 (batch * uint(decode_params[3]) + key_index) * DIM
                 + block * 16u;
@@ -829,7 +829,7 @@ constexpr const char* kIndexerDecodeScoresSource = R"TI_METAL(
         ) {
             uint local_head = index / (DIM / 4u);
             uint vector_index = index - local_head * (DIM / 4u);
-#if TYLOINFER_INDEXER_INPUT_BF16
+#if MFQ_INDEXER_INPUT_BF16
             uint value_base = query_base
                 + (head_base + local_head) * DIM
                 + vector_index * 4u;
@@ -1207,10 +1207,10 @@ constexpr const char* kSparseIndexerTopkSource = R"TI_METAL(
 // whenever the bounded candidate arena fills.  Every score is read once from
 // device memory; all repeated selection work stays in threadgroup memory.
 constexpr const char* kDeepSelectTopkHeader = R"TI_METAL(
-    #define TYLOINFER_DEEPSELECT_TOPK 512u
-    #define TYLOINFER_DEEPSELECT_THREADS 1024u
-    #define TYLOINFER_DEEPSELECT_SIMD_GROUPS 32u
-    #define TYLOINFER_DEEPSELECT_CANDIDATES 3840u
+    #define MFQ_DEEPSELECT_TOPK 512u
+    #define MFQ_DEEPSELECT_THREADS 1024u
+    #define MFQ_DEEPSELECT_SIMD_GROUPS 32u
+    #define MFQ_DEEPSELECT_CANDIDATES 3840u
 
     METAL_FUNC uint mfq_deepselect_ordered_float(float value) {
         value = isnan(value) ? -INFINITY : value;
@@ -1242,7 +1242,7 @@ constexpr const char* kDeepSelectTopkHeader = R"TI_METAL(
         const uint candidate_count = state[0];
         if (tid == 0u) {
             state[2] = 0u;
-            state[3] = TYLOINFER_DEEPSELECT_TOPK;
+            state[3] = MFQ_DEEPSELECT_TOPK;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -1259,7 +1259,7 @@ constexpr const char* kDeepSelectTopkHeader = R"TI_METAL(
             const uint prefix = state[2];
             for (uint slot = tid;
                  slot < candidate_count;
-                 slot += TYLOINFER_DEEPSELECT_THREADS) {
+                 slot += MFQ_DEEPSELECT_THREADS) {
                 const uint key = candidate_keys[slot];
                 const bool prefix_match = pass == 0u
                     ? true
@@ -1300,7 +1300,7 @@ constexpr const char* kDeepSelectTopkHeader = R"TI_METAL(
         uint local_greater = 0u;
         uint local_ties = 0u;
         for (uint item = 0u; item < 4u; ++item) {
-            const uint slot = tid + item * TYLOINFER_DEEPSELECT_THREADS;
+            const uint slot = tid + item * MFQ_DEEPSELECT_THREADS;
             const bool active = slot < candidate_count;
             const uint key = active ? candidate_keys[slot] : 0u;
             local_keys[item] = key;
@@ -1322,17 +1322,17 @@ constexpr const char* kDeepSelectTopkHeader = R"TI_METAL(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (simd_group == 0u) {
-            const uint group_greater = lane < TYLOINFER_DEEPSELECT_SIMD_GROUPS
+            const uint group_greater = lane < MFQ_DEEPSELECT_SIMD_GROUPS
                 ? greater_partials[lane]
                 : 0u;
-            const uint group_ties = lane < TYLOINFER_DEEPSELECT_SIMD_GROUPS
+            const uint group_ties = lane < MFQ_DEEPSELECT_SIMD_GROUPS
                 ? tie_partials[lane]
                 : 0u;
             const uint group_greater_prefix =
                 metal::simd_prefix_exclusive_sum(group_greater);
             const uint group_tie_prefix =
                 metal::simd_prefix_exclusive_sum(group_ties);
-            if (lane < TYLOINFER_DEEPSELECT_SIMD_GROUPS) {
+            if (lane < MFQ_DEEPSELECT_SIMD_GROUPS) {
                 greater_partials[lane] = group_greater_prefix;
                 tie_partials[lane] = group_tie_prefix;
             }
@@ -1342,7 +1342,7 @@ constexpr const char* kDeepSelectTopkHeader = R"TI_METAL(
         uint greater_position =
             greater_partials[simd_group] + prefix_greater;
         uint tie_position = tie_partials[simd_group] + prefix_ties;
-        const uint greater_count = TYLOINFER_DEEPSELECT_TOPK - ties_needed;
+        const uint greater_count = MFQ_DEEPSELECT_TOPK - ties_needed;
         for (uint item = 0u; item < 4u; ++item) {
             if (local_greater_flags[item]) {
                 candidate_keys[greater_position] = local_keys[item];
@@ -1360,7 +1360,7 @@ constexpr const char* kDeepSelectTopkHeader = R"TI_METAL(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (tid == 0u) {
-            state[0] = TYLOINFER_DEEPSELECT_TOPK;
+            state[0] = MFQ_DEEPSELECT_TOPK;
             state[1] = threshold;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1374,26 +1374,26 @@ constexpr const char* kDeepSelectTopkSource = R"TI_METAL(
     const uint lane = thread_index_in_simdgroup;
     const uint width = uint(topk_params[0]);
     const uint input_base = row * width;
-    const uint output_base = row * TYLOINFER_DEEPSELECT_TOPK;
+    const uint output_base = row * MFQ_DEEPSELECT_TOPK;
     const uint active = min(
         uint(max(valid_keys[row], 0)),
         width);
-    if (active <= TYLOINFER_DEEPSELECT_TOPK) {
+    if (active <= MFQ_DEEPSELECT_TOPK) {
         for (uint index = tid;
-             index < TYLOINFER_DEEPSELECT_TOPK;
-             index += TYLOINFER_DEEPSELECT_THREADS) {
+             index < MFQ_DEEPSELECT_TOPK;
+             index += MFQ_DEEPSELECT_THREADS) {
             out[output_base + index] =
                 index < active ? int(index) : int(active);
         }
         return;
     }
 
-    threadgroup uint candidate_keys[TYLOINFER_DEEPSELECT_CANDIDATES];
-    threadgroup uint candidate_indices[TYLOINFER_DEEPSELECT_CANDIDATES];
+    threadgroup uint candidate_keys[MFQ_DEEPSELECT_CANDIDATES];
+    threadgroup uint candidate_indices[MFQ_DEEPSELECT_CANDIDATES];
     threadgroup atomic_uint histogram[256];
-    threadgroup uint group_counts[TYLOINFER_DEEPSELECT_SIMD_GROUPS];
-    threadgroup uint greater_partials[TYLOINFER_DEEPSELECT_SIMD_GROUPS];
-    threadgroup uint tie_partials[TYLOINFER_DEEPSELECT_SIMD_GROUPS];
+    threadgroup uint group_counts[MFQ_DEEPSELECT_SIMD_GROUPS];
+    threadgroup uint greater_partials[MFQ_DEEPSELECT_SIMD_GROUPS];
+    threadgroup uint tie_partials[MFQ_DEEPSELECT_SIMD_GROUPS];
     // candidate count, ordered threshold, radix prefix/rank, append base and
     // total, block stride/start.
     threadgroup uint state[8];
@@ -1401,7 +1401,7 @@ constexpr const char* kDeepSelectTopkSource = R"TI_METAL(
         state[0] = 0u;
         state[1] = 0u;
         const uint blocks =
-            (active + TYLOINFER_DEEPSELECT_THREADS - 1u) / TYLOINFER_DEEPSELECT_THREADS;
+            (active + MFQ_DEEPSELECT_THREADS - 1u) / MFQ_DEEPSELECT_THREADS;
         uint stride = blocks == 1u
             ? 1u
             : 1u + (0x9e3779b9u % (blocks - 1u));
@@ -1417,10 +1417,10 @@ constexpr const char* kDeepSelectTopkSource = R"TI_METAL(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     const uint blocks =
-        (active + TYLOINFER_DEEPSELECT_THREADS - 1u) / TYLOINFER_DEEPSELECT_THREADS;
+        (active + MFQ_DEEPSELECT_THREADS - 1u) / MFQ_DEEPSELECT_THREADS;
     for (uint iteration = 0u; iteration < blocks; ++iteration) {
         if (state[0] >
-            TYLOINFER_DEEPSELECT_CANDIDATES - TYLOINFER_DEEPSELECT_THREADS) {
+            MFQ_DEEPSELECT_CANDIDATES - MFQ_DEEPSELECT_THREADS) {
             mfq_deepselect_compact_topk(
                 candidate_keys,
                 candidate_indices,
@@ -1434,7 +1434,7 @@ constexpr const char* kDeepSelectTopkSource = R"TI_METAL(
         }
 
         const uint block = state[7];
-        const uint index = block * TYLOINFER_DEEPSELECT_THREADS + tid;
+        const uint index = block * MFQ_DEEPSELECT_THREADS + tid;
         const bool in_range = index < active;
         const uint key = in_range
             ? mfq_deepselect_ordered_float(x[input_base + index])
@@ -1448,14 +1448,14 @@ constexpr const char* kDeepSelectTopkSource = R"TI_METAL(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (simd_group == 0u) {
-            const uint count = lane < TYLOINFER_DEEPSELECT_SIMD_GROUPS
+            const uint count = lane < MFQ_DEEPSELECT_SIMD_GROUPS
                 ? group_counts[lane]
                 : 0u;
             const uint offset = metal::simd_prefix_exclusive_sum(count);
-            if (lane < TYLOINFER_DEEPSELECT_SIMD_GROUPS) {
+            if (lane < MFQ_DEEPSELECT_SIMD_GROUPS) {
                 group_counts[lane] = offset;
             }
-            if (lane == TYLOINFER_DEEPSELECT_SIMD_GROUPS - 1u) {
+            if (lane == MFQ_DEEPSELECT_SIMD_GROUPS - 1u) {
                 state[4] = state[0];
                 state[5] = offset + count;
             }
@@ -1479,7 +1479,7 @@ constexpr const char* kDeepSelectTopkSource = R"TI_METAL(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    if (state[0] > TYLOINFER_DEEPSELECT_TOPK) {
+    if (state[0] > MFQ_DEEPSELECT_TOPK) {
         mfq_deepselect_compact_topk(
             candidate_keys,
             candidate_indices,
@@ -1492,8 +1492,8 @@ constexpr const char* kDeepSelectTopkSource = R"TI_METAL(
             lane);
     }
     for (uint position = tid;
-         position < TYLOINFER_DEEPSELECT_TOPK;
-         position += TYLOINFER_DEEPSELECT_THREADS) {
+         position < MFQ_DEEPSELECT_TOPK;
+         position += MFQ_DEEPSELECT_THREADS) {
         out[output_base + position] = int(candidate_indices[position]);
     }
 )TI_METAL";

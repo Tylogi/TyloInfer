@@ -7,16 +7,16 @@
 namespace tyloi::state {
 
 struct RecurrentView {
-    Tensor& convolution;
-    Tensor& recurrent;
+    tensor::Tensor& convolution;
+    tensor::Tensor& recurrent;
     bool transposed;
-    Tensor& decode_workspace;
+    tensor::Tensor& decode_workspace;
 };
 
 class Recurrent {
   public:
     struct State {
-        ::tyloi::Tensor convolution, recurrent;
+        tensor::Tensor convolution, recurrent;
         bool transposed = true;
 
         bool defined() const noexcept { return convolution.defined() && recurrent.defined(); }
@@ -35,8 +35,8 @@ class Recurrent {
 
     State& view() noexcept { return state_; }
     const State& view() const noexcept { return state_; }
-    Tensor& decode_workspace() noexcept { return decode_workspace_; }
-    const Tensor& decode_workspace() const noexcept { return decode_workspace_; }
+    tensor::Tensor& decode_workspace() noexcept { return decode_workspace_; }
+    const tensor::Tensor& decode_workspace() const noexcept { return decode_workspace_; }
     RecurrentView decode_view() noexcept {
         return {state_.convolution, state_.recurrent, state_.transposed, decode_workspace_};
     }
@@ -61,7 +61,7 @@ class Recurrent {
     void copy(const State& source);
 
     State state_, saved_;
-    Tensor decode_workspace_;
+    tensor::Tensor decode_workspace_;
     int64_t start_ = -1;
     int64_t confirmed_ = 0;
     int64_t tokens_ = 0;

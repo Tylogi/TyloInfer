@@ -221,12 +221,6 @@ Tensor reduce_cuda(
         reduction_type(source.scalar_type(), operation)));
     const auto outer = output.numel();
     const auto stream = current_stream(source.get_device()).stream();
-    bool row_mean_enabled = true;
-    if (source.scalar_type() == kFloat32) {
-        const char* value =
-            std::getenv("TYLOINFER_DISABLE_NATIVE_PARALLEL_F32_MEAN");
-        row_mean_enabled = value == nullptr || value[0] != '1';
-    }
     if (operation == 1 &&
         (source.scalar_type() == kFloat32 ||
          source.scalar_type() == kFloat16 ||
@@ -234,8 +228,7 @@ Tensor reduce_cuda(
         source.is_contiguous() &&
         selected + 1 == static_cast<std::size_t>(source.dim()) &&
         outer > 0 &&
-        outer <= std::numeric_limits<unsigned int>::max() &&
-        row_mean_enabled) {
+        outer <= std::numeric_limits<unsigned int>::max()) {
         if (source.scalar_type() == kFloat32) {
             launch_row_mean(
                 source.data_ptr<float>(), output.data_ptr<float>(),

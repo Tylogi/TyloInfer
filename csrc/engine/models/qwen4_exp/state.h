@@ -27,7 +27,7 @@ class DecodeGraph {
     virtual void release() = 0;
     virtual bool commit_recorded(std::int64_t) { return false; }
     virtual tyloi::engine::Metrics metrics() const = 0;
-    virtual std::vector<Tensor> storage() const = 0;
+    virtual std::vector<tensor::Tensor> storage() const = 0;
 };
 
 // Per-request recurrent and attention storage for one shared layer.
@@ -41,7 +41,7 @@ struct LayerState {
     void reset(const Layer& layer);
     void commit(const Layer& layer);
     void rollback(const Layer& layer, std::int64_t keep, bool recorded_committed = false);
-    std::vector<::tyloi::Tensor*> graph_state(const Layer& layer);
+    std::vector<tensor::Tensor*> graph_state(const Layer& layer);
 };
 
 tyloi::models::qwen4_exp::LayerSnapshot capture_layer_session(const Layer& layer, const LayerState& state,
@@ -53,8 +53,8 @@ void stage_layer_session(const Layer&, LayerState&, const tyloi::models::qwen4_e
                          std::int64_t position);
 std::size_t layer_session_growth(const Layer&, const LayerState&, const tyloi::models::qwen4_exp::LayerSnapshot&,
                                  std::int64_t position);
-void stage_session_tensor(::tyloi::Tensor&, const ::tyloi::Tensor&, tyloi::Device);
-void add_session_growth(std::vector<std::pair<tyloi::Device, std::size_t>>&, tyloi::Device, std::size_t);
+void stage_session_tensor(tensor::Tensor&, const tensor::Tensor&, tensor::Device);
+void add_session_growth(std::vector<std::pair<tensor::Device, std::size_t>>&, tensor::Device, std::size_t);
 
 // One request owns its layer caches, decode graph, positions and journal.
 class State : public tyloi::models::State {
@@ -69,7 +69,7 @@ class State : public tyloi::models::State {
     std::string session_cache_key() const override;
 
     void preallocate() override {}
-    std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override { return {}; }
+    std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const override { return {}; }
     void reset(std::int64_t batch) override;
     void reset(std::int64_t batch, bool retain_batch_storage);
     void release_graphs() override;
@@ -78,19 +78,20 @@ class State : public tyloi::models::State {
     bool tree_pending() const noexcept override { return !tree_parents.empty(); }
     void resolve_tree(int node) override;
     bool supports_tree(std::int64_t rows) const noexcept;
-    std::vector<std::pair<Device, std::size_t>> tree_growth(std::int64_t rows) const;
+    std::vector<std::pair<tensor::Device, std::size_t>> tree_growth(std::int64_t rows) const;
     std::int64_t confirmed_prefix() const noexcept override { return speculative_confirmed; }
     tyloi::engine::Metrics metrics() const override;
     void advance(std::int64_t tokens) noexcept override { cache_pos += tokens; }
     void set_position_delta(std::int64_t delta) noexcept override { decode_position_delta = delta; }
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(const tyloi::models::Input&,
-                                                              const tyloi::models::ForwardOptions&) const override;
-    std::vector<std::pair<Device, std::size_t>> batch_growth(std::int64_t tokens) const;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const tyloi::models::Input&,
+                                                               const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> batch_growth(std::int64_t tokens) const;
     engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override;
-    std::optional<std::size_t> verification_workspace_bytes(Device device, std::int64_t maximum_width) const override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> graph_exit_growth() const override;
-    std::vector<::tyloi::Tensor> storage() const override;
-    std::vector<tyloi::Tensor*> graph_state() override;
+    std::optional<std::size_t> verification_workspace_bytes(tensor::Device device,
+                                                            std::int64_t maximum_width) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> graph_exit_growth() const override;
+    std::vector<tensor::Tensor> storage() const override;
+    std::vector<tensor::Tensor*> graph_state() override;
 
     bool supports_text_session_state() const override;
     bool supports_paged_text_session_state() const override;
@@ -110,7 +111,7 @@ class State : public tyloi::models::State {
         return speculative_prefix_retention && accepted >= 0;
     }
     void begin_forward();
-    void finish_forward(const ::tyloi::Tensor& full_positions, std::int64_t batch, std::int64_t tokens);
+    void finish_forward(const tensor::Tensor& full_positions, std::int64_t batch, std::int64_t tokens);
 
     std::int64_t cache_pos = 0;
     std::int64_t decode_position_delta = 0;
@@ -120,7 +121,7 @@ class State : public tyloi::models::State {
     std::int64_t speculative_confirmed = 0;
     bool speculative_suffix_forward = false;
     bool speculative_suffix_journal = false;
-    ::tyloi::Tensor positions;
+    tensor::Tensor positions;
     tyloi::cache::Media images;
     std::vector<std::unique_ptr<LayerState>> layers;
     std::unique_ptr<DecodeGraph> graph_registry;
@@ -130,9 +131,9 @@ class State : public tyloi::models::State {
 
   private:
     TextSessionState capture_session(const std::vector<std::int64_t>& tokens, bool host) const;
-    std::vector<std::pair<Device, std::size_t>> plan_growth(std::int64_t input_batch, std::int64_t tokens,
-                                                            const tyloi::models::Input&,
-                                                            const tyloi::models::ForwardOptions&) const;
+    std::vector<std::pair<tensor::Device, std::size_t>> plan_growth(std::int64_t input_batch, std::int64_t tokens,
+                                                                    const tyloi::models::Input&,
+                                                                    const tyloi::models::ForwardOptions&) const;
     friend tyloi::models::SnapshotSize snapshot_size(const State&, const tyloi::models::Mtp*);
     const Model& model_;
 };

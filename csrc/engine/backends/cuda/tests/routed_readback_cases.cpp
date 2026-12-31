@@ -17,10 +17,6 @@
 #include <stdexcept>
 #include <vector>
 
-#include <algorithm>
-#include <array>
-#include <iostream>
-#include <stdexcept>
 
 namespace tyloi::cuda::test {
 
@@ -28,7 +24,8 @@ void verify_routed_readback(Executor& executor) {
     auto& pool = executor.route_readbacks();
     pool.clear();
     const auto stream = current_stream();
-    const auto options = TensorOptions{}.device(Device(kCUDA, stream.device_index())).dtype(kInt32);
+    const auto options =
+        tensor::TensorOptions{}.device(tensor::Device(tensor::kCUDA, stream.device_index())).dtype(tensor::kInt32);
     const std::vector<std::int32_t> selected{0, 7, 2, 7, 4, 1};
     auto ids = cuda::tensor(selected, options).reshape({3, 2});
     const auto require = [](bool value, const char* message) {
@@ -59,20 +56,20 @@ void verify_routed_readback(Executor& executor) {
     require(reused.get() == identity, "eager route consumers did not reuse the common packet");
     auto indices = reused->host_indices(selected.size());
     std::copy(selected.begin(), selected.end(), indices.data_ptr<std::int64_t>());
-    auto target = cuda::empty({static_cast<std::int64_t>(selected.size())}, options.dtype(kInt64));
+    auto target = cuda::empty({static_cast<std::int64_t>(selected.size())}, options.dtype(tensor::kInt64));
     reused->begin_use();
     auto values = indices.select(0, 0);
     cuda::copy_into(target, values, true);
     reused->record_use();
     reused.reset();
     auto after_upload = pool.acquire(stream);
-    after_upload->submit(ids.to(kInt64));
+    after_upload->submit(ids.to(tensor::kInt64));
     after_upload->wait();
     const auto copied = target.cpu();
     for (std::size_t i = 0; i < selected.size(); ++i)
         require(copied.data_ptr<std::int64_t>()[i] == selected[i], "route index upload outlived its staging lease");
     const auto wide = after_upload->host_ids();
-    require(wide.scalar_type() == kInt64 && wide.data_ptr<std::int64_t>()[0] == 5,
+    require(wide.scalar_type() == tensor::kInt64 && wide.data_ptr<std::int64_t>()[0] == 5,
             "I64 routes did not share the common readback");
 
     // Order the producer explicitly before another stream consumes its view.
@@ -92,7 +89,7 @@ void verify_routed_readback(Executor& executor) {
     auto empty = pool.acquire(stream);
     empty->submit(cuda::empty({0, 2}, options));
     empty->wait();
-    require(empty->host_ids().sizes() == IntArrayRef({0, 2}) && empty->host_ids().numel() == 0,
+    require(empty->host_ids().sizes() == tensor::IntArrayRef({0, 2}) && empty->host_ids().numel() == 0,
             "empty route submission lost its shape");
     std::weak_ptr<RouteReadback> lifetime = empty;
     auto retained = empty->host_ids();
@@ -110,7 +107,7 @@ void verify_routed_readback(Executor& executor) {
     const StreamGuard graph_guard(graph_stream);
     const auto context = default_context(graph_stream.device_index());
     const auto math_resources = executor.tq()->get(graph_stream.device_index());
-    require(!executor.prepare_routed_graph(Device(kCUDA, graph_stream.device_index())) &&
+    require(!executor.prepare_routed_graph(tensor::Device(tensor::kCUDA, graph_stream.device_index())) &&
                 !context->has_graph_pool(graph_stream.stream()),
             "operator resources retained a graph allocator pool");
     auto primary = std::make_unique<DecodeWindow>(graph_stream.stream());

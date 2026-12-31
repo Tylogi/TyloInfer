@@ -13,23 +13,24 @@ namespace tyloi::cuda::test::attention_window {
 
 namespace tb = ::tyloi::cuda;
 
-inline DenseTensor data(std::vector<int64_t> shape, int salt, float scale = .03f) {
+inline tensor::DenseTensor data(std::vector<int64_t> shape, int salt, float scale = .03f) {
     int64_t n = 1;
     for (auto dim : shape)
         n *= dim;
     std::vector<float> values(n);
     for (int64_t i = 0; i < n; ++i)
         values[i] = std::sin(float(i) * .173f + salt) * scale;
-    return tb::tensor(values).reshape(shape).to(tyloi::kFloat16).to(tyloi::kCUDA);
+    return tb::tensor(values).reshape(shape).to(tensor::kFloat16).to(tensor::kCUDA);
 }
-inline tyloi::Tensor linear(int in, int out, int salt) { return data({out, in}, salt); }
-inline void equal(const DenseTensor& a, const DenseTensor& b, const char* label, float tolerance = 2e-4f,
-                  float relative = 5e-3f) {
+inline tensor::Tensor linear(int in, int out, int salt) { return data({out, in}, salt); }
+inline void equal(const tensor::DenseTensor& a, const tensor::DenseTensor& b, const char* label,
+                  float tolerance = 2e-4f, float relative = 5e-3f) {
     if (a.defined() != b.defined())
         throw std::runtime_error(std::string(label) + " presence mismatch");
     if (!a.defined())
         return;
-    auto x = a.contiguous().to(tyloi::kCPU).to(tyloi::kFloat32), y = b.contiguous().to(tyloi::kCPU).to(tyloi::kFloat32);
+    auto x = a.contiguous().to(tensor::kCPU).to(tensor::kFloat32),
+         y = b.contiguous().to(tensor::kCPU).to(tensor::kFloat32);
     if (x.sizes() != y.sizes())
         throw std::runtime_error(std::string(label) + " shape mismatch");
     for (int64_t i = 0; i < x.numel(); ++i)
@@ -40,11 +41,11 @@ inline void equal(const DenseTensor& a, const DenseTensor& b, const char* label,
                                      " expected=" + std::to_string(y.data_ptr<float>()[i]));
 }
 struct Cell {
-    DenseTensor x, pos, output;
+    tensor::DenseTensor x, pos, output;
     DecodeWindow window;
     Cell(int t, int width) : window(mfq_current_cuda_stream()) {
         x = data({1, t, width}, 0);
-        pos = tb::zeros({t}, x.options().dtype(tyloi::kInt64));
+        pos = tb::zeros({t}, x.options().dtype(tensor::kInt64));
     }
 };
 } // namespace tyloi::cuda::test::attention_window

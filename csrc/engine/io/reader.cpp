@@ -37,8 +37,7 @@
 #endif
 #endif
 
-namespace tyloi {
-namespace file_read_detail {
+namespace tyloi::io {
 bool is_quota_error(const std::error_code& error) noexcept {
 #if defined(_WIN32)
     if (error.category() != std::system_category())
@@ -98,7 +97,6 @@ std::size_t CachedQuotaRead::read(void* original, std::uint64_t offset, void* de
     return done;
 }
 #endif
-} // namespace file_read_detail
 namespace {
 std::size_t direct_chunk_limit(std::size_t alignment) {
     return std::max<std::size_t>(1, (1u << 20) / alignment) * alignment;
@@ -117,7 +115,7 @@ void report_direct_chunking(std::size_t bytes, std::size_t limit) {
 void copy_read_buffer(void* destination, const void* source, std::size_t bytes) {
     // Large packed fields are normally consumed by a later DMA. Avoid
     // write-allocating medium fields while preserving independent I/O workers.
-    copy_host_range({destination, source, bytes});
+    memory::copy_host_range({destination, source, bytes});
     static std::atomic<bool> reported{false};
     if (bytes >= (256u << 10) && bytes < (2u << 20) && !reported.load(std::memory_order_relaxed) &&
         !reported.exchange(true, std::memory_order_relaxed))
@@ -125,15 +123,6 @@ void copy_read_buffer(void* destination, const void* source, std::size_t bytes) 
                      bytes);
 }
 } // namespace
-
-FileReadMode model_file_read_mode() {
-    const char* value = std::getenv("TYLOINFER_MODEL_FILE_IO");
-    if (!value || !*value || std::strcmp(value, "buffered") == 0)
-        return FileReadMode::Buffered;
-    if (std::strcmp(value, "direct") == 0)
-        return FileReadMode::Direct;
-    throw std::invalid_argument("TYLOINFER_MODEL_FILE_IO must be buffered or direct");
-}
 
 const char* file_read_mode_name(FileReadMode mode) noexcept {
     return mode == FileReadMode::Direct ? "direct" : "buffered";
@@ -149,7 +138,7 @@ struct FileRangeReader::Impl {
     mutable std::atomic<std::uint64_t> quota_recovery_calls{0}, quota_recovery_bytes{0};
 #if defined(_WIN32)
     HANDLE handle = INVALID_HANDLE_VALUE;
-    mutable file_read_detail::CachedQuotaRead quota_recovery;
+    mutable CachedQuotaRead quota_recovery;
 #else
     int handle = -1;
 #endif
@@ -307,9 +296,9 @@ struct FileRangeReader::Impl {
             GetSystemInfo(&info);
             return std::size_t(info.dwPageSize);
         }();
-        return file_read_detail::read_with_quota_retry(
+        return read_with_quota_retry(
             bytes, alignment, page_bytes,
-            [&](std::size_t done, std::size_t count) -> file_read_detail::ReadAttempt {
+            [&](std::size_t done, std::size_t count) -> ReadAttempt {
                 OVERLAPPED request{};
                 const auto position = offset + done;
                 request.Offset = static_cast<DWORD>(position);
@@ -325,7 +314,7 @@ struct FileRangeReader::Impl {
                     throw std::system_error(GetLastError(), std::system_category(), "complete model-file read");
                 return {actual, {}};
             },
-            file_read_detail::is_quota_error,
+            is_quota_error,
             [&](std::size_t done, std::size_t count, const std::error_code&) {
                 quota_recovery_calls.fetch_add(1, std::memory_order_relaxed);
                 const auto actual =
@@ -346,7 +335,7 @@ struct FileRangeReader::Impl {
 #if defined(_WIN32)
     struct BufferedRange {
         const Impl* owner;
-        ReadSpan span;
+        encoding::ReadSpan span;
     };
     static BOOL complete_buffered(HANDLE handle, OVERLAPPED* request, DWORD* actual, bool pending) noexcept {
         unsigned spins = 0;
@@ -421,7 +410,7 @@ struct FileRangeReader::Impl {
                         throw std::runtime_error("model file truncated during buffered batch read");
                     owner->logical.fetch_add(actual, std::memory_order_relaxed);
                 };
-                file_read_detail::submit_file_read_wave(
+                submit_file_read_wave(
                     requests.count, serial_quota,
                     [&](std::size_t i) -> std::error_code {
                         const auto* owner = requests.owners[i];
@@ -454,7 +443,7 @@ struct FileRangeReader::Impl {
                         finish_request(
                             i, requests.owners[i]->transfer(offset, requests.destinations[i], requests.bytes[i]));
                     },
-                    file_read_detail::is_quota_error);
+                    is_quota_error);
             }
         } catch (...) {
             for (const auto& [owner, interval] : times)
@@ -466,15 +455,6 @@ struct FileRangeReader::Impl {
             owner->nanos.fetch_add(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(interval.second - interval.first).count(),
                 std::memory_order_relaxed);
-        if (times.size() > 1)
-            if (const auto* option = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); option && option[0] == '1') {
-                static std::atomic<bool> reported{false};
-                if (!reported.exchange(true, std::memory_order_relaxed))
-                    std::fprintf(stderr,
-                                 "native_file_read_many actual_match=1 files=%zu ranges=%zu bounded_queue=64 "
-                                 "completion_poll=1\n",
-                                 times.size(), range_count);
-            }
     }
     static void buffered_reads(const std::vector<BufferedRange>& ranges) {
         // Native submission itself is serial CPU work. Keep small queues on
@@ -487,22 +467,11 @@ struct FileRangeReader::Impl {
         }
         // Joining nested workers from Windows thread-local teardown can
         // deadlock while the thread is exiting. The queue owns this pool.
-        static HostParallelPool submissions({}, false);
-        const auto caller = std::this_thread::get_id();
-        std::atomic<unsigned> assisted{0};
+        static memory::HostParallelPool submissions({}, false);
         submissions.run(0, static_cast<std::int64_t>(ranges.size()),
                         std::int64_t((ranges.size() + threads - 1) / threads), threads, [&](auto first, auto end) {
-                            if (std::this_thread::get_id() != caller)
-                                assisted.fetch_add(1, std::memory_order_relaxed);
                             buffered_read_queue(ranges.data() + first, static_cast<std::size_t>(end - first));
                         });
-        if (assisted.load(std::memory_order_relaxed))
-            if (const auto* option = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); option && option[0] == '1') {
-                static std::atomic<bool> reported{false};
-                if (!reported.exchange(true, std::memory_order_relaxed))
-                    std::fprintf(stderr, "native_file_read_submit_parallel actual_match=1 ranges=%zu threads=%d\n",
-                                 ranges.size(), threads);
-            }
     }
 
 #endif
@@ -566,7 +535,7 @@ FileRangeReader::FileRangeReader(const std::filesystem::path& path, FileReadMode
 FileRangeReader::~FileRangeReader() = default;
 std::size_t FileRangeReader::alignment() const noexcept { return impl_->alignment; }
 
-void FileRangeReader::read_contiguous(const std::vector<ReadSpan>& spans) const {
+void FileRangeReader::read_contiguous(const std::vector<encoding::ReadSpan>& spans) const {
     if (spans.empty())
         return;
     const auto offset = spans.front().offset;
@@ -828,7 +797,7 @@ void FileRangeReader::read_many(const std::vector<FileReadRange>& ranges) {
 #endif
     // Direct I/O keeps its alignment/staging rules; portable buffered readers
     // retain positional semantics without sharing a mutable file cursor.
-    std::map<const FileRangeReader*, std::vector<ReadSpan>> groups;
+    std::map<const FileRangeReader*, std::vector<encoding::ReadSpan>> groups;
     for (const auto& range : ranges)
         groups[range.reader.get()].push_back(range.span);
     for (const auto& [reader, spans] : groups)
@@ -836,7 +805,7 @@ void FileRangeReader::read_many(const std::vector<FileReadRange>& ranges) {
 }
 
 std::uint64_t FileRangeReader::size() const noexcept { return impl_->size; }
-void FileRangeReader::read_batch(const std::vector<ReadSpan>& spans) const {
+void FileRangeReader::read_batch(const std::vector<encoding::ReadSpan>& spans) const {
     for (const auto& span : spans) {
         if (span.offset > impl_->size || span.size > impl_->size - span.offset)
             throw std::out_of_range("batched model-file range is out of bounds");
@@ -991,7 +960,7 @@ void FileRangeReader::read_batch(const std::vector<ReadSpan>& spans) const {
                 if (actual < request->prefix + request->bytes)
                     throw std::runtime_error("model file truncated during batch read");
             };
-            file_read_detail::submit_file_read_wave(
+            submit_file_read_wave(
                 count, serial_quota,
                 [&](std::size_t i) -> std::error_code {
                     auto& request = requests[i];
@@ -1022,7 +991,7 @@ void FileRangeReader::read_batch(const std::vector<ReadSpan>& spans) const {
                         std::uint64_t(request->native.Offset) | (std::uint64_t(request->native.OffsetHigh) << 32);
                     finish_request(i, impl_->transfer(offset, request->storage, request->allocation));
                 },
-                file_read_detail::is_quota_error);
+                is_quota_error);
             for (std::size_t i = 0; i < count; ++i) {
                 auto& request = requests[i];
                 if (!request->aligned_target)
@@ -1168,7 +1137,7 @@ void FileRangeReader::read_batch(const std::vector<ReadSpan>& spans) const {
 #endif
 }
 
-void FileRangeReader::read_coalesced(const std::vector<ReadSpan>& spans) const {
+void FileRangeReader::read_coalesced(const std::vector<encoding::ReadSpan>& spans) const {
     struct Interval {
         std::uint64_t first, last;
     };
@@ -1253,9 +1222,9 @@ void FileRangeReader::read_coalesced(const std::vector<ReadSpan>& spans) const {
         Impl::Slab slab;
         ~Buffer() { owner.return_staging(slab); }
     } storage{*impl_, impl_->borrow_staging(bytes)};
-    std::vector<ReadSpan> reads;
+    std::vector<encoding::ReadSpan> reads;
     reads.reserve(merged.size());
-    std::vector<ReadSpan> operations;
+    std::vector<encoding::ReadSpan> operations;
     operations.reserve(merged.size() + 1);
     std::size_t offset = 0;
     for (const auto interval : merged) {
@@ -1304,7 +1273,7 @@ AsyncRangeReader::AsyncRangeReader(const std::filesystem::path& path, FileReadMo
     : impl_(std::make_unique<Impl>(path, mode)) {}
 AsyncRangeReader::~AsyncRangeReader() = default;
 
-void AsyncRangeReader::read(const std::vector<ReadSpan>& spans) const {
+void AsyncRangeReader::read(const std::vector<encoding::ReadSpan>& spans) const {
     // Coalescing uses the file reader's aligned pool. Its direct-I/O requests
     // can fill that storage in place, followed by one scatter to the fields.
     impl_->file.read_coalesced(spans);
@@ -1318,4 +1287,4 @@ FileReadStats AsyncRangeReader::stats() const noexcept {
     result.logical_bytes = impl_->logical.load(std::memory_order_relaxed);
     return result;
 }
-} // namespace tyloi
+} // namespace tyloi::io

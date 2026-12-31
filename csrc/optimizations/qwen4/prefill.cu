@@ -1,5 +1,4 @@
 #include "plugins/cuda/qwen4/prefill.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_fp16.h>
 
 namespace tyloi::optimizations::qwen4 {
@@ -72,10 +71,6 @@ bool tq_prefill_f32_cuda(const void* decoded_half, const float* input, float* pa
         static_cast<const __half*>(decoded_half), input, partial, rows, tokens, columns);
     ordered_sum<<<(rows * tokens + 255) / 256, 256, 0, stream>>>(partial, output, rows * tokens, columns / 128, rows,
                                                                  output_stride);
-    if (cuda::dispatch_trace::enabled())
-        cuda::dispatch_trace::record(
-            stream, "qwen4_package_tq_prefill_f32", reinterpret_cast<const void*>(tiled_partials<128, 64, 16, 128, 16>),
-            "M=128 N=" + std::to_string(rows) + " K=" + std::to_string(columns) + " split=128 ordered=1");
     return true;
 }
 } // namespace tyloi::optimizations::qwen4

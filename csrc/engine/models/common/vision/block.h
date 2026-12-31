@@ -12,17 +12,17 @@ namespace tyloi::models::vision {
 // SigLIP and RADIO load Q/K/V differently but execute the same pre-norm block.
 struct PreNormBlock {
     weights::BiasWeight query, key, value, output, fc1, fc2;
-    Tensor norm1_weight, norm1_bias, norm2_weight, norm2_bias;
+    tensor::Tensor norm1_weight, norm1_bias, norm2_weight, norm2_bias;
     int64_t heads = 0, head_dim = 0;
     double layer_norm_eps = 1e-6;
     bool approximate_gelu = false;
 
-    Tensor forward(const Tensor& input, const Tensor& mask = {}) const {
+    tensor::Tensor forward(const tensor::Tensor& input, const tensor::Tensor& mask = {}) const {
         if (heads <= 0 || head_dim <= 0)
             throw std::runtime_error("vision block head geometry is invalid");
         const auto batch = input.size(0), tokens = input.size(1);
         const auto dtype = input.scalar_type();
-        const auto norm = [&](const Tensor& x, const Tensor& weight, const Tensor& bias) {
+        const auto norm = [&](const tensor::Tensor& x, const tensor::Tensor& weight, const tensor::Tensor& bias) {
             return ops::contiguous(
                 ops::cast(ops::layer_norm(x, ops::cast(weight, dtype), ops::cast(bias, dtype), layer_norm_eps), dtype));
         };

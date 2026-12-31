@@ -112,12 +112,12 @@ void Collectives::configure(const std::vector<int>& requested_devices, bool allo
     communicators_.resize(devices_.size(), nullptr);
     TYLOINFER_NCCL_CHECK(ncclCommInitAll(communicators_.data(), static_cast<int>(devices_.size()), devices_.data()));
     // Warm both directions before graph capture triggers NCCL's lazy setup.
-    std::vector<::tyloi::DenseTensor> p2p_warmup_buffers;
+    std::vector<tensor::DenseTensor> p2p_warmup_buffers;
     p2p_warmup_buffers.reserve(devices_.size());
     for (const int device : devices_) {
         MfqCudaGuard guard(device);
         p2p_warmup_buffers.push_back(::tyloi::cuda::empty(
-            {1}, ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, device)).dtype(::tyloi::kUInt8)));
+            {1}, tensor::TensorOptions().device(tensor::Device(tensor::kCUDA, device)).dtype(tensor::kUInt8)));
     }
     for (size_t peer = 1; peer < devices_.size(); ++peer) {
         TYLOINFER_NCCL_CHECK(ncclGroupStart());
@@ -139,7 +139,7 @@ void Collectives::configure(const std::vector<int>& requested_devices, bool allo
 #endif
 }
 
-::tyloi::DenseTensor Collectives::copy(::tyloi::DenseTensor value, int device, ::tyloi::DenseTensor reusable) {
+tensor::DenseTensor Collectives::copy(tensor::DenseTensor value, int device, tensor::DenseTensor reusable) {
     if (value.is_cuda() && value.get_device() == device) {
         return ::tyloi::cuda::contiguous(value);
     }
@@ -152,7 +152,7 @@ void Collectives::configure(const std::vector<int>& requested_devices, bool allo
         if (reusable_matches())
             return reusable;
         MfqCudaGuard destination_guard(device);
-        return ::tyloi::cuda::empty(value.sizes(), value.options().device(::tyloi::Device(::tyloi::kCUDA, device)));
+        return ::tyloi::cuda::empty(value.sizes(), value.options().device(tensor::Device(tensor::kCUDA, device)));
     };
     if (value.numel() == 0) {
         return destination_tensor();
@@ -221,11 +221,11 @@ void Collectives::configure(const std::vector<int>& requested_devices, bool allo
         ::tyloi::cuda::copy_into(reusable, value);
         return reusable;
     }
-    return ::tyloi::cuda::contiguous(::tyloi::cuda::copy(value, ::tyloi::Device(::tyloi::kCUDA, device)));
+    return ::tyloi::cuda::contiguous(::tyloi::cuda::copy(value, tensor::Device(tensor::kCUDA, device)));
 }
 
-::tyloi::DenseTensor Collectives::sum(std::vector<::tyloi::DenseTensor> outputs, int primary, bool reduce_to_primary,
-                                      bool allow_fp16) {
+tensor::DenseTensor Collectives::sum(std::vector<tensor::DenseTensor> outputs, int primary, bool reduce_to_primary,
+                                     bool allow_fp16) {
     if (outputs.empty()) {
         throw std::runtime_error("cannot reduce an empty model-parallel output");
     }
@@ -238,7 +238,7 @@ void Collectives::configure(const std::vector<int>& requested_devices, bool allo
         // A two-input FP16 sum has the same final FP16 rounding as the former
         // FP32 reduction, while avoiding both conversion passes.
         const bool fp16_reduce =
-            allow_fp16 && reduce_to_primary && outputs.size() == 2 && output_dtype == ::tyloi::kFloat16;
+            allow_fp16 && reduce_to_primary && outputs.size() == 2 && output_dtype == tensor::kFloat16;
         const auto primary_rank_it = std::find(runtime.devices_.begin(), runtime.devices_.end(), primary);
         if (primary_rank_it == runtime.devices_.end()) {
             throw std::runtime_error("model-parallel primary device is absent from NCCL ranks");
@@ -264,8 +264,8 @@ void Collectives::configure(const std::vector<int>& requested_devices, bool allo
                 MfqCudaStreamGuard stream_guard(communication);
                 auto& buffer = runtime.reduction_buffers_[index];
                 if (!buffer.defined() || buffer.sizes().vec() != shape || buffer.get_device() != device ||
-                    buffer.scalar_type() != ::tyloi::kFloat32) {
-                    buffer = ::tyloi::cuda::empty(shape, outputs[index].options().dtype(::tyloi::kFloat32));
+                    buffer.scalar_type() != tensor::kFloat32) {
+                    buffer = ::tyloi::cuda::empty(shape, outputs[index].options().dtype(tensor::kFloat32));
                 }
                 ::tyloi::cuda::copy_into(buffer, outputs[index]);
                 mfq_cuda_record_stream(outputs[index], communication);
@@ -289,7 +289,7 @@ void Collectives::configure(const std::vector<int>& requested_devices, bool allo
         }
         TYLOINFER_NCCL_CHECK(ncclGroupEnd());
 
-        ::tyloi::DenseTensor result;
+        tensor::DenseTensor result;
         for (size_t index = 0; index < outputs.size(); ++index) {
             MfqCudaGuard guard(runtime.devices_[index]);
             const auto communication = runtime.streams_[index];
@@ -313,9 +313,9 @@ void Collectives::configure(const std::vector<int>& requested_devices, bool allo
 #endif
     MfqCudaGuard primary_guard(primary);
     const auto output_dtype = outputs.front().scalar_type();
-    ::tyloi::DenseTensor reduced;
+    tensor::DenseTensor reduced;
     for (auto& output : outputs) {
-        auto partial = ::tyloi::cuda::cast(copy(output, primary), ::tyloi::kFloat32);
+        auto partial = ::tyloi::cuda::cast(copy(output, primary), tensor::kFloat32);
         if (!reduced.defined()) {
             reduced = std::move(partial);
         } else {

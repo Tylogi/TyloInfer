@@ -15,9 +15,9 @@ void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
-::tyloi::DenseTensor values(int rows, int columns, float phase = 0.f) {
-    auto result =
-        ::tyloi::cuda::empty({rows, columns}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+tyloi::tensor::DenseTensor values(int rows, int columns, float phase = 0.f) {
+    auto result = ::tyloi::cuda::empty(
+        {rows, columns}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (int64_t i = 0; i < result.numel(); ++i)
         result.data_ptr<float>()[i] = i / columns % 7 == 0 ? 0.f : .3f * std::sin(float(i) * .017f + phase);
     return result;
@@ -27,12 +27,13 @@ void check_cpu() {
     int cases = 0;
     for (int columns : {32, 96, 512, 1536})
         for (int rows : {1, 7, 33})
-            for (auto dtype : {::tyloi::kFloat32, ::tyloi::kFloat16, ::tyloi::kBFloat16}) {
+            for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16}) {
                 auto input = values(rows, columns).to(dtype);
-                auto reference = input.to(::tyloi::kFloat32);
+                auto reference = input.to(tyloi::tensor::kFloat32);
                 for (auto format : {GGML_TYPE_Q4_0, GGML_TYPE_Q8_0}) {
-                    auto expected = ::tyloi::cuda::empty({rows * int64_t(tyloi::gguf::row_bytes(format, columns))},
-                                                         input.options().dtype(::tyloi::kUInt8));
+                    auto expected =
+                        ::tyloi::cuda::empty({rows * int64_t(tyloi::encoding::ggml::row_bytes(format, columns))},
+                                             input.options().dtype(tyloi::tensor::kUInt8));
                     if (format == GGML_TYPE_Q4_0)
                         quantize_row_q4_0_ref(reference.data_ptr<float>(),
                                               static_cast<block_q4_0*>(expected.data_ptr()), int64_t(rows) * columns);
@@ -61,7 +62,7 @@ void check_gpu() {
     // Non-tile dimensions exercise padded columns, rows and segment boundaries.
     for (auto [columns, first_rows] : {std::pair{32, 1}, std::pair{544, 33}, std::pair{1536, 65}}) {
         const int pk = (columns + 511) / 512 * 512;
-        std::vector<::tyloi::DenseTensor> weights[2];
+        std::vector<tyloi::tensor::DenseTensor> weights[2];
         std::vector<int> rows;
         for (int segment = 0; segment < 3; ++segment) {
             const int n = first_rows + segment * 17, pn = (n + 31) / 32 * 32;
@@ -79,7 +80,7 @@ void check_gpu() {
                     q8[b].qs[j + 16] = int(q4[b].qs[j] >> 4) - 8;
                 }
             }
-            auto g4 = packed.to(::tyloi::kCUDA), g8 = expanded.to(::tyloi::kCUDA);
+            auto g4 = packed.to(tyloi::tensor::kCUDA), g8 = expanded.to(tyloi::tensor::kCUDA);
             auto t4 = ::tyloi::cuda::empty({int64_t(pn) * (pk / 32) * int64_t(sizeof(block_q4_0))}, g4.options());
             auto t8 = ::tyloi::cuda::empty({int64_t(pn) * (pk / 32) * int64_t(sizeof(block_q8_0))}, g8.options());
             df::q4_tile(g4.data_ptr(), t4.data_ptr(), n, columns, stream);
@@ -95,11 +96,11 @@ void check_gpu() {
         }
         for (int count : {1, 2, 3})
             for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 32}) {
-                auto input = values(tokens, columns, .7f).to(::tyloi::kCUDA);
+                auto input = values(tokens, columns, .7f).to(tyloi::tensor::kCUDA);
                 const int padded = (tokens + 7) / 8 * 8;
-                auto codes = ::tyloi::cuda::empty({int64_t(padded) * pk}, input.options().dtype(::tyloi::kUInt8));
+                auto codes = ::tyloi::cuda::empty({int64_t(padded) * pk}, input.options().dtype(tyloi::tensor::kUInt8));
                 auto scales = ::tyloi::cuda::empty({int64_t(padded) * (pk / 32)}, input.options());
-                std::vector<::tyloi::DenseTensor> outputs[2];
+                std::vector<tyloi::tensor::DenseTensor> outputs[2];
                 std::vector<df::Q8TiledMatrix> descriptors[2];
                 for (int mode = 0; mode < 2; ++mode)
                     for (int i = 0; i < count; ++i) {

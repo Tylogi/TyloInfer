@@ -44,7 +44,7 @@ class HfSafetensorStore {
     const HfSafetensorRecord& tensor(std::string_view name) const;
     const std::filesystem::path& shard_path(std::size_t shard) const;
 
-    void read_tensor(const HfSafetensorRecord& record, std::span<std::byte> destination) const;
+    void weights::read_tensor(const HfSafetensorRecord& record, std::span<std::byte> destination) const;
     void read_range(std::size_t shard, std::uint64_t offset, std::span<std::byte> destination) const;
     void readv_range(std::size_t shard, std::uint64_t offset, std::span<const std::span<std::byte>> destinations) const;
 

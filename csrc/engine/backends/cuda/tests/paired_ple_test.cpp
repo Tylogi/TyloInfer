@@ -13,23 +13,24 @@ void require(bool value, const char* message) {
     if (!value)
         throw std::runtime_error(message);
 }
-std::shared_ptr<TqRows> memory_rows(std::shared_ptr<Bytes> wire) {
-    return std::make_shared<TqRows>(wire->size(), [wire](std::uint64_t at, std::byte* out, std::size_t n) {
-        if (at > wire->size() || n > wire->size() - at)
-            throw std::out_of_range("fixture read");
-        std::memcpy(out, wire->data() + at, n);
-    });
+std::shared_ptr<tyloi::encoding::TqRows> memory_rows(std::shared_ptr<Bytes> wire) {
+    return std::make_shared<tyloi::encoding::TqRows>(wire->size(),
+                                                     [wire](std::uint64_t at, std::byte* out, std::size_t n) {
+                                                         if (at > wire->size() || n > wire->size() - at)
+                                                             throw std::out_of_range("fixture read");
+                                                         std::memcpy(out, wire->data() + at, n);
+                                                     });
 }
-std::vector<std::uint16_t> host(const Tensor& value) {
+std::vector<std::uint16_t> host(const tyloi::tensor::Tensor& value) {
     auto dense = value.dense().cpu().contiguous();
-    require(dense.scalar_type() == kFloat16, "PLE output must preserve FP16 decode");
+    require(dense.scalar_type() == tyloi::tensor::kFloat16, "PLE output must preserve FP16 decode");
     std::vector<std::uint16_t> out(dense.numel());
     std::memcpy(out.data(), dense.data_ptr(), out.size() * 2);
     return out;
 }
 using Results = std::vector<std::pair<std::string, std::vector<std::uint16_t>>>;
-Results exercise(const std::vector<std::shared_ptr<TqTable>>& tables, std::int64_t shard_rows,
-                 const std::vector<std::int64_t>& ids, Device device, bool native_paths = false) {
+Results exercise(const std::vector<std::shared_ptr<tyloi::encoding::TqTable>>& tables, std::int64_t shard_rows,
+                 const std::vector<std::int64_t>& ids, tyloi::tensor::Device device, bool native_paths = false) {
     Results result;
     const std::vector<std::int64_t> shape{std::int64_t(ids.size())};
     result.emplace_back("direct", host(cuda::tq::lookup_rows(tables, shard_rows, ids, device)));
@@ -45,7 +46,7 @@ Results exercise(const std::vector<std::shared_ptr<TqTable>>& tables, std::int64
         require(result.back().second == result.front().second, "PLE direct/staged/cache/prefetch mismatch");
     }
     if (native_paths) {
-        std::vector<Tensor> encoded;
+        std::vector<tyloi::tensor::Tensor> encoded;
         for (const auto& table : tables)
             encoded.emplace_back(std::make_shared<weights::Rows>(table));
         weights::RowReader native(weights::RowReader::source(std::move(encoded), shard_rows));
@@ -83,12 +84,13 @@ Results exercise(const std::vector<std::shared_ptr<TqTable>>& tables, std::int64
     }
     return result;
 }
-void synthetic(Device device) {
-    const test::packed_tq::Fixture a(8, 256, true, 5, 101), b(8, 256, true, 5, 217);
+void synthetic(tyloi::tensor::Device device) {
+    const test::PackedTqFixture a(8, 256, true, 5, 101), b(8, 256, true, 5, 217);
     auto aw = std::make_shared<Bytes>(a.wire()), bw = std::make_shared<Bytes>(b.wire());
     auto ar = memory_rows(aw), br = memory_rows(bw);
-    auto table = std::make_shared<TqTable>(std::vector{ar, br}, 128, 32, aw->size() + bw->size(),
-                                           std::vector<TqOrigin>{}, std::vector<std::size_t>{}, true);
+    auto table = std::make_shared<tyloi::encoding::TqTable>(std::vector{ar, br}, 128, 32, aw->size() + bw->size(),
+                                                            std::vector<tyloi::encoding::TqOrigin>{},
+                                                            std::vector<std::size_t>{}, true);
     require(table->paired_rows() && table->segment_end(0) == 16 && table->segment_end(1) == 32,
             "paired logical segment boundaries");
     require(table->physical_row(3) == 1 && table->column_offset(3) == 128 && table->column_offset(2) == 0,
@@ -97,9 +99,10 @@ void synthetic(Device device) {
     std::vector<std::int64_t> ids{63, 0, 1, 31, 32, 33, 15, 16, 17, 1, 0};
     for (int i = 0; i < 64; ++i)
         ids.push_back(i);
-    auto second = std::make_shared<TqTable>(std::vector{br, ar}, 128, 32, aw->size() + bw->size(),
-                                            std::vector<TqOrigin>{}, std::vector<std::size_t>{}, true);
-    const std::vector<std::shared_ptr<TqTable>> tables{table, second};
+    auto second = std::make_shared<tyloi::encoding::TqTable>(std::vector{br, ar}, 128, 32, aw->size() + bw->size(),
+                                                             std::vector<tyloi::encoding::TqOrigin>{},
+                                                             std::vector<std::size_t>{}, true);
+    const std::vector<std::shared_ptr<tyloi::encoding::TqTable>> tables{table, second};
     const auto expected = [&](const std::vector<std::int64_t>& selected) {
         std::vector<std::uint16_t> output;
         for (auto id : selected) {
@@ -155,10 +158,11 @@ void synthetic(Device device) {
     }
     require(rejected, "paired projection slice lost ring phase");
     for (bool columns : {false, true}) {
-        const test::packed_tq::Fixture fixture(8, 256, columns, 5, 311);
+        const test::PackedTqFixture fixture(8, 256, columns, 5, 311);
         auto wire = std::make_shared<Bytes>(fixture.wire());
-        auto ordinary = std::make_shared<TqTable>(std::vector{memory_rows(wire)}, 128, 8, wire->size(),
-                                                  std::vector<TqOrigin>{}, std::vector<std::size_t>{}, true);
+        auto ordinary = std::make_shared<tyloi::encoding::TqTable>(std::vector{memory_rows(wire)}, 128, 8, wire->size(),
+                                                                   std::vector<tyloi::encoding::TqOrigin>{},
+                                                                   std::vector<std::size_t>{}, true);
         require(!ordinary->paired_rows(), "ordinary padded table became paired");
         const std::vector<std::int64_t> selected{7, 0, 1, 2, 3, 4, 5, 6, 7, 1};
         const auto actual = exercise({ordinary}, 8, selected, device, true);

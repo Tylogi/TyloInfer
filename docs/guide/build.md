@@ -8,14 +8,14 @@ the [TypeScript Server](server.md) and `--runtime`.
 
 ## Quick start
 
-Install CMake 3.26 or newer, a C++ toolchain, Node.js (`^24.22.3 || >=26.13.1`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram.
+Install CMake 3.26 or newer, a C++ toolchain, Node.js (`>=24`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram. Set `VCPKG_ROOT` to a bootstrapped [vcpkg checkout](../design/grpc-architecture.md#83-phase-0-构建与验证) for the native gRPC dependencies.
 
 ```shell
 cd /path/to/TyloInfer
 
 # NVIDIA (Linux or Windows)
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target tyloi-host --parallel
+cmake --build build --target tyloi-host tyloi-engine --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
 node app/server/main.ts --web app/web/dist --models ./models \
@@ -31,7 +31,7 @@ make test engine                       # build and run the engine tests
 make build engine BUILD_DIR=build/native  # separate build directory
 ```
 
-For Linux HIP builds use the separate `tyloi-engine` target and executable.
+The experimental HIP backend has no standalone CLI.
 For CUDA and Metal, keep the `tyloi-engine` worker next to `tyloi-host`.
 
 On Apple silicon the target is `tyloi-host` and the binary lands in
@@ -39,7 +39,7 @@ On Apple silicon the target is `tyloi-host` and the binary lands in
 
 ```shell
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target tyloi-host --parallel
+cmake --build build --target tyloi-host tyloi-engine --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
 node app/server/main.ts --web app/web/dist --models ./models \
@@ -81,26 +81,11 @@ model.
 | `-DTYLOINFER_MLX_ROOT=PATH` | MLX C++ SDK root with `include/`, `lib/libmlx.dylib`, and `lib/mlx.metallib`. | MLX 0.32.4 built from source |
 | `-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON` | Build the bundled Metal libraries for packaging. | `OFF` |
 | `-DTYLOINFER_BUILD_TRANSPORT=ON/OFF` | Build the runtime transport component. | `ON` |
+| `-DTYLOINFER_BUILD_RPC=ON/OFF` | Build the gRPC Host and Worker when transport is enabled. | `ON` |
 | `-DBUILD_TESTING=OFF` | Skip the native test executables. | `ON` |
 
 CUDA architectures follow `CMAKE_CUDA_ARCHITECTURES`, for example
 `-DCMAKE_CUDA_ARCHITECTURES=90`.
-
-## Native format profiles
-
-The default build includes shared floating-point/FP8/MX operators and TQ.
-Legacy MFQ inference operators are kept under each backend's `ops/mfq/` and
-excluded from the ordinary build. Use a separate build directory for a
-compatibility runtime:
-
-```shell
-cmake -S csrc -B build/native-compat -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DTYLOINFER_ENABLE_MFQ_COMPAT=ON
-```
-
-Compatibility adds legacy NINT/NVQ/MFE/SQ inference; it does not add offline
-quantization or calibration. ROCm's existing model/format coverage is unchanged;
-this switch does not add a TQ HIP implementation.
 
 ## Output
 
@@ -127,7 +112,7 @@ from the frozen lockfile when needed.
 
 | Command | TypeScript action |
 | --- | --- |
-| `make check [ts\|cpp]` | Run `pnpm typecheck` and `pnpm lint` in `app/`. |
+| `make check [ts\|cpp]` | Run `pnpm check:types` and `pnpm lint`. |
 | `make lint [ts\|cpp]` | Run ESLint. |
 | `make format [ts\|cpp]` | Write all files matched by the app's Prettier script. Add `CHECK=1` (or `CHECK=true`) for a read-only check. |
 
@@ -142,10 +127,10 @@ make format ts CHECK=1
 make format ts
 ```
 
-One [strict TypeScript project](../../app/tsconfig.json) covers the server,
+One [strict TypeScript project](../../tsconfig.json) covers the server,
 desktop, plugins, shared code, Studio, tests and build scripts. The
-[Node build](../../app/build-node.ts) selects the Node entry points and
-their dependencies and emits them directly under `app/dist/`.
+[JS bundler](../../packaging/stages/build-js.ts) uses `esbuild` to bundle each
+Node and Electron entry point directly under `dist/`.
 
 [ESLint](../../app/eslint.config.mjs) uses the type-checked recommended rules
 from `typescript-eslint`, React Hooks, DOM and accessibility checks. The
@@ -156,9 +141,9 @@ Use `pnpm --dir app lint:fix <path-relative-to-app>` (for example
 `pnpm --dir app test:lint` to test the layer rule.
 
 ```sh
-pnpm --dir app typecheck
-pnpm --dir app lint
-pnpm --dir app test
+pnpm check:types
+pnpm lint
+pnpm test
 ```
 
 The app test command builds the plugin and runs lint, server, Studio, plugin and desktop tests.
@@ -221,7 +206,7 @@ output lists the backend that was selected.
 Run from the repository root.
 
 ```sh
-node packaging/staging/server.ts /absolute/staging/tyloinfer-server
+node packaging/stages/stage-runtime.ts server /absolute/staging/tyloinfer-server
 ```
 
 Staging copies Node from the running official distribution and requires its LICENSE. The destination must be named `tyloinfer-server`. Staging replaces that directory.
@@ -234,16 +219,16 @@ Electron packages Studio and Agent. Studio installers and portable
 artifacts go to `packaging/dist/` by default. Agent installers go to
 `packaging/dist/agent/`.
 
-Build helpers live in `packaging/lib/` and runtime staging scripts live in
-`packaging/staging/`. Platform icons, the macOS
+Platform helpers live in `packaging/platform/` and decoupled build stages live in
+`packaging/stages/` (`--stage all|js|native|runtime|desktop`). Platform icons, the macOS
 signing entitlements and the Windows installer template live in `packaging/macos/`
 and `packaging/windows/`. Build intermediates go under `packaging/build/` in
 `shared/`, `studio/` and `agent/`.
 
 Run `make package` for Studio or `make package agent` for Agent. Both reuse
-the native build by default. To start from scratch, run `make package -- --clean`
-or `make package agent -- --clean`. Only one release build can run per checkout
-because both products write to `app/dist` and the same native build directory.
+the native build by default. To start from scratch, run `make package CLEAN=1`
+or `make package agent CLEAN=1`. Only one release build can run per checkout
+because both products write to `dist/` and the same native build directory.
 
 Packaging checks the official Node distribution against [app/package.json](../../app/package.json) and verifies
 its license before compiling. It runs the product's test suites with
@@ -251,8 +236,8 @@ its license before compiling. It runs the product's test suites with
 selected from compiled imports and installed from the workspace lockfile.
 
 Electron sources live in `app/desktop/`. Packaging uses the JavaScript emitted
-to `app/dist/desktop/` by the app workspace's TypeScript build. For Studio
-development, start `pnpm --dir app dev:studio` and run `pnpm --dir app electron:studio`.
+to `dist/desktop/` by `packaging/stages/build-js.ts`. For Studio
+development, start `pnpm dev:studio` and run `pnpm dev:desktop`.
 
 Both desktop packages include the native host, engine and runtime libraries. Studio bundles the TypeScript Server, Node.js and the web UI.
 Agent runs the engine through DSH and the TyloInfer plugin.
@@ -351,8 +336,8 @@ Agent uses the same Core build prerequisites as Studio, including the
 CUDA Toolkit on Windows or the Metal toolchain on macOS.
 Both products require an official Node.js archive matching `app/package.json`, including its LICENSE.
 
-The Agent staging script (`packaging/staging/agent.ts`) deploys the locked DSH production dependencies and checks
-the bundled manifests before Electron assembles the installer.
+The Agent runtime stage (`packaging/stages/stage-runtime.ts agent`) installs the locked DSH production dependencies (with the privacy patch applied via `pnpm-workspace.yaml`) and verifies
+the staged runtime before Electron assembles the installer.
 
 Agent packages Electron, one Node runtime for DSH, the TyloInfer plugin with
 `shared/inference`, the native host, engine and platform
@@ -380,22 +365,7 @@ shard family.
 Install FFmpeg and ffprobe for media input. To bundle them for Studio and Agent, point `TYLOINFER_MEDIA_BIN` at a directory with both standalone executables and their `LICENSE.ffmpeg` notice. Otherwise both commands must be on the runtime PATH. The [voice component](../runtime/minicpmo45.md) uses ONNX Runtime through the app workspace.
 
 The package uses the [Apache 2.0 license](../../LICENSE). Third-party
-notices are in [NOTICE](../../NOTICE) and [LICENSES](../../LICENSES/).
-
-## Fit row residuals
-
-Build the optional native fitter with `make engine R=tyloi-fit-residual`. To generate a correction file and a runtime manifest for a GGUF tensor, run
-
-```sh
-build/tyloi-fit-residual --base base.gguf --tensor blk.0.ffn_up.weight \
-  --reference reference.gguf --format TQK6 --output up.bin --manifest residual.json
-```
-
-Use `--reference-tensor` when names differ. The fitter also reads little-endian, C-order
-float16, float32 and float64 NPY matrices. A runtime manifest requires a named GGUF base.
-An optional `--row-formats` JSON array selects TQ2_T, TQK4 through TQK7, TQP5 through TQP7
-or `null` per row. Use `--importance weights.npy` for weighting. The fitter keeps a
-correction only if it reduces the error.
+notices are in [NOTICE](../../NOTICE).
 
 ## Contributing
 

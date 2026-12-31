@@ -1,7 +1,8 @@
 #include "engine/engine.h"
 #include "engine/plugins/loader.h"
 #include "engine/scheduler/scheduler.h"
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
+#include "engine/models/prompt.h"
 #include "engine/generation/batch/batch.h"
 #include "engine/generation/batch/ops.h"
 #include "engine/generation/mtp/metrics.h"
@@ -10,8 +11,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <utility>
 
 #include "engine/metrics.h"
@@ -30,7 +33,8 @@
 #include "engine/models/prepare.h"
 #include "engine/models/source/model.h"
 #include "engine/scheduler/request.h"
-#include "engine/requests/processor.h"
+#include "engine/text/processor.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include <stdexcept>
 #include <type_traits>
 
@@ -40,10 +44,10 @@ std::vector<std::string> optimization_packages() { return plugins::loaded_packag
 
 inline Metrics resource_metrics(const Metrics& component_metrics, const Metrics& profile_metrics, Metrics memory,
                                 bool streamed_kv, const Metrics& batch_metrics, const Metrics& execution_metrics,
-                                const Metrics& predictor_metrics, const source::Source* source,
+                                const Metrics& predictor_metrics, const weights::Source* source,
                                 const weights::Memory& ledger, const Residency& weights, const state::Sessions& cache,
-                                const Budget& budget, std::span<const tyloi::Executor::Memory> devices, Device primary,
-                                bool online_budget_supported) {
+                                const Budget& budget, std::span<const tyloi::Executor::Memory> devices,
+                                tensor::Device primary, bool online_budget_supported) {
     Metrics metrics;
     metrics.insert(metrics.end(), component_metrics.begin(), component_metrics.end());
     auto experts = weights.metrics();
@@ -51,7 +55,7 @@ inline Metrics resource_metrics(const Metrics& component_metrics, const Metrics&
     metrics.insert(metrics.end(), profile_metrics.begin(), profile_metrics.end());
     if (source) {
         const auto io = source->file_read_stats();
-        metrics.insert(metrics.end(), {{"model_io_direct", io.mode == tyloi::FileReadMode::Direct ? 1.0 : 0.0},
+        metrics.insert(metrics.end(), {{"model_io_direct", io.mode == tyloi::io::FileReadMode::Direct ? 1.0 : 0.0},
                                        {"model_io_read_calls", double(io.calls)},
                                        {"model_io_logical_bytes", double(io.logical_bytes)},
                                        {"model_io_physical_bytes", double(io.physical_bytes)},
@@ -76,7 +80,7 @@ inline Metrics resource_metrics(const Metrics& component_metrics, const Metrics&
     std::size_t allocated = 0, reserved = 0, free_bytes = 0, total_bytes = 0, buffers = 0;
     std::size_t charged = 0, wired = 0, cached = 0, cuda_allocated = 0, cuda_reserved = 0;
     bool cuda_devices = false;
-    std::set<std::pair<DeviceType, int>> pools;
+    std::set<std::pair<tensor::DeviceType, int>> pools;
     for (const auto& snapshot : devices) {
         const auto accounting = snapshot.pool.value_or(snapshot.device);
         if (snapshot.pool && !pools.emplace(accounting.type, accounting.index).second)
@@ -159,7 +163,7 @@ Engine::Engine() = default;
 Engine::Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor, Config config,
                std::shared_ptr<const ModelSource> source, std::shared_ptr<weights::Memory> memory,
                std::unique_ptr<models::State> model_state, std::unique_ptr<state::Sessions> sessions,
-               std::unique_ptr<TextProcessor> text, models::ForwardOptions forward,
+               std::unique_ptr<text::TextProcessor> text, models::ForwardOptions forward,
                std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<Batch> batch,
                std::unique_ptr<tyloi::Executor> predictor_execution) {
     rebind(std::move(model), std::move(executor), std::move(config), std::move(source), std::move(memory),
@@ -196,15 +200,21 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         info.reload = true;
         if (text_)
             info.chat = text_->chat_template_capabilities();
-        info.decisions = model_info_.decision_readout && text_ && text_->supports_decisions();
+        decision_spec_.reset();
+        if (text_ && model_->decisions())
+            decision_spec_ = models::configure_decision(*text_, *model_->decisions());
+        info.decisions = model_info_.decision_readout && text_ && text_->has_chat_template();
         if (info.decisions && model_->decisions())
             info.decision_capabilities = caps;
+        // Ordinary causal models expose a common hidden-state/readout path for
+        // scoring. Duplex and decision models use different vocabularies.
+        info.probability = text_ && !info.duplex && !info.decisions;
         info.mtp_available = predictor != nullptr;
         auto scope = executor_->enter();
         tyloi::weights::LoadScope memory_load(*ledger_);
         budget_.emplace(*executor_, *ledger_, *cache_, config_.device);
         budget_->bind_idle_graph_release(
-            [this](Device device) { return batch_ && batch_->release_idle_graph(device); });
+            [this](tensor::Device device) { return batch_ && batch_->release_idle_graph(device); });
         budget_->bind_dense_graph_retirement([this] {
             if (serial_state_ && serial_state_->speculating())
                 return false;
@@ -278,7 +288,7 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
 void Engine::rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_ptr<tyloi::Executor>&& executor,
                     Config config, std::shared_ptr<const ModelSource>&& source,
                     std::shared_ptr<weights::Memory>&& memory, std::unique_ptr<models::State>&& model_state,
-                    std::unique_ptr<state::Sessions>&& sessions, std::unique_ptr<TextProcessor>&& text,
+                    std::unique_ptr<state::Sessions>&& sessions, std::unique_ptr<text::TextProcessor>&& text,
                     models::ForwardOptions forward, std::unique_ptr<tyloi::Executor::Graph>&& graph,
                     std::unique_ptr<Batch>&& batch, std::unique_ptr<tyloi::Executor>&& predictor_execution) {
     if (executor_)
@@ -343,37 +353,20 @@ void Engine::discard_idle_serial_state() {
 }
 
 void Engine::prepare_request(Request& request, bool batched) try {
-    engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr);
+    engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr,
+                            decision_spec_ ? &*decision_spec_ : nullptr);
     borrow_execution_storage(request);
     if (auto* predictor = model_->predictor();
         predictor && !predictor->weights_ready() && needs_mtp(request.input.sampling)) {
-        const bool trace = environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-        auto phase_start = std::chrono::steady_clock::now();
-        const auto report_phase = [&](const char* phase) {
-            if (!trace)
-                return;
-            const auto now = std::chrono::steady_clock::now();
-            std::cerr << "runtime_predictor_prepare phase=" << phase
-                      << " ms=" << std::chrono::duration<double, std::milli>(now - phase_start).count() << '\n';
-            phase_start = now;
-        };
         try {
             drain();
-            report_phase("drain");
             weights::LoadScope memory_load(*ledger_);
             budget_->reserve(predictor->weight_growth());
-            report_phase("reserve");
             weights::Resident resident(weights::Resident::Kind::dense_weight);
             auto sources = executor_->residency().begin_source_registration();
-            predictor->prepare_weights([&] {
-                report_phase("weights");
-                sources.commit();
-                report_phase("sources");
-            });
+            predictor->prepare_weights([&] { sources.commit(); });
             executor_->drain();
-            report_phase("submit");
             executor_->reclaim(config_.device);
-            report_phase("reclaim");
         } catch (const ResourceExhausted& error) {
             request.output.reset();
             request.input = {};
@@ -484,7 +477,7 @@ void Engine::borrow_execution_storage(const Request& request) {
         return;
     const auto rows = longest->prompt.size();
     models::Input input;
-    input.ids = ops::reshape(ops::tensor(std::span(longest->prompt), Device(kCPU)), {1, -1});
+    input.ids = ops::reshape(ops::tensor(std::span(longest->prompt), tensor::Device(tensor::kCPU)), {1, -1});
     input.advance = true;
     input.bidirectional_prefix = longest->bidirectional_prefix;
     const bool caching = !request.submitted.input.media && request.decisions->prefix_cache &&
@@ -523,7 +516,7 @@ void Engine::return_execution_storage() {
     execution_loan_.reset();
 }
 
-void Engine::borrow_execution_storage(Device device, std::size_t bytes, std::size_t contiguous_bytes) {
+void Engine::borrow_execution_storage(tensor::Device device, std::size_t bytes, std::size_t contiguous_bytes) {
     if (!bytes || execution_loan_ || !scheduler_->coordination_)
         return;
     const auto lenders = scheduler_->coordination_->lenders();
@@ -635,6 +628,7 @@ void Engine::unload_model() {
         cache_.reset();
         model_.reset();
         text_.reset();
+        decision_spec_.reset();
         mtp_state_ = {};
         if (predictor_execution_) {
             auto predictor_scope = predictor_execution_->enter();
@@ -658,6 +652,136 @@ ControlResult Engine::control_command(ControlRequest request) {
     if (!ready_)
         throw std::runtime_error("engine is unloaded");
     auto scope = executor_->enter();
+    const auto score_tokens = [&](const engine::ScoreTokens& value,
+                                  const std::function<bool()>& cancelled) -> engine::LikelihoodResult {
+        if (!info_.probability)
+            throw std::invalid_argument("probability scoring is unavailable for this model");
+        if (!value.prompt_tokens || value.sequences.empty() || value.sequences.size() != value.targets.size())
+            throw std::invalid_argument("score requires a nonempty prompt and matching candidates");
+        if (value.sequences.size() > 64)
+            throw std::invalid_argument("score requires 1 to 64 candidates");
+
+        const auto max_context = static_cast<std::size_t>(info_.max_context);
+        const auto vocabulary = static_cast<std::size_t>(info_.vocab_size);
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < value.sequences.size(); ++i) {
+            const auto& sequence = value.sequences[i];
+            const auto& targets = value.targets[i];
+            if (sequence.empty() || targets.empty() || value.prompt_tokens > sequence.size())
+                throw std::invalid_argument("score candidate has an invalid token sequence");
+            const auto expected = value.next_token ? 1U : sequence.size() - value.prompt_tokens;
+            if (targets.size() != expected)
+                throw std::invalid_argument("score candidate targets do not match the prompt boundary");
+            if (sequence.size() > 8192 || sequence.size() > max_context)
+                throw std::invalid_argument("score exceeds the loaded context or 8192-token scoring limit");
+            for (const auto token : sequence)
+                if (token < 0 || static_cast<std::size_t>(token) >= vocabulary)
+                    throw std::invalid_argument("score sequence contains a token outside the vocabulary");
+            for (const auto token : targets)
+                if (token < 0 || static_cast<std::size_t>(token) >= vocabulary)
+                    throw std::invalid_argument("score target contains a token outside the vocabulary");
+            if (total > 131072 - sequence.size())
+                throw std::invalid_argument("score exceeds the aggregate token limit");
+            total += sequence.size();
+        }
+
+        // Scoring is serialized by Scheduler. Reuse the idle state when one is
+        // available, otherwise use a temporary state (batch runtimes discard
+        // their serial state after the first request).
+        auto owned_state = idle_state_ ? std::unique_ptr<models::State>{} : model_->make_state();
+        auto* state = idle_state_ ? idle_state_.get() : owned_state.get();
+        if (!state)
+            throw std::logic_error("probability scoring has no model state");
+
+        const auto reset = [&] {
+            budget_->reserve(state->graph_exit_growth());
+            state->release_graphs();
+            budget_->reserve(state->reset_growth(1));
+            state->reset(1);
+        };
+        const auto finish = [&] {
+            if (executor_->requires_state_on_submit())
+                executor_->submit(state->storage());
+            executor_->drain();
+            budget_->reserve(state->graph_exit_growth());
+            state->release_graphs();
+        };
+
+        engine::LikelihoodResult result;
+        result.prompt_tokens = value.prompt_tokens;
+        try {
+            for (std::size_t candidate = 0; candidate < value.sequences.size(); ++candidate) {
+                if (cancelled && cancelled())
+                    throw std::runtime_error("Scoring cancelled");
+                reset();
+                const auto& sequence = value.sequences[candidate];
+                const auto& targets = value.targets[candidate];
+                const auto input_tokens = value.next_token ? sequence.size() : sequence.size() - 1;
+                if (!input_tokens)
+                    throw std::invalid_argument("score requires at least one input token");
+                models::Input input;
+                input.ids = ops::reshape(
+                    ops::tensor(std::span<const std::int64_t>(sequence.data(), input_tokens), config_.device), {1, -1});
+                input.advance = true;
+                budget_->reserve(state->growth(input, forward_options_));
+                auto hidden = model_->forward(std::move(input), *state, forward_options_);
+                const auto first_row = value.next_token ? input_tokens - 1 : value.prompt_tokens - 1;
+                if (hidden.dim() != 3 || hidden.size(0) != 1 || first_row + targets.size() > input_tokens)
+                    throw std::runtime_error("model returned insufficient hidden rows for score candidate");
+                if (executor_->requires_state_on_submit())
+                    executor_->submit(state->storage());
+                engine::TokenLikelihood scored;
+                scored.token_ids = targets;
+                scored.token_logprobs.reserve(targets.size());
+                // Bound each vocabulary readback to 16 MiB, including long continuations.
+                const auto batch_rows = std::max<std::size_t>(1, (16u << 20) / sizeof(float) / vocabulary);
+                for (std::size_t start = 0; start < targets.size(); start += batch_rows) {
+                    const auto count = std::min(batch_rows, targets.size() - start);
+                    if (cancelled && cancelled())
+                        throw std::runtime_error("Scoring cancelled");
+                    const auto begin = first_row + start;
+                    auto slice = ops::contiguous(ops::slice(hidden, 1, begin, begin + count));
+                    auto logits = ops::contiguous(model_->logits(slice, true, models::LogitPrecision::input));
+                    const auto numbers = ops::read_floats(logits);
+                    if (numbers.size() != count * vocabulary)
+                        throw std::runtime_error("Model returned insufficient logits for score candidate");
+                    for (std::size_t offset = start; offset < start + count; ++offset) {
+                        if (cancelled && cancelled())
+                            throw std::runtime_error("Scoring cancelled");
+                        const auto* row = numbers.data() + (offset - start) * vocabulary;
+                        float maximum = -std::numeric_limits<float>::infinity();
+                        for (std::size_t token = 0; token < vocabulary; ++token) {
+                            if (!std::isfinite(row[token]))
+                                throw std::runtime_error("model produced a non-finite score logit");
+                            maximum = std::max(maximum, row[token]);
+                        }
+                        double normalizer = 0.0;
+                        for (std::size_t token = 0; token < vocabulary; ++token)
+                            normalizer += std::exp(static_cast<double>(row[token] - maximum));
+                        const auto logprob = static_cast<double>(row[static_cast<std::size_t>(targets[offset])]) -
+                                             static_cast<double>(maximum) - std::log(normalizer);
+                        if (!std::isfinite(logprob) || logprob > 1e-5)
+                            throw std::runtime_error("model produced an invalid token log probability");
+                        scored.token_logprobs.push_back(logprob);
+                        scored.log_likelihood += logprob;
+                    }
+                }
+                result.scores.push_back(std::move(scored));
+            }
+            finish();
+        } catch (...) {
+            try {
+                finish();
+                if (idle_state_)
+                    reset();
+            } catch (...) {
+            }
+            throw;
+        }
+        if (idle_state_)
+            reset();
+        return result;
+    };
     return std::visit(
         [&](auto&& value) -> engine::ControlResult {
             using T = std::decay_t<decltype(value)>;
@@ -667,13 +791,19 @@ ControlResult Engine::control_command(ControlRequest request) {
                     throw std::invalid_argument("text control requires a tokenizer");
                 if constexpr (std::is_same_v<T, engine::DecodeTokens>)
                     return text_->decode_tokens(value.tokens, value.excluded);
-                else if constexpr (std::is_same_v<T, engine::CountTokens>)
-                    return engine::TokenCount{text_->count_tokens(value.prompt), info_.max_context};
-                else if constexpr (std::is_same_v<T, engine::PrepareDuplex>) {
-                    text_->prepare_duplex_session(value.prompt, value.parameters);
+                else if constexpr (std::is_same_v<T, engine::CountTokens>) {
+                    if (!value.chat)
+                        return engine::TokenCount{text_->count_tokens(value.prompt), info_.max_context};
+                    InferenceInput input;
+                    input.chat_input = std::move(value.chat);
+                    input.sampling.max_tokens = 0;
+                    input.prefix_cache_enabled = false;
+                    return engine::TokenCount{text_->prepare(std::move(input), 0).prompt.size(), info_.max_context};
+                } else if constexpr (std::is_same_v<T, engine::PrepareDuplex>) {
+                    models::minicpm::prepare_duplex_session(text_->tokenizer(), value.prompt, value.parameters);
                     return std::move(value.parameters);
                 } else {
-                    text_->prepare_duplex_step(value.text, value.input);
+                    models::minicpm::prepare_duplex_step(text_->tokenizer(), value.text, value.input);
                     return std::move(value.input);
                 }
             } else if constexpr (std::is_same_v<T, engine::GetMetrics>) {
@@ -685,6 +815,49 @@ ControlResult Engine::control_command(ControlRequest request) {
                     model_info_.streamed_kv, batch_ ? batch_->metrics() : Metrics{}, executor_->metrics(),
                     predictor_metrics, source_.get(), *ledger_, executor_->residency(), *cache_, *budget_,
                     executor_->resource_memory(config_.devices), config_.device, config_.online_budget);
+            } else if constexpr (std::is_same_v<T, engine::ScoreText>) {
+                if (!text_)
+                    throw std::invalid_argument("text control requires a tokenizer");
+                if (value.prompt.empty() || value.prompt.size() > 262144 || value.continuations.empty() ||
+                    value.continuations.size() > 64)
+                    throw std::invalid_argument("score requires a bounded prompt and 1 to 64 continuations");
+                const auto& tokenizer = text_->tokenizer();
+                const auto prompt = tokenizer.tokenize(value.prompt, false, false);
+                if (prompt.empty())
+                    throw std::invalid_argument("score prompt tokenized to an empty sequence");
+                engine::ScoreTokens prepared;
+                prepared.prompt_tokens = prompt.size();
+                prepared.next_token = value.next_token;
+                std::size_t total = 0;
+                for (const auto& continuation : value.continuations) {
+                    if (value.cancelled && value.cancelled())
+                        throw std::runtime_error("Scoring cancelled");
+                    if (continuation.empty() || continuation.size() > 65536)
+                        throw std::invalid_argument("score continuations must be nonempty and bounded");
+                    auto sequence =
+                        value.next_token ? prompt : tokenizer.tokenize(value.prompt + continuation, false, false);
+                    std::vector<std::int64_t> targets;
+                    if (value.next_token) {
+                        targets = tokenizer.tokenize(continuation, false, false);
+                        if (targets.size() != 1)
+                            throw std::invalid_argument("next_token candidates must encode to exactly one token");
+                    } else {
+                        if (sequence.size() <= prompt.size() ||
+                            !std::equal(prompt.begin(), prompt.end(), sequence.begin()))
+                            throw std::invalid_argument(
+                                "continuation changes the prompt token boundary; move the trailing whitespace into the "
+                                "continuation");
+                        targets.assign(sequence.begin() + prompt.size(), sequence.end());
+                    }
+                    total += sequence.size();
+                    if (total > 131072)
+                        throw std::invalid_argument("score exceeds the aggregate token limit");
+                    prepared.sequences.push_back(std::move(sequence));
+                    prepared.targets.push_back(std::move(targets));
+                }
+                return score_tokens(prepared, value.cancelled);
+            } else if constexpr (std::is_same_v<T, engine::ScoreTokens>) {
+                return score_tokens(value, {});
             } else
                 throw std::invalid_argument("model has no duplex component");
         },

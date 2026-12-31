@@ -35,20 +35,20 @@ tyloi::ops::QsaWeights make_weights(int hidden, const tyloi::ops::QsaConfig& con
 
 void qsa_reserved_staging_case() {
     TestExecution execution;
-    tyloi::engine::KvOptions policy;
+    tyloi::memory::KvOptions policy;
     policy.placement = "ram";
     policy.qsa_ram_bits = 8;
     policy.qsa_fixed_precision = true;
     execution.executor.init_kv(policy, true);
     constexpr int hidden = 32, heads = 4, kv = 2, width = 256, iw = 8, ih = 2, pool = 4, maximum = 64, budget = 16;
     const tyloi::ops::QsaConfig cfg{heads, kv, width,  ih, iw,    pool, budget,           maximum,
-                                    1e-6,  8,  10000., {}, false, {},   execution.device, cuda_kv_quantization()};
+                                    1e-6,  8,  10000., {}, false, {},   execution.device, {}};
     auto weights = qsa_offload::make_weights(hidden, cfg);
     QsaFixture refused(execution.executor, weights, cfg), actual(execution.executor, weights, cfg);
     auto unplanned = std::make_unique<QsaFixture>(execution.executor, weights, cfg);
     execution.executor.finalize_kv();
     const auto inputs = data({1, maximum, hidden}, 17, .4f);
-    const auto history = tb::arange(6, inputs.options().dtype(tyloi::kInt64));
+    const auto history = tb::arange(6, inputs.options().dtype(tensor::kInt64));
     // Seed the same committed KV without an eager attention recall creating
     // a six-row decode arena before the optional reservation can be tested.
     for (auto* fixture : {&refused, &actual, unplanned.get()})
@@ -63,7 +63,7 @@ void qsa_reserved_staging_case() {
         graph.admit(independent ? 1 : rows);
         return graph;
     };
-    const auto bytes_on = [](const auto& growth, tyloi::Device device) {
+    const auto bytes_on = [](const auto& growth, tensor::Device device) {
         std::size_t bytes = 0;
         for (const auto& [target, amount] : growth)
             if (target == device)
@@ -73,7 +73,7 @@ void qsa_reserved_staging_case() {
     std::size_t one_row_view_bytes = 0;
     {
         auto first = plan(refused, 1, false);
-        std::vector<std::pair<tyloi::Device, std::size_t>> pinned;
+        std::vector<std::pair<tensor::Device, std::size_t>> pinned;
         const auto required = first.growth(&pinned);
         bool accepted = true;
         const auto reserve = first.preferred_staging_reservation(accepted);
@@ -83,10 +83,10 @@ void qsa_reserved_staging_case() {
         const auto narrow_pin = bytes_on(pinned, execution.device);
         const auto wider_pin = bytes_on(reserve->pinned_growth, execution.device);
         if (!narrow_pin || wider_pin <= narrow_pin ||
-            bytes_on(reserve->growth, tyloi::Device(tyloi::kCPU)) <= wider_pin)
+            bytes_on(reserve->growth, tensor::Device(tensor::kCPU)) <= wider_pin)
             throw std::runtime_error("QSA optional staging missed its pinned subset or counted pageable RAM");
         first.select_reserved_staging(accepted);
-        std::vector<std::pair<tyloi::Device, std::size_t>> rejected;
+        std::vector<std::pair<tensor::Device, std::size_t>> rejected;
         if (first.growth(&rejected) != required || rejected != pinned)
             throw std::runtime_error("QSA refused staging changed required growth");
         execution.budget.reserve_graph(required, false, pinned);
@@ -96,7 +96,7 @@ void qsa_reserved_staging_case() {
         if (retry.preferred_staging_reservation(accepted) || accepted)
             throw std::runtime_error("QSA immediately retried the declined optional capacity");
     }
-    tyloi::DenseTensor unplanned_output;
+    tensor::DenseTensor unplanned_output;
     {
         // The prompt's final M1 and the next M1 have the same KV capacity.
         // Omitting the upcoming verification width still replaces the staging
@@ -105,7 +105,7 @@ void qsa_reserved_staging_case() {
         bool accepted = false;
         if (narrow.preferred_staging_reservation(accepted) || accepted)
             throw std::runtime_error("QSA unplanned M1 unexpectedly reserved wider staging");
-        std::vector<std::pair<tyloi::Device, std::size_t>> pinned;
+        std::vector<std::pair<tensor::Device, std::size_t>> pinned;
         const auto required = narrow.growth(&pinned);
         execution.budget.reserve_graph(required, false, pinned);
         narrow.materialize();
@@ -121,7 +121,7 @@ void qsa_reserved_staging_case() {
         single.window.retain(narrow.storage(), {});
         single.window.run();
         unplanned->advance_graph(1);
-        unplanned_output = single.output.to(tyloi::kCPU);
+        unplanned_output = single.output.to(tensor::kCPU);
         if (!single.window.matches(narrow.storage(), {}))
             throw std::runtime_error("QSA unplanned M1 was invalid before its staging grew");
         auto expanded = plan(*unplanned, 1, false, 4);
@@ -147,7 +147,7 @@ void qsa_reserved_staging_case() {
     execution.budget.reserve_graph(reserve->growth, false, reserve->pinned_growth);
     *reserve->prepared = true;
     first.select_reserved_staging(accepted);
-    std::vector<std::pair<tyloi::Device, std::size_t>> pinned;
+    std::vector<std::pair<tensor::Device, std::size_t>> pinned;
     if (first.growth(&pinned) != reserve->growth || pinned != reserve->pinned_growth)
         throw std::runtime_error("QSA accepted staging changed the reserved pinned subset");
     first.materialize();
@@ -223,12 +223,12 @@ void qsa_kv_offload_case() {
                 return value.second;
         throw std::runtime_error(std::string("missing KV metric ") + key);
     };
-    tyloi::state::KvOffloadConfig config;
+    tyloi::memory::KvOffloadConfig config;
     config.gpu_budget_bytes = 16 << 10;
     config.buffer_bytes = 8 << 10;
     config.ram_budget_bytes = 16 << 10;
     config.directory = directory.path.string();
-    config.device = tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device());
+    config.device = tensor::Device(tensor::kCUDA, mfq_current_cuda_device());
     auto store = std::make_shared<tyloi::state::KvOffloadStore>(config);
     auto source = data({1024, 32}, 19, .4f);
     tyloi::state::KvOffloadSequence sequence(store, 32, 64);
@@ -242,7 +242,7 @@ void qsa_kv_offload_case() {
         metric(store, "qsa_kv_ssd_bytes") <= 0)
         throw std::runtime_error("KV tier limits or SSD overflow are incorrect");
     equal(sequence.gather({900, 1, 70, 900, 513}).dense(),
-          source.index_select(0, tb::tensor(std::vector<int64_t>{900, 1, 70, 900, 513}).to(tyloi::kCUDA)),
+          source.index_select(0, tb::tensor(std::vector<int64_t>{900, 1, 70, 900, 513}).to(tensor::kCUDA)),
           "KV three-tier gather", 0, 0);
     sequence.truncate(67);
     sequence.append(source.narrow(0, 67, 13));
@@ -267,24 +267,12 @@ void qsa_kv_offload_case() {
             TestExecution execution;
             constexpr int hidden = 32, kv = 2, iw = 8, ih = 2, pool = 4, maximum = 384, budget = 64;
             const int heads = 4;
-            tyloi::ops::QsaConfig cfg{heads,
-                                      kv,
-                                      width,
-                                      ih,
-                                      iw,
-                                      pool,
-                                      budget,
-                                      maximum,
-                                      1e-6,
-                                      std::min(width, 8),
-                                      10000.,
-                                      {},
-                                      false,
-                                      {},
-                                      execution.device,
-                                      cuda_kv_quantization()};
+            tyloi::ops::QsaConfig cfg{heads,  kv,     width,   ih,   iw,
+                                      pool,   budget, maximum, 1e-6, std::min(width, 8),
+                                      10000., {},     false,   {},   execution.device,
+                                      {}};
             auto weights = qsa_offload::make_weights(hidden, cfg);
-            tyloi::engine::KvOptions policy;
+            tyloi::memory::KvOptions policy;
             policy.placement = "auto_ssd";
             policy.budget_policy = true;
             const auto layout = tyloi::cuda::test::qsa_placement::layout(cfg);
@@ -306,7 +294,7 @@ void qsa_kv_offload_case() {
             auto inputs = data({1, maximum, hidden}, 17, .4f);
             int64_t offset = 0;
             for (int tokens : {16, 49, 97, 128, 1}) {
-                auto positions = tb::arange(offset, offset + tokens, inputs.options().dtype(tyloi::kInt64));
+                auto positions = tb::arange(offset, offset + tokens, inputs.options().dtype(tensor::kInt64));
                 auto history = tb::arange(offset + tokens, positions.options());
                 auto x = inputs.narrow(1, offset, tokens);
                 auto expected = oracle.forward(x, positions, history, true);
@@ -316,7 +304,7 @@ void qsa_kv_offload_case() {
             }
             actual.truncate(67);
             oracle.truncate(67);
-            auto positions = tb::arange(67, 80, inputs.options().dtype(tyloi::kInt64));
+            auto positions = tb::arange(67, 80, inputs.options().dtype(tensor::kInt64));
             auto history = tb::arange(80, positions.options());
             auto x = inputs.narrow(1, 67, 13);
             equal(actual.forward(x, positions, history, true), oracle.forward(x, positions, history, true),
@@ -347,7 +335,7 @@ void qsa_kv_offload_case() {
 void selection_pipeline_case(const std::vector<std::int64_t>& widths) {
     const BatchTokenLayout layout(widths);
     TestExecution execution;
-    tyloi::engine::KvOptions policy;
+    tyloi::memory::KvOptions policy;
     policy.placement = "ram";
     policy.qsa_ram_bits = 8;
     policy.qsa_fixed_precision = true;
@@ -358,28 +346,14 @@ void selection_pipeline_case(const std::vector<std::int64_t>& widths) {
     auto weights =
         qsa_weights(linear(hidden, heads * 2 * width, 1), linear(hidden, kv * width, 2), linear(hidden, kv * width, 3),
                     linear(heads * width, hidden, 4), linear(hidden, (ih + 1) * iw, 5), norm, norm, inorm, inorm);
-    const tyloi::ops::QsaConfig config{heads,
-                                       kv,
-                                       width,
-                                       ih,
-                                       iw,
-                                       4,
-                                       16,
-                                       maximum,
-                                       1e-6,
-                                       8,
-                                       10000.,
-                                       {},
-                                       false,
-                                       {},
-                                       execution.device,
-                                       cuda_kv_quantization()};
+    const tyloi::ops::QsaConfig config{
+        heads, kv, width, ih, iw, 4, 16, maximum, 1e-6, 8, 10000., {}, false, {}, execution.device, {}};
     using Qsa = tyloi::ops::Qsa;
     struct Batch {
         std::vector<std::unique_ptr<QsaFixture>> lanes;
         std::vector<Qsa::GraphRow> rows;
         std::optional<Qsa::Graph> plan;
-        DenseTensor output;
+        tensor::DenseTensor output;
         DecodeWindow window{mfq_current_cuda_stream()};
     } parallel, serial;
     for (auto* group : {&parallel, &serial})
@@ -390,12 +364,12 @@ void selection_pipeline_case(const std::vector<std::int64_t>& widths) {
     auto input = data({layout.batch(), layout.width(), hidden}, 19, .7f);
     for (auto* group : {&parallel, &serial}) {
         std::vector<Qsa::Graph::Request> requests;
-        std::vector<DenseTensor> histories;
+        std::vector<tensor::DenseTensor> histories;
         for (std::size_t i = 0; i < group->lanes.size(); ++i) {
             auto& lane = *group->lanes[i];
             const int n = 27 + 5 * int(i);
             const auto tokens = layout.width(i);
-            const auto history = tb::arange(n, input.options().dtype(kInt64));
+            const auto history = tb::arange(n, input.options().dtype(tensor::kInt64));
             const auto positions = tb::arange(n, n + tokens, history.options());
             lane.forward(data({1, n, hidden}, 31 + int(i), .7f), history, history, true, nullptr, {}, false, true);
             histories.push_back(history);
@@ -406,7 +380,7 @@ void selection_pipeline_case(const std::vector<std::int64_t>& widths) {
         if (!plan.eligible(true))
             throw std::runtime_error("Independent RAM QSA graph is ineligible");
         plan.admit(1);
-        std::vector<std::pair<Device, std::size_t>> pinned;
+        std::vector<std::pair<tensor::Device, std::size_t>> pinned;
         const auto growth = plan.growth(&pinned);
         execution.budget.reserve_graph(growth, false, pinned);
         plan.materialize();

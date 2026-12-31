@@ -1,11 +1,7 @@
 #include "engine/backends/cuda/executor/residency/storage.h"
 
 namespace tyloi::weights {
-int routed_dma_mode() {
-    const auto* option = cuda::env_lookup("TYLOINFER_MOE_NATIVE_DMA_BATCH");
-    const auto mode = option ? std::clamp(std::atoi(option), 0, 2) : 2;
-    return mode && cuda::NativeDmaBatch::available() ? mode : 0;
-}
+int routed_dma_mode() { return cuda::NativeDmaBatch::available() ? 2 : 0; }
 
 void submit_routed_backup_host_copy(const std::shared_ptr<RoutedBackupHostCopy>& copy) {
     if (!copy || !copy->mark_queued())
@@ -29,8 +25,8 @@ void wait_routed_sources(std::span<const std::shared_ptr<const RoutedLayerUpload
             upload->wait();
 }
 
-std::size_t pack_routed_resident_copies(std::span<const RoutedResidentCopy> copies, const DenseTensor& packet) {
-    std::vector<HostCopy> packing;
+std::size_t pack_routed_resident_copies(std::span<const RoutedResidentCopy> copies, const tensor::DenseTensor& packet) {
+    std::vector<memory::HostCopy> packing;
     std::size_t bytes = 0;
     for (const auto& copy : copies) {
         if (copy.mapped_source)
@@ -42,12 +38,12 @@ std::size_t pack_routed_resident_copies(std::span<const RoutedResidentCopy> copi
         bytes += size;
     }
     if (!packing.empty())
-        copy_host_ranges(packing);
+        memory::copy_host_ranges(packing);
     return bytes;
 }
 
 void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, std::span<const std::size_t> group_ends,
-                                  const DenseTensor& packet, const cuda::StreamHandle& transfer,
+                                  const tensor::DenseTensor& packet, const cuda::StreamHandle& transfer,
                                   RoutedResidentUpload& progress, std::span<const RoutedResidentBackupCopy> backups,
                                   std::span<const std::size_t> backup_ends, int mode,
                                   RoutedResidentSubmitProfile* profile) {
@@ -58,7 +54,6 @@ void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, st
     if (batch)
         aliases.reserve(copies.size());
     std::size_t offset = 0;
-    std::size_t coalesced = 0;
     std::optional<CUdeviceptr> packet_alias;
     {
         std::size_t group = 0;
@@ -86,7 +81,7 @@ void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, st
             }
             transfers.clear();
             aliases.clear();
-            const TensorStorage* previous_packed_backing = nullptr;
+            const tensor::TensorStorage* previous_packed_backing = nullptr;
             for (const auto& copy : copies.subspan(begin, end - begin)) {
                 auto* source = copy.source;
                 auto alias = reinterpret_cast<CUdeviceptr>(copy.mapped_source);
@@ -121,7 +116,6 @@ void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, st
                     if (static_cast<const std::byte*>(previous.source) + previous.bytes == source &&
                         static_cast<std::byte*>(previous.destination) + previous.bytes == copy.target.data_ptr()) {
                         previous.bytes += bytes;
-                        ++coalesced;
                         continue;
                     }
                 }
@@ -147,16 +141,11 @@ void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, st
             begin = end;
         }
     }
-    if (coalesced && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)) {
-        static std::atomic_flag reported;
-        if (!reported.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr, "runtime_routed_dma_coalesced ranges_removed=%zu\n", coalesced);
-    }
 }
 
 void submit_routed_resident_upload(std::shared_ptr<RoutedResidentUpload> progress,
                                    std::vector<RoutedResidentCopy> copies, std::vector<std::size_t> group_ends,
-                                   DenseTensor packet, const cuda::StreamHandle& producer,
+                                   tensor::DenseTensor packet, const cuda::StreamHandle& producer,
                                    std::shared_ptr<cuda::Stream> transfer) {
     auto readers_done = cuda::make_graph_resource<cuda::Event>();
     readers_done->record(producer.stream());
@@ -185,14 +174,14 @@ void submit_routed_resident_upload(std::shared_ptr<RoutedResidentUpload> progres
         }));
 }
 
-bool RoutedUploadPacket::reserve(std::size_t bytes, const TensorOptions& options) {
+bool RoutedUploadPacket::reserve(std::size_t bytes, const tensor::TensorOptions& options) {
     const cuda::PinnedReclaimPause optional_packet;
     if (!bytes || (device.defined() && device.nbytes() >= bytes))
         return false;
     if (bytes > std::size_t(INT64_MAX))
         throw std::overflow_error("routed upload packet is too large");
     const auto size = static_cast<std::int64_t>(bytes);
-    auto target = cuda::empty({size}, options.dtype(kUInt8));
+    auto target = cuda::empty({size}, options.dtype(tensor::kUInt8));
     auto source = cuda::allocate_pinned_upload(bytes);
     device = std::move(target);
     host = std::move(source);
@@ -216,8 +205,9 @@ std::int64_t RoutedResidentSignals::storage_words(std::size_t groups) {
     return static_cast<std::int64_t>(std::min(std::bit_ceil(groups + 1), limit));
 }
 
-RoutedResidentSignals::RoutedResidentSignals(Device device, std::size_t groups)
-    : words_(signal_storage(groups)), one_(cuda::empty({1}, TensorOptions{}.device(device).dtype(kInt32))) {
+RoutedResidentSignals::RoutedResidentSignals(tensor::Device device, std::size_t groups)
+    : words_(signal_storage(groups)),
+      one_(cuda::empty({1}, tensor::TensorOptions{}.device(device).dtype(tensor::kInt32))) {
     void* mapped = nullptr;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, words_.data_ptr(), 0));
     mapped_ = static_cast<const std::uint32_t*>(mapped);
@@ -390,7 +380,7 @@ void RoutedBackupHostCopy::finish() {
         std::rethrow_exception(error_);
 }
 
-DenseTensor RoutedAllocationBatch::allocate(Device device, std::size_t bytes, std::size_t capacity) {
+tensor::DenseTensor RoutedAllocationBatch::allocate(tensor::Device device, std::size_t bytes, std::size_t capacity) {
     if (!bytes || bytes > std::numeric_limits<std::size_t>::max() - (alignment - 1))
         throw std::invalid_argument("invalid routed image size");
     const auto stride = (bytes + alignment - 1) & ~(alignment - 1);

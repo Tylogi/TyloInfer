@@ -5,7 +5,7 @@
 #include <cstring>
 #include <stdexcept>
 
-namespace tyloi::gguf {
+namespace tyloi::encoding::ggml {
 
 void decode_row(ggml_type type, const void* packed, float* output, std::int64_t columns) {
     if (type == GGML_TYPE_F32)
@@ -20,4 +20,4 @@ void decode_row(ggml_type type, const void* packed, float* output, std::int64_t 
     }
 }
 
-} // namespace tyloi::gguf
+} // namespace tyloi::encoding::ggml

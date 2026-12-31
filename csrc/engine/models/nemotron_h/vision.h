@@ -37,7 +37,7 @@ class RadioEncoder {
         result.patch_projection = weights.weight("vision.patch_embedding.weight");
         result.position_embedding = weights.native("vision.position_embedding.weight");
         result.cls_register_token = weights.native("vision.cls_register_token.weight");
-        if (result.patch_projection.representation<::tyloi::DenseTensor>() == nullptr) {
+        if (result.patch_projection.representation<tensor::DenseTensor>() == nullptr) {
             throw std::runtime_error("Nemotron-H RADIO patch projection must stay dense: the tower is exported "
                                      "in BF16");
         }
@@ -63,7 +63,8 @@ class RadioEncoder {
     }
 
     // `patches` is [rows * columns, patch_width] row-major normalized pixels.
-    Tensor encode(const Tensor& patches, int64_t rows, int64_t columns, const RadioVisionConfig& config) const {
+    tensor::Tensor encode(const tensor::Tensor& patches, int64_t rows, int64_t columns,
+                          const RadioVisionConfig& config) const {
         if (rows <= 0 || columns <= 0 || rows > config.position_side() || columns > config.position_side()) {
             throw std::runtime_error("Nemotron-H RADIO image patch grid is invalid");
         }
@@ -82,7 +83,7 @@ class RadioEncoder {
             tyloi::ops::expand(tyloi::ops::unsqueeze(tyloi::ops::cast(cls_register_token, dtype), 0),
                                {1, config.summary_tokens(), config.hidden_size}));
         auto patches_batch = tyloi::ops::unsqueeze(hidden, 0);
-        hidden = tyloi::ops::contiguous(tyloi::ops::cat(std::array<tyloi::Tensor, 2>{prefix, patches_batch}, 1));
+        hidden = tyloi::ops::contiguous(tyloi::ops::cat(std::array<tensor::Tensor, 2>{prefix, patches_batch}, 1));
         for (const auto& block : layers)
             hidden = block.forward(hidden);
         return tyloi::ops::contiguous(
@@ -133,18 +134,18 @@ class RadioEncoder {
     // Cropped-position embedding: bilinear interpolation of the square table
     // onto this image's patch grid, gathered with the four-tap index/weight
     // table so no host-to-device reshape is needed.
-    Tensor interpolated_positions(int64_t rows, int64_t columns, const RadioVisionConfig& config) const {
+    tensor::Tensor interpolated_positions(int64_t rows, int64_t columns, const RadioVisionConfig& config) const {
         const auto interpolation = tyloi::models::nemotron_h::make_radio_position_interpolation(
             static_cast<std::int32_t>(rows), static_cast<std::int32_t>(columns),
             static_cast<std::int32_t>(config.position_side()));
         const auto table = tyloi::ops::reshape(position_embedding,
                                                {config.position_side() * config.position_side(), config.hidden_size});
-        auto index = tyloi::ops::tensor(interpolation.indices, tyloi::Device{tyloi::DeviceType::cpu, 0});
-        index = tyloi::ops::cast(index, ::tyloi::kInt32, table.device());
-        index = tyloi::ops::cast(index, ::tyloi::kInt64);
-        auto weights = tyloi::ops::tensor(interpolation.weights, tyloi::Device{tyloi::DeviceType::cpu, 0});
+        auto index = tyloi::ops::tensor(interpolation.indices, tensor::Device{tensor::DeviceType::cpu, 0});
+        index = tyloi::ops::cast(index, tensor::kInt32, table.device());
+        index = tyloi::ops::cast(index, tensor::kInt64);
+        auto weights = tyloi::ops::tensor(interpolation.weights, tensor::Device{tensor::DeviceType::cpu, 0});
         weights = tyloi::ops::reshape(weights, {interpolation.patch_count, 4, 1});
-        weights = tyloi::ops::cast(weights, ::tyloi::kFloat32, table.device());
+        weights = tyloi::ops::cast(weights, tensor::kFloat32, table.device());
         return tyloi::ops::contiguous(tyloi::ops::sum(
             tyloi::ops::multiply(
                 tyloi::ops::reshape(tyloi::ops::index_select(table, 0, tyloi::ops::reshape(index, {-1})),
@@ -153,9 +154,9 @@ class RadioEncoder {
             1));
     }
 
-    ::tyloi::Tensor patch_projection;
-    ::tyloi::Tensor position_embedding;
-    ::tyloi::Tensor cls_register_token;
+    tensor::Tensor patch_projection;
+    tensor::Tensor position_embedding;
+    tensor::Tensor cls_register_token;
     std::vector<Layer> layers;
 };
 
@@ -182,7 +183,8 @@ class RadioProjector {
 
     // `features` is [1, rows * columns, hidden]; the result is
     // [rows * columns / 4, text_hidden_size] in pixel-shuffle token order.
-    Tensor project(const Tensor& features, int64_t rows, int64_t columns, const RadioVisionConfig& config) const {
+    tensor::Tensor project(const tensor::Tensor& features, int64_t rows, int64_t columns,
+                           const RadioVisionConfig& config) const {
         const auto stride = config.downsample_factor;
         if (rows <= 0 || columns <= 0 || rows % stride || columns % stride) {
             throw std::runtime_error("Nemotron-H RADIO patch grid does not divide the pixel shuffle factor");
@@ -208,9 +210,9 @@ class RadioProjector {
         hidden = tyloi::ops::contiguous(tyloi::ops::transpose(hidden, 1, 2));
         hidden = tyloi::ops::reshape(hidden, {1, patches / (stride * stride), config.shuffle_width()});
         auto normalized = tyloi::ops::cast(
-            tyloi::ops::reshape(tyloi::ops::rms_norm(tyloi::ops::reshape(tyloi::ops::cast(hidden, ::tyloi::kFloat32),
+            tyloi::ops::reshape(tyloi::ops::rms_norm(tyloi::ops::reshape(tyloi::ops::cast(hidden, tensor::kFloat32),
                                                                          {-1, config.shuffle_width()}),
-                                                     tyloi::ops::cast(mlp_norm, ::tyloi::kFloat32),
+                                                     tyloi::ops::cast(mlp_norm, tensor::kFloat32),
                                                      config.projector_norm_eps, 0.0),
                                 {1, patches / (stride * stride), config.shuffle_width()}),
             dtype);
@@ -220,9 +222,9 @@ class RadioProjector {
     }
 
   private:
-    ::tyloi::Tensor norm_weight;
-    ::tyloi::Tensor norm_bias;
-    ::tyloi::Tensor mlp_norm;
+    tensor::Tensor norm_weight;
+    tensor::Tensor norm_bias;
+    tensor::Tensor mlp_norm;
     weights::BiasWeight up;
     weights::BiasWeight down;
 };
@@ -244,18 +246,19 @@ class Vision {
     static Vision load(const weights::Loader& weights, const ModelGraphComponent& component,
                        const RadioVisionConfig& config);
     StepSequence<models::Prepared> prepare(const Model& language, cache::Media& images,
-                                           const std::vector<int64_t>& tokens, const MfqMultimodalInput& media) const;
+                                           const std::vector<int64_t>& tokens,
+                                           const engine::MultimodalInput& media) const;
 
   private:
     Vision(const weights::Loader& weights, const RadioVisionConfig& config)
         : encoder_(RadioEncoder::load(weights, config)), projector_(RadioProjector::load(weights, config)),
           config_(config) {}
 
-    std::vector<RadioImageGrid> validated_grids(const MfqMultimodalInput& media) const;
+    std::vector<RadioImageGrid> validated_grids(const engine::MultimodalInput& media) const;
     std::vector<int64_t> placeholder_indices(const std::vector<int64_t>& tokens,
                                              const std::vector<RadioImageGrid>& grids) const;
-    StepSequence<Tensor> encode(const MfqMultimodalInput& media, const std::vector<RadioImageGrid>& grids,
-                                Device device) const;
+    StepSequence<tensor::Tensor> encode(const engine::MultimodalInput& media, const std::vector<RadioImageGrid>& grids,
+                                        tensor::Device device) const;
 
     RadioEncoder encoder_;
     RadioProjector projector_;

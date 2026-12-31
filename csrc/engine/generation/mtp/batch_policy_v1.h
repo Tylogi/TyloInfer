@@ -29,7 +29,7 @@ class BatchDepthPolicy {
     BatchDepthPolicy(std::vector<std::string> requests, int maximum, std::size_t ordinary_requests = 0,
                      bool refresh_yields = true)
         : requests_(std::move(requests)), ordinary_requests_(ordinary_requests),
-          maximum_(std::clamp(maximum, 1, kMaximumReportedDraftDepth)), current_(maximum_),
+          maximum_(std::clamp(maximum, 1, memory::kMaximumReportedDraftDepth)), current_(maximum_),
           refresh_yields_(refresh_yields) {
         committed_mean_.fill(1.);
     }
@@ -74,7 +74,7 @@ class BatchDepthPolicy {
         finished_.reset();
         last_depth_ = -1;
     }
-    int depth(int limit = kMaximumReportedDraftDepth) const noexcept {
+    int depth(int limit = memory::kMaximumReportedDraftDepth) const noexcept {
         if (defer_standard_)
             return std::clamp(limit, 0, current_);
         if (standard_warmup_ || standard_.size() < 3 || remaining_)
@@ -437,18 +437,18 @@ class BatchDepthPolicy {
     bool verification_release_checked_ = false, defer_standard_ = false, estimate_cost_ = false;
     std::optional<double> previous_standard_ms_;
     std::optional<std::uint64_t> initial_transfer_bytes_;
-    std::array<double, kMaximumReportedDraftDepth + 1> committed_mean_{};
-    std::array<double, kMaximumReportedDraftDepth + 1> committed_weight_{};
-    std::array<double, kMaximumReportedDraftDepth + 1> prefix_accepted_{};
-    std::array<std::deque<double>, kMaximumReportedDraftDepth + 1> costs_;
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> committed_mean_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> committed_weight_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> prefix_accepted_{};
+    std::array<std::deque<double>, memory::kMaximumReportedDraftDepth + 1> costs_;
     std::deque<double> standard_;
-    std::array<double, kMaximumReportedDraftDepth + 1> last_seen_{};
-    std::array<std::uint64_t, kMaximumReportedDraftDepth + 1> last_yield_epoch_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> last_seen_{};
+    std::array<std::uint64_t, memory::kMaximumReportedDraftDepth + 1> last_yield_epoch_{};
     std::uint64_t yield_epoch_ = 0;
     double elapsed_ms_ = 0, last_probe_ms_ = 0, next_baseline_refresh_ms_ = 1000;
     std::optional<Clock::time_point> finished_;
     std::optional<std::int64_t> horizon_;
-    std::array<double, kMaximumReportedDraftDepth + 1> cold_cycles_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> cold_cycles_{};
     double setup_ms_ = 0, saved_ms_ = 0;
     std::uint64_t remaining_ = 0, cooldown_ = 128, decisions_ = 0, parks_ = 0;
 };

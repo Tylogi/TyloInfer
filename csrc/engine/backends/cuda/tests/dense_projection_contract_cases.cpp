@@ -17,16 +17,17 @@ void verify_dense_projection_contract() {
         if (!condition)
             throw std::runtime_error(message);
     };
-    const auto project = [](const DenseTensor& input, const DenseTensor& weight) {
-        return tyloi::ops::linear(input, Tensor(weight)).dense();
+    const auto project = [](const tensor::DenseTensor& input, const tensor::DenseTensor& weight) {
+        return tyloi::ops::linear(input, tensor::Tensor(weight)).dense();
     };
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     int cases = 0, graphs = 0;
     for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 24, 31, 32})
         for (int rows : {3, 23, 96})
             for (int width : {127, 768, 5120})
                 for (int offset : {0, 1}) {
-                    auto xh = cuda::empty({tokens * width + offset}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+                    auto xh = cuda::empty({tokens * width + offset},
+                                          tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
                     auto wh = cuda::empty({rows * width + offset}, xh.options());
                     for (std::int64_t i = 0; i < xh.numel(); ++i)
                         xh.data_ptr<float>()[i] = std::sin(float(i) * .173f) * 2.f;
@@ -65,7 +66,7 @@ void verify_dense_projection_contract() {
                     if ((tokens == 3 || tokens == 8 || tokens == 15 || tokens == 32) && rows == 3 && width == 768 &&
                         offset == 0) {
                         DecodeWindow graph(mfq_current_cuda_stream());
-                        DenseTensor output;
+                        tensor::DenseTensor output;
                         auto capture = graph.begin_capture();
                         while (capture->next()) {
                             bool warm;

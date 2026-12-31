@@ -18,10 +18,11 @@ namespace tyloi::ops {
 namespace mx = mlx::core;
 
 namespace {
-std::pair<mx::array, mx::array> project_ple(const Tensor& input, const Tensor& embeddings, const PleWeights& w,
-                                            std::int64_t hidden, std::int64_t streams, double eps) {
+std::pair<mx::array, mx::array> project_ple(const tensor::Tensor& input, const tensor::Tensor& embeddings,
+                                            const PleWeights& w, std::int64_t hidden, std::int64_t streams,
+                                            double eps) {
     const auto batch = int(input.size(0)), tokens = int(input.size(1)), channels = int(hidden * streams);
-    auto key_value = project_group(embeddings, std::array<Tensor, 2>{w.key, w.value});
+    auto key_value = project_group(embeddings, std::array<tensor::Tensor, 2>{w.key, w.value});
     auto key = mx::reshape(metal::qwen4_grouped_rms_norm(metal::as_array(key_value[0]), metal::as_array(w.key_norm),
                                                          int(hidden), float(eps)),
                            {batch, tokens, int(streams), int(hidden)});
@@ -40,7 +41,7 @@ std::pair<mx::array, mx::array> project_ple(const Tensor& input, const Tensor& e
 }
 std::pair<mx::array, mx::array> convolve_ple(const mx::array& gated, const mx::array& normalized, const PleWeights& w,
                                              std::optional<mx::array> prior, int dilation, mx::Dtype dtype,
-                                             std::vector<Tensor>* checkpoints, std::size_t offset = 0) {
+                                             std::vector<tensor::Tensor>* checkpoints, std::size_t offset = 0) {
     const int batch = normalized.shape(0), tokens = normalized.shape(1), channels = normalized.shape(2);
     if (checkpoints) {
         if (!prior || prior->ndim() != 3 || offset > checkpoints->size() ||
@@ -66,7 +67,7 @@ void prepare_ple(const PleWeights& weights, std::int64_t hidden, std::int64_t st
                     const auto input = metal::tensor(mx::zeros({1, rows, int(hidden * streams)}, dtype));
                     const auto embeddings = metal::tensor(mx::zeros({1, rows, int(weights.key.size(-1))}, mx::float16));
                     for (const bool cached : {false, true}) {
-                        Tensor history;
+                        tensor::Tensor history;
                         if (cached)
                             history = metal::tensor(mx::zeros(
                                 {1, int((weights.conv.size(-1) - 1) * dilation), int(hidden * streams)}, mx::float32));
@@ -79,9 +80,10 @@ void prepare_ple(const PleWeights& weights, std::int64_t hidden, std::int64_t st
         });
 }
 
-Tensor ple(const Tensor& input, const Tensor& embeddings, const PleWeights& w, Tensor& convolution, bool cache,
-           std::int64_t hidden, std::int64_t streams, std::int64_t dilation, double eps,
-           std::vector<Tensor>* checkpoints, std::size_t checkpoint_offset) {
+tensor::Tensor ple(const tensor::Tensor& input, const tensor::Tensor& embeddings, const PleWeights& w,
+                   tensor::Tensor& convolution, bool cache, std::int64_t hidden, std::int64_t streams,
+                   std::int64_t dilation, double eps, std::vector<tensor::Tensor>* checkpoints,
+                   std::size_t checkpoint_offset) {
     if (!input.is_metal() || input.dim() != 3 || !embeddings.is_metal() || embeddings.dim() != 3 ||
         input.size(0) != embeddings.size(0) || input.size(1) != embeddings.size(1) || input.size(0) <= 0 ||
         input.size(1) <= 0 || input.size(0) > std::numeric_limits<int>::max() ||
@@ -107,8 +109,8 @@ Tensor ple(const Tensor& input, const Tensor& embeddings, const PleWeights& w, T
     return metal::tensor(std::move(result.first));
 }
 
-std::vector<Tensor> ple_batch(std::span<const PleRow> rows, const PleWeights& weights, std::int64_t hidden,
-                              std::int64_t streams, std::int64_t dilation, double eps) {
+std::vector<tensor::Tensor> ple_batch(std::span<const PleRow> rows, const PleWeights& weights, std::int64_t hidden,
+                                      std::int64_t streams, std::int64_t dilation, double eps) {
     if (rows.empty())
         return {};
     if (hidden <= 0 || streams <= 0 || hidden > std::numeric_limits<int>::max() / streams || dilation <= 0 ||
@@ -116,7 +118,7 @@ std::vector<Tensor> ple_batch(std::span<const PleRow> rows, const PleWeights& we
         throw std::invalid_argument("invalid Metal PLE batch geometry");
     std::vector<mx::array> inputs, embeddings;
     std::vector<int> offsets{0};
-    std::set<Tensor*> states;
+    std::set<tensor::Tensor*> states;
     for (const auto& row : rows) {
         if (!row.convolution || !states.insert(row.convolution).second || !row.input.is_metal() ||
             row.input.dim() != 3 || row.input.size(0) != 1 || row.input.size(1) < 1 ||
@@ -137,7 +139,7 @@ std::vector<Tensor> ple_batch(std::span<const PleRow> rows, const PleWeights& we
     };
     auto [gated, normalized] =
         project_ple(metal::tensor(packed(inputs)), metal::tensor(packed(embeddings)), weights, hidden, streams, eps);
-    std::vector<Tensor> outputs, history;
+    std::vector<tensor::Tensor> outputs, history;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
         std::optional<mx::array> prior;
@@ -157,8 +159,8 @@ std::vector<Tensor> ple_batch(std::span<const PleRow> rows, const PleWeights& we
 
 std::vector<PleTreeResult> ple_tree_batch(std::span<const PleTreeRow> rows, const PleWeights& weights,
                                           std::int64_t hidden, std::int64_t streams, std::int64_t dilation, double eps,
-                                          const Tensor& packed_input, Tensor* packed_output,
-                                          const Tensor& packed_embeddings) {
+                                          const tensor::Tensor& packed_input, tensor::Tensor* packed_output,
+                                          const tensor::Tensor& packed_embeddings) {
     if (rows.empty())
         return {};
     if (hidden <= 0 || streams <= 0 || hidden > std::numeric_limits<int>::max() / streams || dilation <= 0 ||

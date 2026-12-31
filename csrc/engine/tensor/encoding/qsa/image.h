@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-namespace tyloinfer::qsa {
+namespace tyloi::encoding::qsa {
 
 struct Precision {
     std::uint8_t key_bits, value_bits;
@@ -41,4 +41,4 @@ struct RamKvImage {
 };
 using RamKvImagePtr = std::shared_ptr<const RamKvImage>;
 
-} // namespace tyloinfer::qsa
+} // namespace tyloi::encoding::qsa

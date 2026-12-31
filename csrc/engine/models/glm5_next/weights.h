@@ -26,7 +26,7 @@ template <class Loader>
     result.down = ops.routed(p + ".experts.down.weight", layer, c.experts, c.hidden, c.moe_intermediate);
     result.router = ops.weight(p + ".router.weight");
     result.shared = load_dense_ffn(ops, p + ".shared_expert", c.swiglu_limit, DenseFfnRole::shared_expert);
-    result.router_bias = ::tyloi::Tensor(ops.dense(p + ".router.bias").dense().to(::tyloi::kFloat32).contiguous());
+    result.router_bias = tensor::Tensor(ops.dense(p + ".router.bias").dense().to(tensor::kFloat32).contiguous());
     result.routing = c.routing();
     result.top_k = c.topk;
     result.swiglu_limit = c.swiglu_limit;
@@ -101,9 +101,9 @@ template <class Predictor, class Loader> bool load_predictor(Predictor& result, 
     }
     result.config = c;
     result.embedding_norm =
-        ::tyloi::Tensor(ops.dense("predictor.embedding_norm.weight").dense().to(::tyloi::kFloat32).contiguous());
+        tensor::Tensor(ops.dense("predictor.embedding_norm.weight").dense().to(tensor::kFloat32).contiguous());
     result.hidden_norm =
-        ::tyloi::Tensor(ops.dense("predictor.hidden_norm.weight").dense().to(::tyloi::kFloat32).contiguous());
+        tensor::Tensor(ops.dense("predictor.hidden_norm.weight").dense().to(tensor::kFloat32).contiguous());
     result.output_norm = ops.dense("predictor.output_norm.weight");
     result.fusion = ops.weight("predictor.fusion.weight");
     for (int64_t i = 0; i < count; ++i) {

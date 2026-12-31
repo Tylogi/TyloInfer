@@ -1,11 +1,6 @@
 #include "profile.h"
-#include "engine/backends/cuda/native/env.h"
-
 #include <cstring>
-#include <cstdio>
-#include <cstdlib>
 #include <iostream>
-#include <sstream>
 #include <string_view>
 
 #if defined(_WIN32)
@@ -50,20 +45,6 @@ void CudaProfiler::report(const std::string& title) {
         return;
     if (!pending.empty())
         cudaEventSynchronize(pending.back().stop);
-    const auto* timeline_setting = tyloi::cuda::env_lookup("TYLOINFER_PREFILL_LAYER_TIMELINE");
-    if (!pending.empty() && timeline_setting && std::atoi(timeline_setting) != 0) {
-        std::ostringstream trace;
-        trace << "profile_timeline_begin " << title << '\n';
-        for (const auto& event : pending)
-            if (event.name.starts_with("prefill.")) {
-                float begin = 0, end = 0;
-                TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&begin, pending.front().start, event.start));
-                TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&end, pending.front().start, event.stop));
-                trace << "profile_timeline name=" << event.name << " start_ms=" << begin << " end_ms=" << end << '\n';
-            }
-        const auto output = trace.str();
-        std::fwrite(output.data(), 1, output.size(), stderr);
-    }
     for (auto& event : pending) {
         float ms = 0.0f;
         cudaEventElapsedTime(&ms, event.start, event.stop);

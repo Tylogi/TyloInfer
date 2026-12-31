@@ -3,7 +3,6 @@
 #include "backend.h"
 #include "mfq_hip_kv_hot_cache.h"
 #include <cmath>
-#include <string>
 
 namespace mfq::cuda {
 struct KvQuantization {
@@ -12,9 +11,7 @@ struct KvQuantization {
     int key_bits() const noexcept { return int(std::floor(bits)); }
     int value_bits() const noexcept { return int(std::ceil(bits)); }
 };
-KvQuantization cuda_kv_quantization();
 int cuda_kv_packed_width(int dimension, int bits);
-std::string cuda_kv_quantization_tag();
 mfq_tensor_backend::Tensor cuda_kv_encode(const mfq_tensor_backend::Tensor&, int bits, bool value);
 mfq_tensor_backend::Tensor cuda_kv_decode(const mfq_tensor_backend::Tensor&, int dimension, int bits, bool value,
                                           mfq_tensor_backend::ScalarType dtype = mfq_tensor_backend::kFloat16);

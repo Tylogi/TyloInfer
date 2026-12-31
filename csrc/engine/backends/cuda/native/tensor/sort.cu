@@ -1,5 +1,4 @@
 #include "host.h"
-#include "env.h"
 #include "ops_common.cuh"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
@@ -218,7 +217,7 @@ __global__ void initialize_sort_indices_kernel(std::int64_t* indices, std::int32
 
 } // namespace
 
-DenseTensor einsum(const std::string& equation, std::span<const DenseTensor> operands) {
+tensor::DenseTensor einsum(const std::string& equation, std::span<const tensor::DenseTensor> operands) {
     for (const auto& operand : operands)
         operand.require_dense();
     if (equation != "bmhd,bkd->bmhk" || operands.size() != 2) {
@@ -238,9 +237,9 @@ DenseTensor einsum(const std::string& equation, std::span<const DenseTensor> ope
     return bmm(flattened, key.transpose(1, 2)).reshape({batch, rows, heads, keys});
 }
 
-DenseTensor logsumexp(const DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
+tensor::DenseTensor logsumexp(const tensor::DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
     input.require_dense();
-    auto working = input.scalar_type() == kFloat64 ? input : input.to(kFloat32);
+    auto working = input.scalar_type() == tensor::kFloat64 ? input : input.to(tensor::kFloat32);
     auto maximum = working.amax(dimension, true);
     auto result = log((working - maximum).exp().sum(dimension, true)) + maximum;
     if (!keep_dimension)
@@ -248,29 +247,25 @@ DenseTensor logsumexp(const DenseTensor& input, std::int64_t dimension, bool kee
     return result;
 }
 
-DenseTensor softmax(const DenseTensor& input, std::int64_t dimension) {
+tensor::DenseTensor softmax(const tensor::DenseTensor& input, std::int64_t dimension) {
     input.require_dense();
     if (input.is_cpu())
         return host::softmax(input, dimension);
     const auto selected = normalize_dimension(dimension, input.dim());
     const auto columns = input.size(-1);
     const auto rows = columns == 0 ? 0 : input.numel() / columns;
-    bool exact_bf16_disabled = false;
-    if (input.scalar_type() == kBFloat16) {
-        const char* value = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_EXACT_BF16_SOFTMAX");
-        exact_bf16_disabled = value != nullptr && value[0] == '1';
-    }
-    const bool row_softmax =
-        input.is_cuda() && input.is_contiguous() && selected + 1 == static_cast<std::size_t>(input.dim()) &&
-        (input.scalar_type() == kFloat32 || input.scalar_type() == kFloat16 || input.scalar_type() == kBFloat16) &&
-        (input.scalar_type() != kBFloat16 || exact_bf16_disabled) && columns > 0 && rows > 0 &&
-        rows <= std::numeric_limits<unsigned int>::max();
+    const bool row_softmax = input.is_cuda() && input.is_contiguous() &&
+                             selected + 1 == static_cast<std::size_t>(input.dim()) &&
+                             (input.scalar_type() == tensor::kFloat32 || input.scalar_type() == tensor::kFloat16 ||
+                              input.scalar_type() == tensor::kBFloat16) &&
+                             input.scalar_type() != tensor::kBFloat16 && columns > 0 && rows > 0 &&
+                             rows <= std::numeric_limits<unsigned int>::max();
     if (row_softmax) {
         auto output = empty(input.sizes(), input.options());
         const auto stream = current_stream(input.get_device()).stream();
-        if (input.scalar_type() == kFloat32) {
+        if (input.scalar_type() == tensor::kFloat32) {
             launch_row_softmax(input.data_ptr<float>(), output.data_ptr<float>(), rows, columns, false, stream);
-        } else if (input.scalar_type() == kFloat16) {
+        } else if (input.scalar_type() == tensor::kFloat16) {
             launch_row_softmax(static_cast<const __half*>(input.data_ptr()), static_cast<__half*>(output.data_ptr()),
                                rows, columns, false, stream);
         } else {
@@ -280,12 +275,11 @@ DenseTensor softmax(const DenseTensor& input, std::int64_t dimension) {
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
         return output;
     }
-    const bool exact_bf16 = input.is_cuda() && input.scalar_type() == kBFloat16 && input.is_contiguous() &&
-                            selected + 1 == static_cast<std::size_t>(input.dim()) && input.size(-1) >= 32 &&
-                            !exact_bf16_disabled;
+    const bool exact_bf16 = input.is_cuda() && input.scalar_type() == tensor::kBFloat16 && input.is_contiguous() &&
+                            selected + 1 == static_cast<std::size_t>(input.dim()) && input.size(-1) >= 32;
     if (exact_bf16) {
-        auto maximum = empty({rows}, input.options().dtype(kFloat32));
-        auto numerator = empty(input.sizes(), input.options().dtype(kFloat32));
+        auto maximum = empty({rows}, input.options().dtype(tensor::kFloat32));
+        auto numerator = empty(input.sizes(), input.options().dtype(tensor::kFloat32));
         auto output = empty(input.sizes(), input.options());
         const auto stream = current_stream(input.get_device()).stream();
         const auto [row_blocks, row_threads] = launch_geometry(rows);
@@ -295,7 +289,7 @@ DenseTensor softmax(const DenseTensor& input, std::int64_t dimension) {
         exact_bf16_softmax_numerator_kernel<<<element_blocks, element_threads, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(input.data_ptr()), maximum.data_ptr<float>(), numerator.data_ptr<float>(),
             input.numel(), columns);
-        auto denominator = empty({rows}, input.options().dtype(kFloat32));
+        auto denominator = empty({rows}, input.options().dtype(tensor::kFloat32));
         exact_bf16_softmax_sum_kernel<<<row_blocks, row_threads, 0, stream>>>(
             numerator.data_ptr<float>(), denominator.data_ptr<float>(), rows, columns);
         exact_bf16_softmax_normalize_element_kernel<<<element_blocks, element_threads, 0, stream>>>(
@@ -304,28 +298,29 @@ DenseTensor softmax(const DenseTensor& input, std::int64_t dimension) {
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
         return output;
     }
-    auto working = input.scalar_type() == kFloat64 ? input : input.to(kFloat32);
+    auto working = input.scalar_type() == tensor::kFloat64 ? input : input.to(tensor::kFloat32);
     auto maximum = working.amax(dimension, true);
     auto numerator = (working - maximum).exp();
     auto result = numerator / numerator.sum(dimension, true);
     return result.to(input.scalar_type());
 }
 
-DenseTensor log_softmax(const DenseTensor& input, std::int64_t dimension) {
+tensor::DenseTensor log_softmax(const tensor::DenseTensor& input, std::int64_t dimension) {
     input.require_dense();
     const auto selected = normalize_dimension(dimension, input.dim());
     const auto columns = input.size(-1);
     const auto rows = columns == 0 ? 0 : input.numel() / columns;
-    const bool row_log_softmax =
-        input.is_cuda() && input.is_contiguous() && selected + 1 == static_cast<std::size_t>(input.dim()) &&
-        (input.scalar_type() == kFloat32 || input.scalar_type() == kFloat16 || input.scalar_type() == kBFloat16) &&
-        columns > 0 && rows > 0 && rows <= std::numeric_limits<unsigned int>::max();
+    const bool row_log_softmax = input.is_cuda() && input.is_contiguous() &&
+                                 selected + 1 == static_cast<std::size_t>(input.dim()) &&
+                                 (input.scalar_type() == tensor::kFloat32 || input.scalar_type() == tensor::kFloat16 ||
+                                  input.scalar_type() == tensor::kBFloat16) &&
+                                 columns > 0 && rows > 0 && rows <= std::numeric_limits<unsigned int>::max();
     if (row_log_softmax) {
         auto output = empty(input.sizes(), input.options());
         const auto stream = current_stream(input.get_device()).stream();
-        if (input.scalar_type() == kFloat32) {
+        if (input.scalar_type() == tensor::kFloat32) {
             launch_row_softmax(input.data_ptr<float>(), output.data_ptr<float>(), rows, columns, true, stream);
-        } else if (input.scalar_type() == kFloat16) {
+        } else if (input.scalar_type() == tensor::kFloat16) {
             launch_row_softmax(static_cast<const __half*>(input.data_ptr()), static_cast<__half*>(output.data_ptr()),
                                rows, columns, true, stream);
         } else {
@@ -335,12 +330,12 @@ DenseTensor log_softmax(const DenseTensor& input, std::int64_t dimension) {
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
         return output;
     }
-    auto working = input.scalar_type() == kFloat64 ? input : input.to(kFloat32);
+    auto working = input.scalar_type() == tensor::kFloat64 ? input : input.to(tensor::kFloat32);
     auto result = working - logsumexp(working, dimension, true);
     return result.to(input.scalar_type());
 }
 
-DenseTensor dot(const DenseTensor& left, const DenseTensor& right) {
+tensor::DenseTensor dot(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
     left.require_dense();
     right.require_dense();
     if (left.numel() != right.numel())
@@ -348,7 +343,7 @@ DenseTensor dot(const DenseTensor& left, const DenseTensor& right) {
     return (left.reshape({-1}) * right.reshape({-1})).sum();
 }
 
-bool equal(const DenseTensor& left, const DenseTensor& right) {
+bool equal(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
     left.require_dense();
     right.require_dense();
     if (left.sizes() != right.sizes() || left.scalar_type() != right.scalar_type()) {
@@ -359,11 +354,13 @@ bool equal(const DenseTensor& left, const DenseTensor& right) {
     return !left.ne(right).reshape({-1}).any(0).item<bool>();
 }
 
-std::tuple<DenseTensor, DenseTensor> max(const DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
+std::tuple<tensor::DenseTensor, tensor::DenseTensor> max(const tensor::DenseTensor& input, std::int64_t dimension,
+                                                         bool keep_dimension) {
     return {input.amax(dimension, keep_dimension), input.argmax(dimension, keep_dimension)};
 }
 
-std::tuple<DenseTensor, DenseTensor> sort(const DenseTensor& input_source, std::int64_t dimension, bool descending) {
+std::tuple<tensor::DenseTensor, tensor::DenseTensor> sort(const tensor::DenseTensor& input_source,
+                                                          std::int64_t dimension, bool descending) {
     input_source.require_dense();
     const auto selected = normalize_dimension(dimension, input_source.dim());
     if (selected != static_cast<std::size_t>(input_source.dim() - 1)) {
@@ -372,16 +369,17 @@ std::tuple<DenseTensor, DenseTensor> sort(const DenseTensor& input_source, std::
     auto input = input_source.contiguous();
     const auto columns = input.size(-1);
     if (input.numel() == 0) {
-        return {input.clone(), empty(input.sizes(), input.options().dtype(kInt64))};
+        return {input.clone(), empty(input.sizes(), input.options().dtype(tensor::kInt64))};
     }
     const auto rows = input.numel() / columns;
     if (input.numel() > INT_MAX)
         throw std::invalid_argument("native segmented sort exceeds 32-bit offsets");
-    auto keys = floating(input.scalar_type()) && input.scalar_type() != kFloat64 ? input.to(kFloat32) : input;
+    auto keys =
+        floating(input.scalar_type()) && input.scalar_type() != tensor::kFloat64 ? input.to(tensor::kFloat32) : input;
     auto output_keys = empty(keys.sizes(), keys.options());
-    auto input_indices = empty(keys.sizes(), keys.options().dtype(kInt64));
-    auto output_indices = empty(keys.sizes(), keys.options().dtype(kInt64));
-    auto segment_offsets = empty({rows + 1}, keys.options().dtype(kInt32));
+    auto input_indices = empty(keys.sizes(), keys.options().dtype(tensor::kInt64));
+    auto output_indices = empty(keys.sizes(), keys.options().dtype(tensor::kInt64));
+    auto segment_offsets = empty({rows + 1}, keys.options().dtype(tensor::kInt32));
     const auto [blocks, threads] = launch_geometry(keys.numel());
     const auto stream = current_stream(keys.get_device()).stream();
     initialize_sort_indices_kernel<<<blocks, threads, 0, stream>>>(
@@ -422,8 +420,8 @@ std::tuple<DenseTensor, DenseTensor> sort(const DenseTensor& input_source, std::
     return {output_keys.to(input_source.scalar_type()), output_indices};
 }
 
-std::tuple<DenseTensor, DenseTensor> topk(const DenseTensor& input, std::int64_t count, std::int64_t dimension,
-                                          bool largest, bool) {
+std::tuple<tensor::DenseTensor, tensor::DenseTensor> topk(const tensor::DenseTensor& input, std::int64_t count,
+                                                          std::int64_t dimension, bool largest, bool) {
     input.require_dense();
     const auto selected = normalize_dimension(dimension, input.dim());
     if (count < 0 || count > input.size(selected)) {
@@ -432,14 +430,15 @@ std::tuple<DenseTensor, DenseTensor> topk(const DenseTensor& input, std::int64_t
     auto shape = input.sizes().vec();
     shape[selected] = count;
     if (count == 0 || input.numel() == 0) {
-        return {empty(shape, input.options()), empty(shape, input.options().dtype(kInt64))};
+        return {empty(shape, input.options()), empty(shape, input.options().dtype(tensor::kInt64))};
     }
     if (input.is_cuda() && selected + 1 == input.dim() &&
         (count <= 256 || (count <= 2048 && count * 4 <= input.size(-1))) &&
-        (input.scalar_type() == kFloat32 || input.scalar_type() == kFloat16 || input.scalar_type() == kBFloat16)) {
+        (input.scalar_type() == tensor::kFloat32 || input.scalar_type() == tensor::kFloat16 ||
+         input.scalar_type() == tensor::kBFloat16)) {
         DeviceGuard guard(input.get_device());
-        auto keys = input.to(kFloat32).contiguous();
-        DenseTensor indices;
+        auto keys = input.to(tensor::kFloat32).contiguous();
+        tensor::DenseTensor indices;
         const auto rows = input.numel() / input.size(-1);
         auto columns = input.size(-1);
         const auto stream = current_stream(input.get_device()).stream();
@@ -448,7 +447,7 @@ std::tuple<DenseTensor, DenseTensor> topk(const DenseTensor& input, std::int64_t
             const int tile = 256 * items;
             const auto tiles = (columns + tile - 1) / tile;
             auto next_keys = empty({rows, tiles * count}, keys.options());
-            auto next_indices = empty(next_keys.sizes(), keys.options().dtype(kInt64));
+            auto next_indices = empty(next_keys.sizes(), keys.options().dtype(tensor::kInt64));
             const int blocks = static_cast<int>(std::min<std::int64_t>(rows * tiles, 65535));
             const auto launch = [&]<bool Descending, int Items>() {
                 constexpr auto bytes =
@@ -490,26 +489,27 @@ std::tuple<DenseTensor, DenseTensor> topk(const DenseTensor& input, std::int64_t
     return {values.narrow(dimension, 0, count).contiguous(), indices.narrow(dimension, 0, count).contiguous()};
 }
 
-DenseTensor layer_norm(const DenseTensor& input, std::span<const std::int64_t> normalized_shape,
-                       const DenseTensor& weight, const DenseTensor& bias, double epsilon) {
+tensor::DenseTensor layer_norm(const tensor::DenseTensor& input, std::span<const std::int64_t> normalized_shape,
+                               const tensor::DenseTensor& weight, const tensor::DenseTensor& bias, double epsilon) {
     input.require_dense();
     weight.require_dense();
     bias.require_dense();
     if (normalized_shape.size() != 1 || normalized_shape.front() != input.size(-1)) {
         throw std::invalid_argument("native layer_norm currently supports the final dimension");
     }
-    auto working = input.to(kFloat32);
+    auto working = input.to(tensor::kFloat32);
     auto average = working.mean(-1, true);
     auto variance = (working - average).square().mean(-1, true);
     auto result = (working - average) * rsqrt(variance + epsilon);
     if (weight.defined())
-        result = result * weight.to(result.device(), kFloat32);
+        result = result * weight.to(result.device(), tensor::kFloat32);
     if (bias.defined())
-        result = result + bias.to(result.device(), kFloat32);
+        result = result + bias.to(result.device(), tensor::kFloat32);
     return result.to(input.scalar_type());
 }
 
-DenseTensor constant_pad_nd(const DenseTensor& input, std::span<const std::int64_t> padding, double value) {
+tensor::DenseTensor constant_pad_nd(const tensor::DenseTensor& input, std::span<const std::int64_t> padding,
+                                    double value) {
     input.require_dense();
     if (padding.size() % 2 != 0 || padding.size() / 2 > static_cast<std::size_t>(input.dim())) {
         throw std::invalid_argument("constant_pad_nd padding rank is invalid");

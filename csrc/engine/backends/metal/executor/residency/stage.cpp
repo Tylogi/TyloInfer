@@ -41,11 +41,11 @@ std::size_t count_rows(const std::vector<std::int64_t>& shape) {
 
 struct RowReader::Source {
     enum class Kind { dense, tq, gguf } kind;
-    std::vector<Tensor> tables;
+    std::vector<tensor::Tensor> tables;
     std::int64_t rows;
 };
 
-std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<Tensor> tables, std::int64_t rows) {
+std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<tensor::Tensor> tables, std::int64_t rows) {
     if (tables.empty())
         return {};
     const auto* first = tables.front().representation<Rows>();
@@ -78,14 +78,15 @@ std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<Tensor> t
     return std::make_shared<Source>(Source{kind, std::move(tables), rows});
 }
 
-std::vector<std::pair<Device, std::size_t>> RowReader::stage_growth(const std::shared_ptr<const Source>& source,
-                                                                    const std::vector<std::int64_t>& shape,
-                                                                    const Device& device, std::size_t* pinned_bytes) {
-    if (!source || device != Device(DeviceType::metal))
+std::vector<std::pair<tensor::Device, std::size_t>> RowReader::stage_growth(const std::shared_ptr<const Source>& source,
+                                                                            const std::vector<std::int64_t>& shape,
+                                                                            const tensor::Device& device,
+                                                                            std::size_t* pinned_bytes) {
+    if (!source || device != tensor::Device(tensor::DeviceType::metal))
         throw std::invalid_argument("invalid Metal row stage source");
     const auto count = count_rows(shape);
     const auto& first = source->tables.front();
-    const auto output = multiply(multiply(count, std::size_t(first.size(1))), scalar_size(first.scalar_type()));
+    const auto output = multiply(multiply(count, std::size_t(first.size(1))), tensor::scalar_size(first.scalar_type()));
     std::size_t host = output, packed = 0;
     if (source->kind != Source::Kind::dense) {
         std::size_t bound = 0;
@@ -103,7 +104,7 @@ std::vector<std::pair<Device, std::size_t>> RowReader::stage_growth(const std::s
     const auto device_bytes = add(multiply(output, 2), packed);
     if (pinned_bytes)
         *pinned_bytes = 0;
-    return {{Device(kCPU), host}, {device, device_bytes}};
+    return {{tensor::Device(tensor::kCPU), host}, {device, device_bytes}};
 }
 
 namespace {
@@ -117,12 +118,13 @@ HostRows read_rows(const std::shared_ptr<const RowReader::Source>& source, const
     metal::MlxTqRowBatch tq;
     std::vector<std::byte> dense;
     if (source->kind == RowReader::Source::Kind::dense)
-        dense.resize(multiply(multiply(count, std::size_t(width)), scalar_size(source->tables.front().scalar_type())));
+        dense.resize(
+            multiply(multiply(count, std::size_t(width)), tensor::scalar_size(source->tables.front().scalar_type())));
     if (source->kind == RowReader::Source::Kind::gguf)
         dense.resize(
             multiply(count, std::size_t(source->tables.front().representation<Rows>()->gguf()->staged_row_bytes())));
     std::vector<std::vector<Rows::Row>> reads(source->tables.size());
-    std::vector<std::vector<ReadSpan>> packed_reads(source->tables.size());
+    std::vector<std::vector<encoding::ReadSpan>> packed_reads(source->tables.size());
     for (std::size_t i = 0; i < ids.size(); ++i) {
         const auto id = ids[i];
         if (id < 0 || std::uint64_t(id / source->rows) >= source->tables.size())
@@ -134,8 +136,8 @@ HostRows read_rows(const std::shared_ptr<const RowReader::Source>& source, const
             throw std::out_of_range("Metal row id is out of bounds");
         const auto* rows = table.representation<Rows>();
         if (source->kind == RowReader::Source::Kind::dense) {
-            reads[shard].emplace_back(row, dense.data() + i * std::size_t(width) *
-                                                              scalar_size(source->tables.front().scalar_type()));
+            reads[shard].emplace_back(
+                row, dense.data() + i * std::size_t(width) * tensor::scalar_size(source->tables.front().scalar_type()));
         } else if (source->kind == RowReader::Source::Kind::tq) {
             auto image = rows->tq()->slice_rows(row, row + 1);
             metal::MlxMappedTqRows(image, int(width)).append_row(0, tq);
@@ -153,11 +155,11 @@ HostRows read_rows(const std::shared_ptr<const RowReader::Source>& source, const
             source->tables[i].representation<Rows>()->gguf()->read_staged_rows(packed_reads[i]);
     return {std::move(dense), std::move(tq)};
 }
-Tensor decode_rows(const std::shared_ptr<const RowReader::Source>& source, const std::vector<std::int64_t>& shape,
-                   HostRows& packet) {
+tensor::Tensor decode_rows(const std::shared_ptr<const RowReader::Source>& source,
+                           const std::vector<std::int64_t>& shape, HostRows& packet) {
     auto dimensions = shape;
     dimensions.push_back(source->tables.front().size(1));
-    Tensor values;
+    tensor::Tensor values;
     if (source->kind == RowReader::Source::Kind::dense) {
         values = metal::copy_from_host(packet.dense.data(), dimensions, source->tables.front().scalar_type());
     } else {
@@ -166,7 +168,7 @@ Tensor decode_rows(const std::shared_ptr<const RowReader::Source>& source, const
                 return packet.tq.decode();
             const auto& table = *source->tables.front().representation<Rows>()->gguf();
             if (table.staged_type() == GGML_TYPE_F16)
-                return metal::as_array(metal::copy_from_host(packet.dense.data(), dimensions, kFloat16));
+                return metal::as_array(metal::copy_from_host(packet.dense.data(), dimensions, tensor::kFloat16));
             std::string dtype = "GGUF_";
             for (const auto c : std::string_view(ggml_type_name(table.staged_type())))
                 dtype.push_back(char(std::toupper(static_cast<unsigned char>(c))));
@@ -198,7 +200,7 @@ class MetalRowRead {
         if (group)
             group->require_new_reader(this);
         clear();
-        const auto growth = RowReader::stage_growth(source_, shape, Device(DeviceType::metal));
+        const auto growth = RowReader::stage_growth(source_, shape, tensor::Device(tensor::DeviceType::metal));
         if (growth.front().second > row_prefetch_limit)
             return false;
         std::packaged_task<HostRows()> job([source = source_, ids] { return read_rows(source, ids); });
@@ -235,16 +237,17 @@ class MetalRowRead {
 
 class MetalRowStage final : public RowStage {
   public:
-    MetalRowStage(std::shared_ptr<const RowReader::Source> source, std::vector<std::int64_t> shape, Device device,
-                  std::shared_ptr<MetalRowRead> reader)
+    MetalRowStage(std::shared_ptr<const RowReader::Source> source, std::vector<std::int64_t> shape,
+                  tensor::Device device, std::shared_ptr<MetalRowRead> reader)
         : reader_(std::move(reader)), source_(std::move(source)), shape_(std::move(shape)), count_(count_rows(shape_)) {
-        if (!source_ || device != Device(DeviceType::metal))
+        if (!source_ || device != tensor::Device(tensor::DeviceType::metal))
             throw std::invalid_argument("invalid Metal row stage");
         auto dimensions = shape_;
         dimensions.push_back(source_->tables.front().size(1));
-        output_ = ops::zeros(dimensions, TensorOptions().device(device).dtype(source_->tables.front().scalar_type()));
+        output_ =
+            ops::zeros(dimensions, tensor::TensorOptions().device(device).dtype(source_->tables.front().scalar_type()));
     }
-    const Tensor& output() const override { return output_; }
+    const tensor::Tensor& output() const override { return output_; }
     bool mapped_rows() const override { return false; }
     void upload(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) override {
         if (shape != shape_ || ids.size() != count_)
@@ -267,7 +270,7 @@ class MetalRowStage final : public RowStage {
     std::shared_ptr<const RowReader::Source> source_;
     std::vector<std::int64_t> shape_;
     std::size_t count_;
-    Tensor output_;
+    tensor::Tensor output_;
     HostRows packet_;
     bool ready_ = false;
 };
@@ -289,14 +292,14 @@ bool RowReader::prefetch(const std::vector<std::int64_t>& ids, const std::vector
                          RowPrefetchGroup* group) {
     return impl_->reader->issue(ids, shape, group);
 }
-Tensor RowReader::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
-                          const Device& device) {
-    if (device != Device(DeviceType::metal) || ids.size() != count_rows(shape))
+tensor::Tensor RowReader::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
+                                  const tensor::Device& device) {
+    if (device != tensor::Device(tensor::DeviceType::metal) || ids.size() != count_rows(shape))
         throw std::invalid_argument("invalid Metal row lookup geometry");
     auto packet = impl_->reader->collect(ids, shape);
     return decode_rows(impl_->source, shape, packet);
 }
-std::shared_ptr<RowStage> RowReader::stage(const std::vector<std::int64_t>& shape, const Device& device) {
+std::shared_ptr<RowStage> RowReader::stage(const std::vector<std::int64_t>& shape, const tensor::Device& device) {
     return std::make_shared<MetalRowStage>(impl_->source, shape, device, impl_->reader);
 }
 

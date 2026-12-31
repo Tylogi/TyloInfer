@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::nvq {
+namespace tyloi::encoding::nvq {
 
 struct Data {
     int format = 0;
@@ -41,9 +41,9 @@ constexpr int index_bits(int format) {
 
 Data unpack(const std::vector<uint8_t>& blob, const std::string& dtype);
 
-} // namespace tyloi::nvq
+} // namespace tyloi::encoding::nvq
 
-namespace tyloi::nepq {
+namespace tyloi::encoding::nepq {
 
 struct Data {
     int profile = -1;
@@ -83,4 +83,4 @@ struct Data {
 
 Data unpack(const std::vector<uint8_t>& blob, const std::string& dtype, const std::vector<uint8_t>& runtime_payload);
 
-} // namespace tyloi::nepq
+} // namespace tyloi::encoding::nepq

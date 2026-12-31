@@ -1,14 +1,16 @@
 #pragma once
 
 namespace tyloi {
+namespace tensor {
 class Tensor;
 }
+} // namespace tyloi
 
 namespace tyloi::cuda::test {
 void verify_session_capture_placement();
 namespace session_capture_placement_detail {
 void require(bool value, const char* message);
-void same(const Tensor& actual, const Tensor& expected);
+void same(const tensor::Tensor& actual, const tensor::Tensor& expected);
 void qwen4_cases();
 } // namespace session_capture_placement_detail
 } // namespace tyloi::cuda::test

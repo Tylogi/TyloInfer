@@ -10,9 +10,9 @@ namespace tyloi::cuda {
 // device. Packed rows use the ordinary quantized attention path, not the dense
 // contiguous-tail kernels. This checks storage only; callers own head ratios,
 // query geometry and the lifetime of the captured backing.
-inline bool supports_contiguous_kv_graph(const state::KvView& cache, Device device) {
+inline bool supports_contiguous_kv_graph(const state::KvView& cache, tensor::Device device) {
     if (!device.is_cuda() || !cache.defined() || cache.paged() || cache.ring || cache.batch <= 0 || cache.heads <= 0 ||
-        cache.head_dim <= 0 || (cache.dtype != kFloat16 && cache.dtype != kBFloat16) ||
+        cache.head_dim <= 0 || (cache.dtype != tensor::kFloat16 && cache.dtype != tensor::kBFloat16) ||
         !state::kv_bits_valid(cache.quantization.bits))
         return false;
     const auto packed = cache.quantization.enabled();
@@ -24,8 +24,8 @@ inline bool supports_contiguous_kv_graph(const state::KvView& cache, Device devi
         packed ? state::kv_packed_width(int(cache.head_dim), cache.quantization.key_bits()) : cache.head_dim;
     const auto value_width =
         packed ? state::kv_packed_width(int(cache.head_dim), cache.quantization.value_bits()) : cache.head_dim;
-    const auto dtype = packed ? kInt32 : cache.dtype;
-    const auto valid = [&](const Tensor& tensor, std::int64_t width) {
+    const auto dtype = packed ? tensor::kInt32 : cache.dtype;
+    const auto valid = [&](const tensor::Tensor& tensor, std::int64_t width) {
         return tensor && !tensor.is_encoded() && tensor.device() == device && tensor.is_contiguous() &&
                tensor.dim() == 4 && tensor.scalar_type() == dtype && tensor.size(0) == cache.batch &&
                tensor.size(1) == cache.heads && tensor.size(2) > 0 &&

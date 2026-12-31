@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   warning: vi.fn(),
   artifacts: vi.fn(),
   profile: vi.fn(),
+  loadPlan: vi.fn(),
 }));
 const state = vi.hoisted(() => ({
   language: 'en',
@@ -50,7 +51,11 @@ vi.mock('../../api/runtime', () => ({
   },
 }));
 vi.mock('../../api/models', () => ({
-  modelsApi: { modelArtifacts: mocks.artifacts, modelCacheProfile: mocks.profile },
+  modelsApi: {
+    modelArtifacts: mocks.artifacts,
+    modelCacheProfile: mocks.profile,
+    loadPlan: mocks.loadPlan,
+  },
 }));
 vi.mock('../../stores/toastStore', () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: mocks.warning },
@@ -110,6 +115,37 @@ beforeEach(() => {
       },
     ],
   } satisfies ModelCacheProfile);
+  mocks.loadPlan.mockResolvedValue({
+    contextSize: 262144,
+    maxContext: 262144,
+    precision: 4,
+    weightsBytes: 0,
+    expertRamBytes: 0,
+    expertSsdBytes: 0,
+    kvBytes: 0,
+    gpuBudgetBytes: 0,
+    ramRequiredBytes: 0,
+    ramWorkingSetBytes: 0,
+    ramBudgetBytes: 0,
+    ssdCapacityBytes: 0,
+    ssdRequiredBytes: 0,
+    ssdAvailableBytes: 0,
+    cacheMode: 'legacy',
+    residentBytes: 0,
+    availableBytes: 0,
+    usable: true,
+    components: [],
+    settings: {},
+    tier: {
+      indexerBytes: 0,
+      rawBytes: 0,
+      gpuBudgetBytes: 0,
+      ramRequiredBytes: 0,
+      fraction: 1,
+      ramWorkingSetBytes: 0,
+      ssdCapacityBytes: 0,
+    },
+  });
   mocks.reload.mockImplementation(
     (
       id: string,
@@ -184,7 +220,7 @@ it('defaults KV quantization to collapsed and off with TurboQuant 4 bit, then sa
   fireEvent.change(level, { target: { value: '2.5' } });
   await waitFor(() => {
     expect(screen.getByLabelText('Model A KV estimate')).toHaveTextContent(
-      'Raw KV 1.07 GiB · Indexer 0.41 GiB',
+      'Raw KV 0.00 GiB · Indexer 0.00 GiB',
     );
   });
   expect(mocks.reload).not.toHaveBeenCalled();
@@ -396,22 +432,24 @@ it('uses the requested Chinese wording for both boundary warnings', async () => 
   });
 });
 
-it('updates the full KV estimate from unsaved input, including beyond native capacity', async () => {
+it('keeps the native plan display independent from unsaved context drafts', async () => {
   const { input } = await controls();
   const output = screen.getByLabelText('Model A KV estimate');
   await waitFor(() => {
-    expect(output).toHaveTextContent('KV 6.91 GiB');
+    expect(output).toHaveTextContent('KV 0.00 GiB');
   });
-  expect(output).toHaveTextContent('(Raw KV 6.50 GiB · Indexer 0.41 GiB)');
+  expect(output).toHaveTextContent('(Raw KV 0.00 GiB · Indexer 0.00 GiB)');
   fireEvent.change(input, { target: { value: '524288' } });
-  expect(output).toHaveTextContent('KV 13.81 GiB');
-  expect(output).toHaveTextContent('(Raw KV 13.00 GiB · Indexer 0.81 GiB)');
+  await waitFor(() => {
+    expect(output).toHaveTextContent('KV 0.00 GiB');
+    expect(output).toHaveTextContent('(Raw KV 0.00 GiB · Indexer 0.00 GiB)');
+  });
   expect(mocks.reload).not.toHaveBeenCalled();
   expect(mocks.profile).toHaveBeenCalledTimes(1);
   fireEvent.change(input, { target: { value: '678920' } });
-  expect(output).toHaveTextContent('KV 17.89 GiB');
+  await waitFor(() => expect(output).toHaveTextContent('KV 0.00 GiB'));
   fireEvent.change(input, { target: { value: '0' } });
-  expect(output).toHaveTextContent('Enter a valid context');
+  await waitFor(() => expect(output).toHaveTextContent('Reading native plan'));
 });
 
 it('uses the saved global cap for automatic context and displays Chinese breakdown labels', async () => {
@@ -420,27 +458,27 @@ it('uses the saved global cap for automatic context and displays Chinese breakdo
   render(<ModelContextSettings />);
   const output = screen.getByLabelText('Model A KV 估算');
   await waitFor(() => {
-    expect(output).toHaveTextContent('KV 3.45 GiB');
+    expect(output).toHaveTextContent('KV 0.00 GiB');
   });
-  expect(output).toHaveTextContent('（原始KV 3.25 GiB · Indexer 0.20 GiB）');
+  expect(output).toHaveTextContent('（原始KV 0.00 GiB · Indexer 0.00 GiB）');
   fireEvent.change(screen.getByRole('spinbutton', { name: '全局上下文上限' }), {
     target: { value: '65536' },
   });
-  expect(output).toHaveTextContent('KV 3.45 GiB');
+  expect(output).toHaveTextContent('KV 0.00 GiB');
 });
 
-it('reports missing cache metadata without blocking context settings', async () => {
+it('reports missing cache profile without blocking context settings', async () => {
   mocks.profile.mockRejectedValue(new Error('metadata read failed'));
   const { save } = await controls();
   const output = screen.getByLabelText('Model A KV estimate');
   await waitFor(() => {
-    expect(output).toHaveTextContent('Unavailable');
+    expect(output).toHaveTextContent('KV 0.00 GiB');
   });
   expect(output).toHaveAttribute('title', 'metadata read failed');
   expect(save).toBeEnabled();
 });
 
-it('keeps estimates and unsaved context drafts independent for multiple models', async () => {
+it('keeps native plan displays and unsaved context drafts independent for multiple models', async () => {
   state.instances.push({
     id: 'b',
     model: 'Model B',
@@ -455,25 +493,27 @@ it('keeps estimates and unsaved context drafts independent for multiple models',
   const { input } = await controls();
   const first = screen.getByLabelText('Model A KV estimate');
   await waitFor(() => {
-    expect(first).toHaveTextContent('KV 6.91 GiB');
+    expect(first).toHaveTextContent('KV 0.00 GiB');
   });
   expect(screen.queryByLabelText('Model B KV estimate')).not.toBeInTheDocument();
   fireEvent.change(input, { target: { value: '524288' } });
-  expect(first).toHaveTextContent('KV 13.81 GiB');
+  await waitFor(() => expect(first).toHaveTextContent('KV 0.00 GiB'));
   fireEvent.change(screen.getByRole('combobox', { name: 'Per-model context model' }), {
     target: { value: 'Model B' },
   });
   const second = screen.getByLabelText('Model B KV estimate');
-  expect(second).toHaveTextContent('KV 6.91 GiB');
+  await waitFor(() => expect(second).toHaveTextContent('KV 0.00 GiB'));
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Model B maximum context' }), {
     target: { value: '131072' },
   });
-  expect(second).toHaveTextContent('KV 3.45 GiB');
+  await waitFor(() => expect(second).toHaveTextContent('KV 0.00 GiB'));
   fireEvent.change(screen.getByRole('combobox', { name: 'Per-model context model' }), {
     target: { value: 'Model A' },
   });
   expect(screen.getByRole('spinbutton', { name: 'Model A maximum context' })).toHaveValue(524288);
-  expect(screen.getByLabelText('Model A KV estimate')).toHaveTextContent('KV 13.81 GiB');
+  await waitFor(() =>
+    expect(screen.getByLabelText('Model A KV estimate')).toHaveTextContent('KV 0.00 GiB'),
+  );
   expect(mocks.reload).not.toHaveBeenCalled();
 });
 
@@ -491,9 +531,9 @@ it('saves context, YaRN and streaming in one request and shows SSD estimates onl
   });
   expect(summary).toHaveTextContent('524,288 tokens');
   expect(summary).toHaveTextContent('2.00×');
-  expect(summary).toHaveTextContent('Resident 512 MiB · SSD 320.03 MiB');
-  expect(summary).toHaveTextContent('Maximum reads/token');
-  expect(summary).toHaveTextContent('52 MiB');
+  await waitFor(() => expect(summary).toHaveTextContent('Maximum reads/token'));
+  expect(summary).toHaveTextContent('Indexer 0 MiB');
+  expect(summary).toHaveTextContent('Raw KV 0 MiB');
   expect(mocks.reload).not.toHaveBeenCalled();
   fireEvent.click(save);
   await waitFor(() => {

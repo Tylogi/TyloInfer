@@ -23,8 +23,8 @@ struct PredictorState final : tyloi::models::MtpState {
 };
 
 struct Mtp final : tyloi::models::Mtp {
-    using DenseTensor = ::tyloi::DenseTensor;
-    using Parameter = ::tyloi::Tensor;
+    using DenseTensor = tensor::DenseTensor;
+    using Parameter = tensor::Tensor;
     struct Layer {
         Parameter attention_norm, ffn_norm;
         std::unique_ptr<SparseMla> attention;
@@ -36,7 +36,7 @@ struct Mtp final : tyloi::models::Mtp {
     Linear fusion;
     std::vector<Layer> layers;
 
-    Mtp(::tyloi::Tensor embedding, int primary);
+    Mtp(tensor::Tensor embedding, int primary);
     ~Mtp() override;
     Mtp(Mtp&&) noexcept;
 
@@ -53,13 +53,13 @@ struct Mtp final : tyloi::models::Mtp {
 
     void reset(tyloi::models::MtpState& state, int64_t next_batch = 1) const override;
 
-    std::pair<DenseTensor, DenseTensor> evaluate(tyloi::models::MtpState& state, const DenseTensor& hidden,
-                                                 const DenseTensor& ids, int64_t depth = 0, bool cache = true,
-                                                 const DenseTensor& supplied_positions = {},
-                                                 const DenseTensor& supplied_embeddings = {}) const;
+    std::pair<tensor::DenseTensor, tensor::DenseTensor>
+    evaluate(tyloi::models::MtpState& state, const tensor::DenseTensor& hidden, const tensor::DenseTensor& ids,
+             int64_t depth = 0, bool cache = true, const tensor::DenseTensor& supplied_positions = {},
+             const tensor::DenseTensor& supplied_embeddings = {}) const;
 
-    tyloi::models::MtpStep step(tyloi::models::MtpState& state, const ::tyloi::Tensor& hidden,
-                                const ::tyloi::Tensor& ids, const ::tyloi::Tensor& positions = {},
+    tyloi::models::MtpStep step(tyloi::models::MtpState& state, const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                                const tensor::Tensor& positions = {},
                                 const tyloi::models::ForwardOptions& = {}) const override;
 
     void trim_cache_to(tyloi::models::MtpState& state, int64_t position) const override;
@@ -71,7 +71,7 @@ struct Mtp final : tyloi::models::Mtp {
     bool preserve_output_dtype() const noexcept override;
 
   private:
-    ::tyloi::Tensor embedding_;
+    tensor::Tensor embedding_;
     int primary_;
 };
 

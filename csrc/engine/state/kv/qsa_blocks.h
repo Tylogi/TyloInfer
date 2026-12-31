@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -16,6 +17,7 @@ struct QsaKvStoreConfig {
     std::size_t microblock_rows = 4;
     std::string directory;
     std::function<void(std::size_t)> reserve;
+    std::filesystem::path budget_directory;
 };
 
 struct QsaKvStoreStats {

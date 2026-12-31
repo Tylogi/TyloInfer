@@ -1,5 +1,5 @@
 #include "engine/weights/source/source.h"
-#include "../kernels/projection/gguf/residual/row_residual.h"
+#include "../kernels/projection/gguf/residual/residual.h"
 #include "engine/tensor/encoding/ggml/include/ggml.h"
 #include "tests/row_residual_fixture.h"
 #include <cuda_runtime.h>
@@ -40,10 +40,10 @@ int main(int argc, char** argv) try {
         std::cout << "SKIP: CUDA device unavailable\n";
         return 77;
     }
-    std::unique_ptr<RowResidualFixture> generated;
+    std::unique_ptr<tyloi::test::RowResidualFixture> generated;
     if (argc == 1)
-        generated = std::make_unique<RowResidualFixture>(10, 137);
-    tyloi::RowResidualFile file(argc == 2 ? std::filesystem::path(argv[1]) : generated->path());
+        generated = std::make_unique<tyloi::test::RowResidualFixture>(10, 137);
+    tyloi::weights::RowResidualFile file(argc == 2 ? std::filesystem::path(argv[1]) : generated->path());
     const auto rows = std::int64_t(file.row_count()), columns = std::int64_t(file.columns());
     if (rows % 2)
         throw std::runtime_error("fixture needs an even number of rows for the two-expert test");

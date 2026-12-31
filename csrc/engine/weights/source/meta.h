@@ -16,7 +16,7 @@
 #include <variant>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::weights {
 
 // Model configuration and manifest values. The wire codec lives in metadata.cpp.
 class Metadata {
@@ -120,10 +120,6 @@ class Metadata {
     std::variant<std::nullptr_t, bool, std::int64_t, std::uint64_t, double, std::string, Array, Object> data_;
 };
 
-} // namespace tyloi
-
-namespace tyloi::source {
-
 // Extract a declared identity from metadata, without consulting a file name or path.
 std::optional<std::string> checkpoint_identity(const std::unordered_map<std::string, std::string>& metadata);
 
@@ -149,4 +145,4 @@ std::vector<std::byte> read_file(const std::filesystem::path& path,
 std::string read_text(const std::filesystem::path& path);
 Metadata parse_json(std::string_view payload, const std::filesystem::path& path);
 
-} // namespace tyloi::source
+} // namespace tyloi::weights

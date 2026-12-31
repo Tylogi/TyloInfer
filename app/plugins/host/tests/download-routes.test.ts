@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isRpcMethod, resolveRpc } from '#plugin-contracts/rpc/schema';
+import { isRpcMethod, resolveRpc } from '../../../shared/contracts/rpc/schema.ts';
 const resolve = (method: string, payload: unknown) =>
   isRpcMethod(method) ? resolveRpc(method, payload) : null;
 

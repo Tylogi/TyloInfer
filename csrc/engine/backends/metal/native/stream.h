@@ -23,7 +23,7 @@ class Stream final {
   private:
     struct Submission {
         std::vector<mlx::core::array> outputs;
-        std::vector<std::shared_ptr<TensorStorage>> backings;
+        std::vector<std::shared_ptr<tensor::TensorStorage>> backings;
         std::vector<mlx::core::Stream> streams;
     };
     void record(const std::vector<mlx::core::array>& values);

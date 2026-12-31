@@ -8,7 +8,8 @@
 
 namespace tyloi::ops {
 namespace mx = mlx::core;
-void prepare_two_streams(const Tensor& function, const Tensor& bias, float scale, int iterations, bool identity) {
+void prepare_two_streams(const tensor::Tensor& function, const tensor::Tensor& bias, float scale, int iterations,
+                         bool identity) {
     auto* preparation = metal::MlxKernelPreparation::current();
     if (!preparation)
         return;
@@ -25,7 +26,7 @@ struct IndependentHc::Impl {
     mx::array function, scale, bias;
     IndependentHcConfig config;
     std::unique_ptr<metal::MlxHyperConnection> connection;
-    Impl(const Tensor& f, const Tensor& s, const Tensor& b, IndependentHcConfig c)
+    Impl(const tensor::Tensor& f, const tensor::Tensor& s, const tensor::Tensor& b, IndependentHcConfig c)
         : function(metal::as_array(f)), scale(metal::as_array(s)), bias(metal::as_array(b)), config(c) {
         if (c.streams < 2 || function.ndim() != 2 || function.shape(1) % c.streams ||
             (scale.size() != 1 && scale.size() != 2) || function.shape(0) != c.streams * scale.size() ||
@@ -41,24 +42,25 @@ struct IndependentHc::Impl {
             connection = std::make_unique<metal::MlxHyperConnection>(function, bias, policy, factors);
         }
     }
-    std::optional<metal::MlxHyperNorm> norm(const Tensor& weight) const {
+    std::optional<metal::MlxHyperNorm> norm(const tensor::Tensor& weight) const {
         if (!weight)
             return std::nullopt;
         return metal::MlxHyperNorm(metal::as_array(weight), config.epsilon);
     }
 };
-IndependentHc::IndependentHc(const Tensor& f, const Tensor& s, const Tensor& b, IndependentHcConfig c)
+IndependentHc::IndependentHc(const tensor::Tensor& f, const tensor::Tensor& s, const tensor::Tensor& b,
+                             IndependentHcConfig c)
     : impl_(std::make_unique<Impl>(f, s, b, c)) {}
 IndependentHc::~IndependentHc() = default;
 IndependentHc::IndependentHc(IndependentHc&&) noexcept = default;
 IndependentHc& IndependentHc::operator=(IndependentHc&&) noexcept = default;
-void IndependentHc::prepare(const Tensor& norm, ScalarType dtype) const {
+void IndependentHc::prepare(const tensor::Tensor& norm, tensor::ScalarType dtype) const {
     auto* preparation = metal::MlxKernelPreparation::current();
     if (!preparation)
         return;
     preparation->collect([&] {
         const int streams = impl_->config.streams, width = impl_->function.shape(1) / streams;
-        const auto type = dtype == kBFloat16 ? mx::bfloat16 : mx::float16;
+        const auto type = dtype == tensor::kBFloat16 ? mx::bfloat16 : mx::float16;
         for (int rows : {1, 2, 3, 4, 8, 16, 32}) {
             auto residual = metal::tensor(mx::zeros({1, rows, streams, width}, type));
             auto mix = pre(residual, norm);
@@ -73,7 +75,7 @@ void IndependentHc::prepare(const Tensor& norm, ScalarType dtype) const {
         }
     });
 }
-IndependentHc::Result IndependentHc::pre(const Tensor& residual, const Tensor& weight) const {
+IndependentHc::Result IndependentHc::pre(const tensor::Tensor& residual, const tensor::Tensor& weight) const {
     auto norm = impl_->norm(weight);
     const auto& x = metal::as_array(residual);
     if (impl_->connection) {
@@ -91,9 +93,9 @@ IndependentHc::Result IndependentHc::pre(const Tensor& residual, const Tensor& w
         branch = (*norm)(branch, x.dtype());
     return {metal::tensor(std::move(branch)), {}};
 }
-std::pair<Tensor, IndependentHc::Result> IndependentHc::pre_after(const Tensor& residual, const Tensor& update,
-                                                                  const Result& previous, const Tensor& weight,
-                                                                  const Tensor& update_weight) const {
+std::pair<tensor::Tensor, IndependentHc::Result>
+IndependentHc::pre_after(const tensor::Tensor& residual, const tensor::Tensor& update, const Result& previous,
+                         const tensor::Tensor& weight, const tensor::Tensor& update_weight) const {
     if (impl_->connection) {
         auto norm = impl_->norm(weight);
         auto update_norm = impl_->norm(update_weight);
@@ -107,8 +109,8 @@ std::pair<Tensor, IndependentHc::Result> IndependentHc::pre_after(const Tensor& 
     auto next = post(residual, update, previous, update_weight, impl_->config.epsilon);
     return {next, pre(next, weight)};
 }
-Tensor IndependentHc::post(const Tensor& residual, const Tensor& update, const Result& previous, const Tensor& weight,
-                           double epsilon) {
+tensor::Tensor IndependentHc::post(const tensor::Tensor& residual, const tensor::Tensor& update, const Result& previous,
+                                   const tensor::Tensor& weight, double epsilon) {
     const auto& value = metal::as_array(update);
     const auto branch = weight ? metal::MlxHyperNorm(metal::as_array(weight), epsilon)(value) : value;
     return metal::tensor(metal::MlxHyperConnection::expand(metal::as_array(residual), branch,

@@ -25,9 +25,9 @@ void close(float actual, float expected, float atol, float rtol) {
     }
 }
 
-void check_glu(std::int64_t elements, ScalarType dtype, bool gelu) {
-    const Device gpu{DeviceType::cuda, 0};
-    auto host = empty({2, elements}, TensorOptions{}.dtype(kFloat32));
+void check_glu(std::int64_t elements, tyloi::tensor::ScalarType dtype, bool gelu) {
+    const tyloi::tensor::Device gpu{tyloi::tensor::DeviceType::cuda, 0};
+    auto host = empty({2, elements}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
     for (std::int64_t i = 0; i < elements; ++i) {
         host.data_ptr<float>()[i] = static_cast<float>((i * 13) % 1024 - 512) / 97.0f;
         host.data_ptr<float>()[elements + i] = static_cast<float>((i * 17) % 101 - 50) / 23.0f;
@@ -35,34 +35,34 @@ void check_glu(std::int64_t elements, ScalarType dtype, bool gelu) {
     auto input = host.to(gpu).to(dtype);
     auto gate = input.select(0, 0);
     auto up = input.select(0, 1);
-    auto output = empty({elements}, TensorOptions{}.dtype(dtype).device(gpu));
+    auto output = empty({elements}, tyloi::tensor::TensorOptions{}.dtype(dtype).device(gpu));
     const auto context = default_context(0);
     auto fn = gelu ? kernels::gelu_mul : kernels::silu_mul;
     fn(gate.view_descriptor(), up.view_descriptor(), output.view_descriptor(), context->stream().get());
     context->stream().synchronize();
-    auto got = output.to(kFloat32).cpu();
-    auto rounded = input.to(kFloat32).cpu();
+    auto got = output.to(tyloi::tensor::kFloat32).cpu();
+    auto rounded = input.to(tyloi::tensor::kFloat32).cpu();
     for (std::int64_t i = 0; i < elements; ++i) {
         const double g = rounded.data_ptr<float>()[i];
         const double u = rounded.data_ptr<float>()[elements + i];
         float expected =
             static_cast<float>(gelu ? u * 0.5 * g * (1.0 + std::tanh(0.7978845608028654 * g * (1.0 + 0.044715 * g * g)))
                                     : u * g / (1.0 + std::exp(-g)));
-        if (dtype == kFloat16)
+        if (dtype == tyloi::tensor::kFloat16)
             expected = __half2float(__float2half_rn(expected));
-        close(got.data_ptr<float>()[i], expected, dtype == kFloat16 ? 1.e-3f : 2.e-6f,
-              dtype == kFloat16 ? 1.e-3f : 2.e-6f);
+        close(got.data_ptr<float>()[i], expected, dtype == tyloi::tensor::kFloat16 ? 1.e-3f : 2.e-6f,
+              dtype == tyloi::tensor::kFloat16 ? 1.e-3f : 2.e-6f);
     }
 }
 
-void check_gate_beta(std::int64_t tokens, ScalarType dtype, bool stable_softplus = false) {
-    const Device gpu{DeviceType::cuda, 0};
+void check_gate_beta(std::int64_t tokens, tyloi::tensor::ScalarType dtype, bool stable_softplus = false) {
+    const tyloi::tensor::Device gpu{tyloi::tensor::DeviceType::cuda, 0};
     constexpr std::int64_t batch = 2, width = 7;
     const auto elements = batch * tokens * width;
-    auto alpha_host = empty({batch, width, tokens}, TensorOptions{}.dtype(kFloat32));
-    auto beta_host = empty({batch, tokens, width}, TensorOptions{}.dtype(kFloat32));
-    auto dt_host = empty({width}, TensorOptions{}.dtype(kFloat32));
-    auto log_host = empty({width}, TensorOptions{}.dtype(kFloat32));
+    auto alpha_host = empty({batch, width, tokens}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
+    auto beta_host = empty({batch, tokens, width}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
+    auto dt_host = empty({width}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
+    auto log_host = empty({width}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
     for (std::int64_t i = 0; i < elements; ++i) {
         alpha_host.data_ptr<float>()[i] = static_cast<float>((i * 17) % 101 - 50);
         beta_host.data_ptr<float>()[i] = static_cast<float>((i * 13) % 101 - 50) / 7.f;
@@ -76,15 +76,17 @@ void check_gate_beta(std::int64_t tokens, ScalarType dtype, bool stable_softplus
     auto beta = beta_host.to(gpu).to(dtype);
     auto dt = dt_host.to(gpu);
     auto log_a = log_host.to(gpu);
-    auto gates = empty({batch, width, tokens}, TensorOptions{}.dtype(kFloat32).device(gpu));
-    auto betas = empty({batch, width, tokens}, TensorOptions{}.dtype(kFloat32).device(gpu));
+    auto gates =
+        empty({batch, width, tokens}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(gpu));
+    auto betas =
+        empty({batch, width, tokens}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(gpu));
     const auto context = default_context(0);
     kernels::linear_gate_beta(alpha.view_descriptor(), beta.view_descriptor(), dt.view_descriptor(),
                               log_a.view_descriptor(), gates.view_descriptor(), betas.view_descriptor(),
                               context->stream().get(), stable_softplus);
     context->stream().synchronize();
-    auto a_ref = alpha.contiguous().to(kFloat32).cpu();
-    auto b_ref = beta.contiguous().to(kFloat32).cpu();
+    auto a_ref = alpha.contiguous().to(tyloi::tensor::kFloat32).cpu();
+    auto b_ref = beta.contiguous().to(tyloi::tensor::kFloat32).cpu();
     auto g_got = gates.cpu();
     auto b_got = betas.cpu();
     for (std::int64_t b = 0; b < batch; ++b) {
@@ -106,17 +108,17 @@ void check_gate_beta(std::int64_t tokens, ScalarType dtype, bool stable_softplus
 }
 
 void check_half_saturation() {
-    const Device gpu{DeviceType::cuda, 0};
-    auto host = empty({2, 3}, TensorOptions{}.dtype(kFloat32));
+    const tyloi::tensor::Device gpu{tyloi::tensor::DeviceType::cuda, 0};
+    auto host = empty({2, 3}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
     const float values[] = {200.f, 200.f, -200.f, 400.f, -400.f, 400.f};
     std::copy(std::begin(values), std::end(values), host.data_ptr<float>());
-    auto input = host.to(gpu).to(kFloat16);
-    auto output = empty({3}, TensorOptions{}.dtype(kFloat16).device(gpu));
+    auto input = host.to(gpu).to(tyloi::tensor::kFloat16);
+    auto output = empty({3}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat16).device(gpu));
     const auto context = default_context(0);
     kernels::gelu_mul(input.select(0, 0).view_descriptor(), input.select(0, 1).view_descriptor(),
                       output.view_descriptor(), context->stream().get());
     context->stream().synchronize();
-    const auto got = output.to(kFloat32).cpu();
+    const auto got = output.to(tyloi::tensor::kFloat32).cpu();
     close(got.data_ptr<float>()[0], 65504.f, 0.f, 0.f);
     close(got.data_ptr<float>()[1], -65504.f, 0.f, 0.f);
     close(got.data_ptr<float>()[2], 0.f, 0.f, 0.f);
@@ -133,7 +135,7 @@ int main() {
     const auto execution = executor.enter();
 
     int checked = 0;
-    for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32}) {
+    for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
         for (auto count : {0, 1, 7, 32, 255, 1024, 1031}) {
             check_glu(count, dtype, false);
             check_glu(count, dtype, true);

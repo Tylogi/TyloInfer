@@ -1,5 +1,5 @@
 #include "engine/backends/cuda/executor/residency/ggml_bank.h"
-#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/load.h"
 
 #include "engine/weights/memory.h"
 #include "engine/backends/cuda/native/device.h"
@@ -25,27 +25,28 @@
 namespace tyloi::weights {
 namespace {
 
-DenseTensor read_bytes(const source::Source& source, const std::string& name, std::uint64_t offset, std::size_t bytes,
-                       LayerFileRanges* files) {
+tensor::DenseTensor read_bytes(const weights::Source& source, const std::string& name, std::uint64_t offset,
+                               std::size_t bytes, LayerFileRanges* files) {
     if (files && bytes) {
         if (const auto range = source.tensor_file_range_at(name, offset, bytes)) {
             auto mapped = mapped_tensor_data(range->path, range->offset, range->nbytes);
             auto* data = const_cast<std::byte*>(mapped.get());
-            auto storage = std::make_shared<TensorStorage>();
+            auto storage = std::make_shared<tensor::TensorStorage>();
             storage->owner = std::shared_ptr<void>(std::move(mapped), data);
             storage->base = data;
             storage->bytes = bytes;
             const std::array shape{static_cast<std::int64_t>(bytes)};
-            auto result = DenseTensor(storage, make_contiguous_view(data, shape, kUInt8, Device(kCPU)));
+            auto result = tensor::DenseTensor(
+                storage, tensor::make_contiguous_view(data, shape, tensor::kUInt8, tensor::Device(tensor::kCPU)));
             files->emplace(data, *range);
             return result;
         }
         auto marker = std::make_shared<std::byte>();
-        auto storage = std::make_shared<TensorStorage>();
+        auto storage = std::make_shared<tensor::TensorStorage>();
         storage->owner = marker;
         storage->base = marker.get();
         const std::array shape{static_cast<std::int64_t>(bytes)};
-        source::Source::TensorReader reader;
+        weights::Source::TensorReader reader;
         try {
             reader = source.tensor_reader(name);
         } catch (const TensorReaderUnsupported&) {
@@ -55,18 +56,20 @@ DenseTensor read_bytes(const source::Source& source, const std::string& name, st
                 source.read_range_into(name, start, target, count);
             };
         files->emplace(marker.get(), TensorFileRange{{}, offset, bytes, std::move(reader)});
-        return DenseTensor(storage, make_contiguous_view(marker.get(), shape, kUInt8, Device(kCPU)));
+        return tensor::DenseTensor(
+            storage, tensor::make_contiguous_view(marker.get(), shape, tensor::kUInt8, tensor::Device(tensor::kCPU)));
     }
     auto result = cuda::empty({static_cast<std::int64_t>(std::max<std::size_t>(bytes, 1))},
-                              TensorOptions{}.device(kCPU).dtype(kUInt8));
+                              tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
     if (bytes)
         source.read_range_into(name, offset, result.data_ptr<std::byte>(), bytes);
     return result;
 }
 
-std::optional<GgmlInputRotation> rotation_for(const source::Source& source, const std::string& name, std::int64_t width,
-                                              std::int64_t first, std::int64_t last, Device target) {
-    const auto transform = source::hadamard(source, name);
+std::optional<encoding::GgmlInputRotation> rotation_for(const weights::Source& source, const std::string& name,
+                                                        std::int64_t width, std::int64_t first, std::int64_t last,
+                                                        tensor::Device target) {
+    const auto transform = weights::hadamard(source, name);
     if (!transform)
         return std::nullopt;
     const auto block = transform->block_size;
@@ -75,7 +78,7 @@ std::optional<GgmlInputRotation> rotation_for(const source::Source& source, cons
         (!signs.empty() && static_cast<std::int64_t>(signs.size()) != width) ||
         std::any_of(signs.begin(), signs.end(), [](int sign) { return sign != 1 && sign != -1; }))
         throw std::invalid_argument("GGUF Hadamard basis is incompatible with the projection slice");
-    GgmlInputRotation result;
+    encoding::GgmlInputRotation result;
     result.block = static_cast<int>(block);
     if (!signs.empty())
         result.signs_cpu.assign(signs.begin() + first, signs.begin() + last);
@@ -98,16 +101,17 @@ std::optional<GgmlInputRotation> rotation_for(const source::Source& source, cons
     if (!result.signs_cpu.empty()) {
         const tyloi::weights::AllocationScope allocation;
         auto host = cuda::empty({static_cast<std::int64_t>(result.signs_cpu.size())},
-                                TensorOptions{}.device(kCPU).dtype(kInt8));
+                                tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt8));
         std::memcpy(host.data_ptr(), result.signs_cpu.data(), result.signs_cpu.size());
         result.signs_device = target.is_cuda() ? host.to(target) : std::move(host);
     }
     return result;
 }
 
-std::optional<GgmlRowCorrection> correction_for(const source::Source& source, const std::string& name,
-                                                std::int64_t row_begin, std::int64_t row_end, std::int64_t column_begin,
-                                                std::int64_t column_end, Device target) {
+std::optional<encoding::GgmlRowCorrection> correction_for(const weights::Source& source, const std::string& name,
+                                                          std::int64_t row_begin, std::int64_t row_end,
+                                                          std::int64_t column_begin, std::int64_t column_end,
+                                                          tensor::Device target) {
     const auto file = source.row_residual(name);
     if (!file || !file->payload_bytes())
         return std::nullopt;
@@ -116,25 +120,25 @@ std::optional<GgmlRowCorrection> correction_for(const source::Source& source, co
     if (row_begin < 0 || row_end > static_cast<std::int64_t>(file->row_count()) || column_begin < 0 ||
         column_end > static_cast<std::int64_t>(file->columns()))
         throw std::out_of_range("GGUF row correction slice is out of bounds");
-    GgmlRowCorrection result;
+    encoding::GgmlRowCorrection result;
     result.source_columns = static_cast<std::int64_t>(file->columns());
     result.first = row_begin;
     result.rows = row_end - row_begin;
     result.column_first = column_begin;
     result.columns = column_end - column_begin;
     const auto count = static_cast<std::int64_t>(file->row_count());
-    result.offsets = cuda::empty({count}, TensorOptions{}.device(kCPU).dtype(kInt64));
-    result.types = cuda::empty({count}, TensorOptions{}.device(kCPU).dtype(kInt32));
+    result.offsets = cuda::empty({count}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64));
+    result.types = cuda::empty({count}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
     for (std::int64_t row = 0; row < count; ++row) {
         result.offsets.data_ptr<std::int64_t>()[row] = static_cast<std::int64_t>(file->rows()[row].offset);
         result.types.data_ptr<std::int32_t>()[row] = static_cast<std::int32_t>(file->rows()[row].type);
     }
-    result.packed =
-        cuda::empty({static_cast<std::int64_t>(file->payload_bytes())}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+    result.packed = cuda::empty({static_cast<std::int64_t>(file->payload_bytes())},
+                                tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
     file->read_payload(0, result.packed.data_ptr(), static_cast<std::size_t>(file->payload_bytes()));
     if (target.is_cuda()) {
         cuda::DeviceGuard guard(target.index);
-        const auto device = Device(kCUDA, target.index);
+        const auto device = tensor::Device(tensor::kCUDA, target.index);
         result.packed = result.packed.to(device);
         result.offsets = result.offsets.to(device);
         result.types = result.types.to(device);
@@ -147,15 +151,15 @@ std::optional<GgmlRowCorrection> correction_for(const source::Source& source, co
 
 namespace tyloi {
 
-std::shared_ptr<TensorImpl> GgmlQuantizedTensor::relocated(Device target) const {
+std::shared_ptr<tensor::TensorImpl> encoding::GgmlQuantizedTensor::relocated(tensor::Device target) const {
     if (!target.is_cpu() && !target.is_cuda())
         throw std::invalid_argument("GGUF weights require CPU or CUDA");
     if (target.is_cpu() && target.index != 0)
         throw std::invalid_argument("CPU tensor device index must be zero");
-    auto moved = std::static_pointer_cast<GgmlQuantizedTensor>(cloned());
+    auto moved = std::static_pointer_cast<encoding::GgmlQuantizedTensor>(cloned());
     if (target.is_cpu() && moved->quad_storage_rows != 0) {
-        if (!moved->packed.is_cuda() || !moved->packed.is_contiguous() || moved->packed.scalar_type() != kUInt8 ||
-            moved->out <= 0 || moved->row_bytes == 0 ||
+        if (!moved->packed.is_cuda() || !moved->packed.is_contiguous() ||
+            moved->packed.scalar_type() != tensor::kUInt8 || moved->out <= 0 || moved->row_bytes == 0 ||
             moved->row_bytes > std::numeric_limits<std::uint64_t>::max() / static_cast<std::uint64_t>(moved->out))
             throw std::invalid_argument("invalid GGUF quad storage relocation");
         const auto bytes = moved->row_bytes * static_cast<std::uint64_t>(moved->out);
@@ -175,7 +179,7 @@ std::shared_ptr<TensorImpl> GgmlQuantizedTensor::relocated(Device target) const 
         moved->quad_row_begin = 0;
     }
     for (const auto* buffer : moved->buffers()) {
-        auto& writable = const_cast<DenseTensor&>(*buffer);
+        auto& writable = const_cast<tensor::DenseTensor&>(*buffer);
         if (writable.defined() && writable.device() != target)
             writable = writable.to(target);
     }
@@ -186,18 +190,18 @@ std::shared_ptr<TensorImpl> GgmlQuantizedTensor::relocated(Device target) const 
 
 namespace tyloi::weights {
 
-GgmlQuantizedTensor load_gguf(const source::Source& source, const std::string& name, Device target,
-                              std::int64_t row_begin, std::int64_t row_end, std::int64_t column_begin,
-                              std::int64_t column_end, LayerFileRanges* files) {
+encoding::GgmlQuantizedTensor load_gguf(const weights::Source& source, const std::string& name, tensor::Device target,
+                                        std::int64_t row_begin, std::int64_t row_end, std::int64_t column_begin,
+                                        std::int64_t column_end, LayerFileRanges* files) {
     if (!target.is_cpu() && !target.is_cuda())
         throw std::invalid_argument("GGUF weights require CPU or CUDA");
     const auto* record = source.find_tensor(name);
     if (!record || !record->shape || record->shape->size() != 2)
         throw std::invalid_argument("GGUF projection requires a matrix: " + name);
-    const auto type = gguf::quant_type(record->dtype);
+    const auto type = encoding::ggml::quant_type(record->dtype);
     const auto rows = record->shape->at(0);
     const auto columns = record->shape->at(1);
-    const auto source_stride = gguf::row_bytes(type, columns);
+    const auto source_stride = encoding::ggml::row_bytes(type, columns);
     if (rows <= 0 || columns <= 0 || (target.is_cpu() && target.index != 0) ||
         source_stride > UINT64_MAX / static_cast<std::uint64_t>(rows) ||
         source_stride > static_cast<std::uint64_t>(INT64_MAX) / static_cast<std::uint64_t>(rows) ||
@@ -213,16 +217,16 @@ GgmlQuantizedTensor load_gguf(const source::Source& source, const std::string& n
         throw std::invalid_argument("GGUF slices must contain complete quantization blocks: " + name);
     const auto out = row_end - row_begin;
     const auto width = column_end - column_begin;
-    const auto bytes = gguf::row_bytes(type, width);
+    const auto bytes = encoding::ggml::row_bytes(type, width);
     tyloi::weights::AllocationScope allocation;
-    DenseTensor packed;
+    tensor::DenseTensor packed;
     if (column_begin == 0 && column_end == columns) {
         packed = read_bytes(source, name, static_cast<std::uint64_t>(row_begin) * source_stride,
                             static_cast<std::size_t>(source_stride * static_cast<std::uint64_t>(out)),
                             target.is_cpu() ? files : nullptr);
     } else {
         packed = cuda::empty({static_cast<std::int64_t>(bytes * static_cast<std::uint64_t>(out))},
-                             TensorOptions{}.device(kCPU).dtype(kUInt8));
+                             tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
         const auto reader = source.tensor_reader(name);
         auto* destination = packed.data_ptr<std::byte>();
         for (std::int64_t row = 0; row < out; ++row) {
@@ -235,7 +239,7 @@ GgmlQuantizedTensor load_gguf(const source::Source& source, const std::string& n
         cuda::DeviceGuard guard(target.index);
         packed = packed.to(target);
     }
-    GgmlQuantizedTensor result;
+    encoding::GgmlQuantizedTensor result;
     result.packed = std::move(packed);
     result.type = type;
     result.out = out;
@@ -271,8 +275,8 @@ GgmlQuantizedTensor load_gguf(const source::Source& source, const std::string& n
 } // namespace tyloi::weights
 namespace tyloi {
 using namespace weights;
-Tensor Residency::routed_gguf(const source::Source& source, const std::string& name, Device target, bool permanent,
-                              bool host_only) {
+tensor::Tensor Residency::routed_gguf(const weights::Source& source, const std::string& name, tensor::Device target,
+                                      bool permanent, bool host_only) {
     if (!target.is_cuda())
         throw std::invalid_argument("GGUF expert banks require CUDA execution");
     const auto* record = source.find_tensor(name);
@@ -280,8 +284,8 @@ Tensor Residency::routed_gguf(const source::Source& source, const std::string& n
         throw std::invalid_argument("GGUF expert bank must be [experts,out,in]: " + name);
     const auto& shape = *record->shape;
     const auto experts = shape[0], out = shape[1], input = shape[2];
-    const auto type = gguf::quant_type(record->dtype);
-    const auto stride = gguf::row_bytes(type, input);
+    const auto type = encoding::ggml::quant_type(record->dtype);
+    const auto stride = encoding::ggml::row_bytes(type, input);
     if (experts <= 0 || experts > INT_MAX || out <= 0 || out > INT_MAX || input > INT_MAX ||
         stride > std::uint64_t(INT64_MAX) / out / experts ||
         record->nbytes != stride * static_cast<std::uint64_t>(out) * experts)

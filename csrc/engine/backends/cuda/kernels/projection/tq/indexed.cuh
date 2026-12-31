@@ -1,5 +1,4 @@
 #pragma once
-#include "../../kernel_dispatch_trace.h"
 
 // A row is decoded once for each pair of input offsets. Routing is expressed
 // entirely by the execution plan; weights remain ordinary TQ row tensors.
@@ -104,13 +103,7 @@ int tq_indexed_launch(const TrellisIndexedProjectionJob* jobs, const void* x, vo
     do {                                                                                                               \
         tq_indexed_kernel<D, Pair, T><<<grid, 128, 0, stream>>>(jobs + first, static_cast<const Scalar<D>*>(x),        \
                                                                 static_cast<Scalar<D>*>(y), limit);                    \
-        if (tyloi::cuda::dispatch_trace::enabled())                                                                    \
-            tyloi::cuda::dispatch_trace::record(stream, Pair ? "tq_indexed_gate_up" : "tq_indexed_down",               \
-                                                reinterpret_cast<const void*>(tq_indexed_kernel<D, Pair, T>),          \
-                                                "M=" + std::to_string(T) + " dtype=" + std::to_string(D) +             \
-                                                    " rows=" + std::to_string(rows) +                                  \
-                                                    " compact_tail=" + std::to_string(D == 0 && !Pair) +               \
-                                                    " fp16_vector=" + std::to_string(D != 0 ? 0 : 16));                \
+                        \
     } while (false)
         if (dtype == 0) {
             INDEXED(0);

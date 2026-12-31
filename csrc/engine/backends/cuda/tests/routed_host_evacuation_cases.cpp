@@ -8,7 +8,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
@@ -36,17 +35,8 @@ std::size_t metric(const weights::RoutedExpertCache& cache, const char* name) {
             return std::size_t(value);
     throw std::runtime_error("missing routed evacuation metric");
 }
-Setting::Setting(const char* name, const char* value) : key(name), previous(env_value(name)) { env_set(key, value); }
-
-Setting::~Setting() {
-    if (previous)
-        env_set(key, previous->c_str());
-    else
-        env_clear(key);
-}
-
-Fixture::Fixture(Device target, int roles, int experts)
-    : device(target), cache(std::make_shared<weights::RoutedExpertCache>(0, 4u << 20, 0)) {
+Fixture::Fixture(tensor::Device target, int roles, int experts, bool mapped)
+    : device(target), cache(std::make_shared<weights::RoutedExpertCache>(0, 4u << 20, 0, mapped ? SIZE_MAX : 0)) {
     constexpr std::array names{"gate", "up", "down"};
     for (int role = 0; role < roles; ++role) {
         auto bank = std::make_shared<weights::RoutedExpertBank>();
@@ -83,7 +73,7 @@ Fixture::Fixture(Device target, int roles, int experts)
 const void* Fixture::verify_prepared(weights::RoutedImages& result, std::size_t role, std::int64_t expert) {
     result.wait();
     const auto address = result.images.front().data_ptr();
-    auto host = result.images.front().to(kCPU);
+    auto host = result.images.front().to(tensor::kCPU);
     const auto offset = banks[role]->offset(expert);
     for (std::size_t i = 0; i < host.nbytes(); ++i)
         require(host.data_ptr<std::byte>()[i] == std::byte(((offset + i) * 13 + role * 29) % 251),
@@ -119,9 +109,8 @@ void ProducerGate::release() noexcept {
 ProducerGate::~ProducerGate() { release(); }
 OpenBeforeJoin::~OpenBeforeJoin() { gate.release(); }
 
-void empty_capacity(Device device, bool mapped, int roles) {
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", mapped ? "1" : "0");
-    Fixture f(device, roles);
+void empty_capacity(tensor::Device device, bool mapped, int roles) {
+    Fixture f(device, roles, 3, mapped);
     const auto read_count = f.reads->load();
     const auto physical = metric(*f.cache, "ram_expert_physical_bytes");
     const auto limit = f.cache->budget();
@@ -148,8 +137,7 @@ void empty_capacity(Device device, bool mapped, int roles) {
     require(f.reads->load() == read_count, "RAM evacuation or its consumers reread the source");
 }
 
-void duplicates_and_no_room(Device device) {
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
+void duplicates_and_no_room(tensor::Device device) {
     for (const bool full : {false, true}) {
         Fixture f(device, 1);
         if (full)
@@ -169,7 +157,7 @@ void duplicates_and_no_room(Device device) {
     Fixture f(device, 1);
     const auto context = default_context(device.index);
     const auto previous = context->memory_stats().limit;
-    const auto anchor = cuda::full({256}, 7, TensorOptions{}.device(device).dtype(kUInt8));
+    const auto anchor = cuda::full({256}, 7, tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8));
     context->reclaim_idle_memory();
     const auto live = std::max(context->memory_stats().allocated, context->local_memory_usage());
     context->set_memory_limit(live);
@@ -187,8 +175,7 @@ void duplicates_and_no_room(Device device) {
     context->set_memory_limit(previous);
 }
 
-void pending_and_replaced(Device device, int mutation) {
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
+void pending_and_replaced(tensor::Device device, int mutation) {
     Fixture f(device, 1, 1);
     auto& executor = Executor::current();
     const auto producer = stream_from_pool(false, device.index);
@@ -291,7 +278,7 @@ void pending_and_replaced(Device device, int mutation) {
     require(f.reads->load() == reads, "interrupted evacuation or retry reread the source");
 }
 
-void opportunistic_scope(Device device) {
+void opportunistic_scope(tensor::Device device) {
     require(RoutedWeightAllocationScope::retry_enabled(), "ordinary allocations unexpectedly disabled retries");
     {
         const RoutedWeightAllocationScope outer(true, false);
@@ -306,7 +293,6 @@ void opportunistic_scope(Device device) {
         }
     }
     require(RoutedWeightAllocationScope::retry_enabled(), "opportunistic scope did not restore retry policy");
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
     Fixture f(device, 1, 1);
     const auto address = f.verify(0, 0, true);
     const auto context = default_context(device.index);
@@ -323,7 +309,7 @@ void opportunistic_scope(Device device) {
         const RoutedWeightAllocationScope outer(true, false), nested;
         try {
             context->check_memory_limit(limit + 1);
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             return true;
         }
         return false;
@@ -342,8 +328,7 @@ void opportunistic_scope(Device device) {
             "opportunistic budget rejection synchronized unrelated work or replaced a live GPU image");
 }
 
-void deferred_publication_retry(Device device) {
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
+void deferred_publication_retry(tensor::Device device) {
     Fixture f(device, 1, 1);
     const std::array<const weights::RoutedExpertBank*, 2> roles{f.banks[0].get(), f.banks[0].get()};
     std::size_t pageable = 0;
@@ -366,7 +351,7 @@ void deferred_publication_retry(Device device) {
                         throw std::runtime_error("evacuation retain failure");
                     return Admission::Source{source[0].get(), nullptr, source[0]};
                 },
-                [](const auto&) { return DenseTensor{}; }, [](const auto&) { return Admission::Backup{}; },
+                [](const auto&) { return tensor::DenseTensor{}; }, [](const auto&) { return Admission::Backup{}; },
                 [&](std::span<const Admission::Change> changes) {
                     published.assign(changes.begin(), changes.end());
                     if (fail && fail_publish)
@@ -394,7 +379,7 @@ void deferred_publication_retry(Device device) {
         require(f.reads->load() == reads && submit(false) == bytes && published.size() == 1,
                 "deferred admission could not reuse its original source after failure");
         published[0].ready->wait();
-        const auto host = published[0].target.narrow(0, 0, bytes).to(kCPU);
+        const auto host = published[0].target.narrow(0, 0, bytes).to(tensor::kCPU);
         for (std::size_t i = 0; i < bytes; ++i)
             require(host.data_ptr<std::byte>()[i] == std::byte(i * 13 % 251),
                     "deferred admission retry uploaded incomplete source bytes");
@@ -402,7 +387,7 @@ void deferred_publication_retry(Device device) {
         // decides whether its GPU target survived. This lease must remain
         // addressable even if the host LRU handle disappears in that interval.
         const auto key = published[0].incoming;
-        const auto cpu_owner = std::make_shared<DenseTensor>(host);
+        const auto cpu_owner = std::make_shared<tensor::DenseTensor>(host);
         admission.retain_host_source({key, host, cpu_owner, published[0].ready});
         int collected = 0;
         admission.collect([&](const auto&) {
@@ -426,7 +411,7 @@ void deferred_publication_retry(Device device) {
 }
 } // namespace routed_evacuation_detail
 
-void verify_routed_host_evacuation(Device device) {
+void verify_routed_host_evacuation(tensor::Device device) {
     using namespace routed_evacuation_detail;
     opportunistic_scope(device);
     // The optional migration requires allocation without a device-wide wait.

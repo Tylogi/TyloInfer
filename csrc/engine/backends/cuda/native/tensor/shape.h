@@ -12,43 +12,46 @@ inline std::size_t normalize_dimension(std::int64_t dimension, std::size_t rank)
     return static_cast<std::size_t>(normalized);
 }
 
-inline bool floating(ScalarType type) {
-    return type == kFloat16 || type == kBFloat16 || type == kFloat32 || type == kFloat64;
+inline bool floating(tensor::ScalarType type) {
+    return type == tensor::kFloat16 || type == tensor::kBFloat16 || type == tensor::kFloat32 ||
+           type == tensor::kFloat64;
 }
 
-inline ScalarType promote(ScalarType left, ScalarType right) {
+inline tensor::ScalarType promote(tensor::ScalarType left, tensor::ScalarType right) {
     if (left == right)
         return left;
-    if (left == kFloat64 || right == kFloat64)
-        return kFloat64;
-    if (left == kFloat32 || right == kFloat32)
-        return kFloat32;
-    if ((left == kFloat16 && right == kBFloat16) || (left == kBFloat16 && right == kFloat16))
-        return kFloat32;
-    if (left == kBFloat16 || right == kBFloat16)
-        return kBFloat16;
-    if (left == kFloat16 || right == kFloat16)
-        return kFloat16;
-    if (left == kInt64 || right == kInt64)
-        return kInt64;
-    if (left == kInt32 || right == kInt32)
-        return kInt32;
-    if (left == kInt16 || right == kInt16)
-        return kInt16;
-    if (left == kInt8 || right == kInt8)
-        return kInt8;
-    if (left == kUInt8 || right == kUInt8)
-        return kUInt8;
-    return kBool;
+    if (left == tensor::kFloat64 || right == tensor::kFloat64)
+        return tensor::kFloat64;
+    if (left == tensor::kFloat32 || right == tensor::kFloat32)
+        return tensor::kFloat32;
+    if ((left == tensor::kFloat16 && right == tensor::kBFloat16) ||
+        (left == tensor::kBFloat16 && right == tensor::kFloat16))
+        return tensor::kFloat32;
+    if (left == tensor::kBFloat16 || right == tensor::kBFloat16)
+        return tensor::kBFloat16;
+    if (left == tensor::kFloat16 || right == tensor::kFloat16)
+        return tensor::kFloat16;
+    if (left == tensor::kInt64 || right == tensor::kInt64)
+        return tensor::kInt64;
+    if (left == tensor::kInt32 || right == tensor::kInt32)
+        return tensor::kInt32;
+    if (left == tensor::kInt16 || right == tensor::kInt16)
+        return tensor::kInt16;
+    if (left == tensor::kInt8 || right == tensor::kInt8)
+        return tensor::kInt8;
+    if (left == tensor::kUInt8 || right == tensor::kUInt8)
+        return tensor::kUInt8;
+    return tensor::kBool;
 }
 
-inline TensorView align_for_broadcast(const DenseTensor& input, std::span<const std::int64_t> output_shape) {
+inline tensor::TensorView align_for_broadcast(const tensor::DenseTensor& input,
+                                              std::span<const std::int64_t> output_shape) {
     if (input.dim() > static_cast<std::int64_t>(output_shape.size())) {
         throw std::invalid_argument("broadcast rank mismatch");
     }
     auto result = input.view_descriptor();
-    std::array<std::int64_t, kMaximumTensorRank> sizes{};
-    std::array<std::int64_t, kMaximumTensorRank> strides{};
+    std::array<std::int64_t, tensor::kMaximumTensorRank> sizes{};
+    std::array<std::int64_t, tensor::kMaximumTensorRank> strides{};
     const auto offset = output_shape.size() - static_cast<std::size_t>(input.dim());
     for (std::size_t dimension = 0; dimension < output_shape.size(); ++dimension) {
         sizes[dimension] = output_shape[dimension];
@@ -69,9 +72,9 @@ inline TensorView align_for_broadcast(const DenseTensor& input, std::span<const 
     return result;
 }
 
-inline std::vector<std::int64_t> broadcast_shape(const DenseTensor& left, const DenseTensor& right) {
+inline std::vector<std::int64_t> broadcast_shape(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
     const auto rank = static_cast<std::size_t>(std::max(left.dim(), right.dim()));
-    if (rank > kMaximumTensorRank)
+    if (rank > tensor::kMaximumTensorRank)
         throw std::invalid_argument("broadcast rank exceeds ABI");
     std::vector<std::int64_t> result(rank, 1);
     for (std::size_t reverse = 0; reverse < rank; ++reverse) {
@@ -87,7 +90,7 @@ inline std::vector<std::int64_t> broadcast_shape(const DenseTensor& left, const 
     return result;
 }
 
-inline bool same_shape(const DenseTensor& left, const DenseTensor& right) {
+inline bool same_shape(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
     if (left.dim() != right.dim()) {
         return false;
     }

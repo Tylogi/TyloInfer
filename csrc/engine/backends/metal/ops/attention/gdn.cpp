@@ -32,19 +32,19 @@ std::size_t multiply(std::size_t value, std::size_t count) {
         throw std::overflow_error("GDN growth overflow");
     return value * count;
 }
-std::size_t bytes(std::initializer_list<std::int64_t> shape, Device target) {
-    return make_contiguous_view(nullptr, shape, kFloat32, target).nbytes();
+std::size_t bytes(std::initializer_list<std::int64_t> shape, tensor::Device target) {
+    return tensor::make_contiguous_view(nullptr, shape, tensor::kFloat32, target).nbytes();
 }
-Tensor slice_rows(const Tensor& value, std::int64_t first, std::int64_t count) {
+tensor::Tensor slice_rows(const tensor::Tensor& value, std::int64_t first, std::int64_t count) {
     return ops::slice(value, 1, first, first + count);
 }
-Tensor join(const std::vector<Tensor>& values, std::int64_t dim) {
+tensor::Tensor join(const std::vector<tensor::Tensor>& values, std::int64_t dim) {
     if (values.empty())
         throw std::invalid_argument("empty GDN projection list");
     return values.size() == 1 ? values.front() : ops::cat(values, dim);
 }
-void require_metal(const Tensor& value, const char* what) {
-    if (!value.defined() || value.device() != Device(DeviceType::metal))
+void require_metal(const tensor::Tensor& value, const char* what) {
+    if (!value.defined() || value.device() != tensor::Device(tensor::DeviceType::metal))
         throw std::invalid_argument(what);
 }
 } // namespace
@@ -62,14 +62,14 @@ struct Gdn::Impl {
     std::int64_t keys, values, width, kernel;
     double eps;
     bool silu_gate;
-    Device target;
-    Tensor decay;
+    tensor::Device target;
+    tensor::Tensor decay;
 
     Impl(GdnWeights w, std::int64_t k, std::int64_t v, std::int64_t d, std::int64_t conv, double epsilon, bool silu,
-         Device device)
+         tensor::Device device)
         : weights(std::move(w)), keys(k), values(v), width(d), kernel(conv), eps(epsilon), silu_gate(silu),
           target(device) {
-        if (target != Device(DeviceType::metal))
+        if (target != tensor::Device(tensor::DeviceType::metal))
             throw std::invalid_argument("Metal GDN requires Metal device 0");
         if (keys <= 0 || values <= 0 || values % keys || (width != 32 && width != 64 && width != 128) || kernel <= 1 ||
             !std::isfinite(eps) || eps <= 0 || keys > (INT32_MAX - values) / 2 ||
@@ -96,7 +96,7 @@ Gdn::State::~State() = default;
 Gdn::State::State(State&&) noexcept = default;
 Gdn::State& Gdn::State::operator=(State&&) noexcept = default;
 Gdn::Gdn(GdnWeights weights, std::int64_t key_heads, std::int64_t value_heads, std::int64_t width, std::int64_t kernel,
-         double eps, bool silu_gate, Device target)
+         double eps, bool silu_gate, tensor::Device target)
     : impl_(std::make_unique<Impl>(std::move(weights), key_heads, value_heads, width, kernel, eps, silu_gate, target)) {
     if (auto* preparation = metal::MlxKernelPreparation::current())
         preparation->collect([&] {
@@ -200,7 +200,7 @@ void Gdn::rollback(State& state, std::int64_t keep) const {
     }
     if (!state.saved_conv.defined() || !state.saved_state.defined())
         throw std::logic_error("GDN has no speculative checkpoint");
-    Tensor conv = state.saved_conv, recurrent = state.saved_state;
+    tensor::Tensor conv = state.saved_conv, recurrent = state.saved_state;
     if (keep >= 0 && state.saved_prefix_position >= 0) {
         const auto index = keep - state.saved_prefix_position;
         if (index < 0 || std::size_t(index) >= state.saved_prefix_conv.size() ||
@@ -218,7 +218,7 @@ void Gdn::initialize_request_cache(State& state, bool) const {
         throw std::logic_error("incomplete GDN request state");
     if (state.conv.defined())
         return;
-    const auto options = TensorOptions().dtype(kFloat32).device(impl_->target);
+    const auto options = tensor::TensorOptions().dtype(tensor::kFloat32).device(impl_->target);
     auto conv = ops::zeros({1, impl_->kernel - 1, impl_->channels()}, options);
     auto recurrent = ops::zeros({1, impl_->values, impl_->width, impl_->width}, options);
     state.conv = std::move(conv);
@@ -253,13 +253,14 @@ std::size_t Gdn::checkpoint_growth_bytes(const State& state, std::int64_t batch,
                     tokens <= 8 ? std::size_t(tokens - confirmed) : 1);
 }
 std::size_t Gdn::request_cache_growth_bytes(const State& state) const { return growth_bytes(state); }
-void Gdn::restore_session(State& state, const Tensor& conv, const Tensor& recurrent, bool retain) const {
+void Gdn::restore_session(State& state, const tensor::Tensor& conv, const tensor::Tensor& recurrent,
+                          bool retain) const {
     require_metal(conv, "GDN session convolution must be on Metal");
     require_metal(recurrent, "GDN session recurrence must be on Metal");
     if (conv.dim() != 3 || recurrent.dim() != 4 || conv.size(0) != recurrent.size(0) ||
         conv.size(1) != impl_->kernel - 1 || conv.size(2) != impl_->channels() || recurrent.size(1) != impl_->values ||
-        recurrent.size(2) != impl_->width || recurrent.size(3) != impl_->width || conv.scalar_type() != kFloat32 ||
-        recurrent.scalar_type() != kFloat32)
+        recurrent.size(2) != impl_->width || recurrent.size(3) != impl_->width ||
+        conv.scalar_type() != tensor::kFloat32 || recurrent.scalar_type() != tensor::kFloat32)
         throw std::invalid_argument("GDN session geometry mismatch");
     if (retain) {
         if (!state.conv.defined() || !state.recurrent.defined() || state.conv.size(0) != conv.size(0) ||
@@ -274,15 +275,15 @@ void Gdn::restore_session(State& state, const Tensor& conv, const Tensor& recurr
         state.recurrent = ops::clone(recurrent);
     }
 }
-Tensor Gdn::recurrent_state(const State& state) const {
-    return state.recurrent.defined() ? ops::transpose(state.recurrent, -1, -2) : Tensor{};
+tensor::Tensor Gdn::recurrent_state(const State& state) const {
+    return state.recurrent.defined() ? ops::transpose(state.recurrent, -1, -2) : tensor::Tensor{};
 }
-std::vector<Tensor*> Gdn::graph_state(State&) const {
+std::vector<tensor::Tensor*> Gdn::graph_state(State&) const {
     throw std::logic_error("Metal GDN graph capture is unsupported");
 }
-std::vector<Tensor> Gdn::storage(const State& state) const {
-    std::vector<Tensor> result;
-    const auto add_value = [&](const Tensor& value) {
+std::vector<tensor::Tensor> Gdn::storage(const State& state) const {
+    std::vector<tensor::Tensor> result;
+    const auto add_value = [&](const tensor::Tensor& value) {
         if (value.defined())
             result.push_back(value);
     };
@@ -304,50 +305,55 @@ std::vector<Tensor> Gdn::storage(const State& state) const {
             result.push_back(metal::tensor(*value));
     return result;
 }
-std::vector<Tensor> Gdn::project_inputs(const Tensor& input) const {
+std::vector<tensor::Tensor> Gdn::project_inputs(const tensor::Tensor& input) const {
     require_metal(input, "GDN input must be on Metal");
-    const auto project = [&](const Tensor& value) {
+    const auto project = [&](const tensor::Tensor& value) {
         return ops::project_group(value, impl_->weights.input_projection, impl_->weights.qkv_count);
     };
     if (projection_rows <= 0 || input.dim() != 3 || input.size(0) != 1 || input.size(1) <= projection_rows)
         return project(input);
-    std::array<std::vector<Tensor>, 4> parts;
+    std::array<std::vector<tensor::Tensor>, 4> parts;
     for (std::int64_t offset = 0; offset < input.size(1); offset += projection_rows) {
         auto values = project(slice_rows(input, offset, std::min(projection_rows, input.size(1) - offset)));
         for (std::size_t i = 0; i < parts.size(); ++i)
             parts[i].push_back(std::move(values[i]));
     }
-    std::vector<Tensor> result;
+    std::vector<tensor::Tensor> result;
     for (const auto& part : parts)
         result.push_back(join(part, 1));
     return result;
 }
-Tensor Gdn::project_output(const Tensor& value) const { return ops::project(value, impl_->weights.output); }
-std::vector<Tensor> Gdn::prepare_independent_layers(std::span<const IndependentRows>) {
+tensor::Tensor Gdn::project_output(const tensor::Tensor& value) const {
+    return ops::project(value, impl_->weights.output);
+}
+std::vector<tensor::Tensor> Gdn::prepare_independent_layers(std::span<const IndependentRows>) {
     throw std::logic_error("Metal GDN independent batches are unsupported");
 }
-Tensor Gdn::forward_independent_batch(State&, const Tensor&, const std::vector<Tensor>&, const Tensor&) const {
+tensor::Tensor Gdn::forward_independent_batch(State&, const tensor::Tensor&, const std::vector<tensor::Tensor>&,
+                                              const tensor::Tensor&) const {
     throw std::logic_error("Metal GDN independent batches are unsupported");
 }
-Tensor Gdn::prepare_graph_addresses(std::span<const GraphRow>, std::int64_t) const { return {}; }
-Tensor Gdn::forward_graph_batch(std::span<const GraphRow>, const Tensor&, const std::vector<Tensor>&, const Tensor&,
-                                bool) const {
+tensor::Tensor Gdn::prepare_graph_addresses(std::span<const GraphRow>, std::int64_t) const { return {}; }
+tensor::Tensor Gdn::forward_graph_batch(std::span<const GraphRow>, const tensor::Tensor&,
+                                        const std::vector<tensor::Tensor>&, const tensor::Tensor&, bool) const {
     return {};
 }
-Tensor Gdn::forward_graph(State&, const Tensor&, std::int64_t, std::vector<Tensor>&, std::vector<Tensor>&,
-                          const std::vector<Tensor>&, bool) const {
+tensor::Tensor Gdn::forward_graph(State&, const tensor::Tensor&, std::int64_t, std::vector<tensor::Tensor>&,
+                                  std::vector<tensor::Tensor>&, const std::vector<tensor::Tensor>&, bool) const {
     throw std::logic_error("Metal GDN graph capture is unsupported");
 }
-void Gdn::bind_graph_checkpoint(State&, const std::vector<Tensor>&, const std::vector<Tensor>&, std::int64_t) const {
+void Gdn::bind_graph_checkpoint(State&, const std::vector<tensor::Tensor>&, const std::vector<tensor::Tensor>&,
+                                std::int64_t) const {
     throw std::logic_error("Metal GDN graph capture is unsupported");
 }
 bool Gdn::records_verification(const State&, std::int64_t) const { return false; }
-Tensor Gdn::verify_readonly(const State&, const Tensor&, VerificationRecord&) const {
+tensor::Tensor Gdn::verify_readonly(const State&, const tensor::Tensor&, VerificationRecord&) const {
     throw std::logic_error("Metal GDN does not record verification in CUDA graphs");
 }
-Tensor Gdn::forward_chunk(State& state, const Tensor& input, bool cache, std::vector<Tensor> projections,
-                          bool project_result, Tensor checkpoint_conv, Tensor checkpoint_state,
-                          bool* snapshot_written) const {
+tensor::Tensor Gdn::forward_chunk(State& state, const tensor::Tensor& input, bool cache,
+                                  std::vector<tensor::Tensor> projections, bool project_result,
+                                  tensor::Tensor checkpoint_conv, tensor::Tensor checkpoint_state,
+                                  bool* snapshot_written) const {
     if (snapshot_written)
         *snapshot_written = false;
     if (state.impl_->tree)
@@ -416,7 +422,7 @@ Tensor Gdn::forward_chunk(State& state, const Tensor& input, bool cache, std::ve
     auto normalized = metal::gated_delta_output_norm(recurrent.output, metal::as_array(projections[1]),
                                                      metal::as_array(impl_->weights.norm), float(impl_->eps),
                                                      impl_->silu_gate, metal::as_array(input).dtype());
-    Tensor output = metal::tensor(std::move(normalized));
+    tensor::Tensor output = metal::tensor(std::move(normalized));
     if (project_result)
         output = project_output(output);
     if (cache) {
@@ -432,8 +438,8 @@ Tensor Gdn::forward_chunk(State& state, const Tensor& input, bool cache, std::ve
     return output;
 }
 
-Tensor Gdn::forward(State& state, const Tensor& input, bool cache, std::int64_t confirmed,
-                    std::int64_t cache_position) const {
+tensor::Tensor Gdn::forward(State& state, const tensor::Tensor& input, bool cache, std::int64_t confirmed,
+                            std::int64_t cache_position) const {
     require_metal(input, "GDN input must be on Metal");
     if (input.dim() != 3 || input.size(0) <= 0 || input.size(1) <= 0 || confirmed < 0 || confirmed > input.size(1) ||
         (confirmed && !cache))
@@ -451,8 +457,9 @@ Tensor Gdn::forward(State& state, const Tensor& input, bool cache, std::int64_t 
     return forward_sequence(state, input, confirmed, cache_position, {}, true);
 }
 
-Tensor Gdn::forward_sequence(State& state, const Tensor& input, std::int64_t confirmed, std::int64_t cache_position,
-                             std::vector<Tensor> projected, bool project_result) const {
+tensor::Tensor Gdn::forward_sequence(State& state, const tensor::Tensor& input, std::int64_t confirmed,
+                                     std::int64_t cache_position, std::vector<tensor::Tensor> projected,
+                                     bool project_result) const {
     const auto tokens = input.size(1);
     if (cache_position > std::numeric_limits<std::int64_t>::max() - tokens)
         throw std::overflow_error("GDN checkpoint position overflow");
@@ -462,13 +469,13 @@ Tensor Gdn::forward_sequence(State& state, const Tensor& input, std::int64_t con
     if (projected.empty())
         projected = project_inputs(input);
     const auto run = [&](std::int64_t first, std::int64_t count) {
-        std::vector<Tensor> part;
+        std::vector<tensor::Tensor> part;
         part.reserve(projected.size());
         for (const auto& value : projected)
             part.push_back(slice_rows(value, first, count));
         return forward_chunk(state, slice_rows(input, first, count), true, std::move(part), false);
     };
-    std::vector<Tensor> outputs;
+    std::vector<tensor::Tensor> outputs;
     outputs.push_back(run(0, confirmed));
     state.saved_conv = state.conv;
     state.saved_state = state.recurrent;
@@ -495,8 +502,8 @@ Tensor Gdn::forward_sequence(State& state, const Tensor& input, std::int64_t con
     }
 }
 
-std::vector<Tensor> Gdn::forward_batch(std::span<const RequestRow> rows, bool project_result) const {
-    std::vector<Tensor> result(rows.size());
+std::vector<tensor::Tensor> Gdn::forward_batch(std::span<const RequestRow> rows, bool project_result) const {
+    std::vector<tensor::Tensor> result(rows.size());
     std::map<std::int64_t, std::vector<std::size_t>> groups;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
@@ -561,8 +568,9 @@ std::vector<Tensor> Gdn::forward_batch(std::span<const RequestRow> rows, bool pr
 
 bool Gdn::supports_tree() const noexcept { return impl_->width == 128 && impl_->kernel == 4; }
 
-std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool project_result,
-                                            std::span<const Tensor> packed_projections, Tensor* packed_output) const {
+std::vector<tensor::Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool project_result,
+                                                    std::span<const tensor::Tensor> packed_projections,
+                                                    tensor::Tensor* packed_output) const {
     if (rows.empty())
         return {};
     if (!supports_tree())
@@ -623,7 +631,7 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
     const auto dtype = metal::as_array(rows.front().input).dtype();
     std::vector<metal::MlxGatedDeltaTreeResult> tapes;
     tapes.reserve(rows.size());
-    std::vector<Tensor> outputs;
+    std::vector<tensor::Tensor> outputs;
     outputs.reserve((rows.size() + 3) / 4);
     for (std::size_t begin = 0; begin < rows.size();) {
         const auto count = rows.size() - begin;
@@ -649,7 +657,7 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
         projected = project_output(projected);
     if (packed_output)
         *packed_output = projected;
-    std::vector<Tensor> result;
+    std::vector<tensor::Tensor> result;
     result.reserve(rows.size());
     for (std::size_t i = 0; i < rows.size(); ++i)
         result.push_back(slice_rows(projected, offsets[i], offsets[i + 1] - offsets[i]));

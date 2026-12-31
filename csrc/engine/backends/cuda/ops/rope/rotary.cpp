@@ -13,45 +13,47 @@ using RotaryProjectionLayout = raw::Layout;
 using RotaryNormalizedProjection = raw::Projection;
 using RotaryNormalizedGroup = raw::Group;
 
-static tyloi::cuda::NumericType raw_type(const tyloi::DenseTensor& value) {
-    return value.scalar_type() == tyloi::kFloat32 ? tyloi::cuda::NumericType::f32 : tyloi::cuda::NumericType::f16;
+static tyloi::cuda::NumericType raw_type(const tyloi::tensor::DenseTensor& value) {
+    return value.scalar_type() == tyloi::tensor::kFloat32 ? tyloi::cuda::NumericType::f32
+                                                          : tyloi::cuda::NumericType::f16;
 }
 
-::tyloi::DenseTensor rope_ext_cuda(::tyloi::DenseTensor, ::tyloi::DenseTensor, double, int64_t, ::tyloi::DenseTensor);
+tyloi::tensor::DenseTensor rope_ext_cuda(tyloi::tensor::DenseTensor, tyloi::tensor::DenseTensor, double, int64_t,
+                                         tyloi::tensor::DenseTensor);
 
-void qsa_pool_rotary_cache_cuda(const ::tyloi::DenseTensor& index, const ::tyloi::DenseTensor& weight,
-                                const ::tyloi::DenseTensor& positions, const ::tyloi::DenseTensor& cache,
-                                const ::tyloi::DenseTensor& frequencies, const ::tyloi::DenseTensor& axes,
-                                const ::tyloi::DenseTensor& output, int64_t pool, int64_t maximum,
+void qsa_pool_rotary_cache_cuda(const tyloi::tensor::DenseTensor& index, const tyloi::tensor::DenseTensor& weight,
+                                const tyloi::tensor::DenseTensor& positions, const tyloi::tensor::DenseTensor& cache,
+                                const tyloi::tensor::DenseTensor& frequencies, const tyloi::tensor::DenseTensor& axes,
+                                const tyloi::tensor::DenseTensor& output, int64_t pool, int64_t maximum,
                                 int64_t rotary_maximum, double eps, double attention_factor) {
 
     if (!(index.is_cuda() && index.dim() == 3 && index.size(0) == 1 && index.size(2) > 0 &&
-          index.size(2) <= (index.scalar_type() == ::tyloi::kInt16 ? 258 : 256) &&
-          (index.scalar_type() == ::tyloi::kFloat16 || index.scalar_type() == ::tyloi::kFloat32 ||
-           index.scalar_type() == ::tyloi::kInt16) &&
+          index.size(2) <= (index.scalar_type() == tyloi::tensor::kInt16 ? 258 : 256) &&
+          (index.scalar_type() == tyloi::tensor::kFloat16 || index.scalar_type() == tyloi::tensor::kFloat32 ||
+           index.scalar_type() == tyloi::tensor::kInt16) &&
           pool > 0 && pool <= INT_MAX && maximum > 0 && maximum <= index.size(1) && maximum <= INT_MAX &&
           rotary_maximum > 0 && rotary_maximum <= INT_MAX && std::isfinite(eps) && eps >= 0 &&
           std::isfinite(attention_factor) && attention_factor > 0))
         throw std::runtime_error("invalid pooled rotary geometry");
     if (!(cache.device() == index.device() && cache.is_contiguous() && cache.dim() == 1 && cache.numel() > 0 &&
-          cache.numel() <= 32 && cache.scalar_type() == ::tyloi::kInt64 && positions.device() == index.device() &&
+          cache.numel() <= 32 && cache.scalar_type() == tyloi::tensor::kInt64 && positions.device() == index.device() &&
           positions.is_contiguous() && positions.dim() >= 1 && positions.dim() <= 3 &&
           positions.size(-1) == cache.numel() && (positions.dim() < 3 || positions.size(1) == 1) &&
-          (positions.scalar_type() == ::tyloi::kInt32 || positions.scalar_type() == ::tyloi::kInt64)))
+          (positions.scalar_type() == tyloi::tensor::kInt32 || positions.scalar_type() == tyloi::tensor::kInt64)))
         throw std::runtime_error("invalid pooled rotary positions");
     if (!(output.device() == index.device() && output.is_contiguous() && output.dim() == 3 && output.size(0) == 1 &&
           output.size(1) >= (maximum + pool - 1) / pool && output.size(2) == index.size(2) &&
           output.scalar_type() == index.scalar_type() && weight.device() == index.device() && weight.is_contiguous() &&
-          weight.scalar_type() == ::tyloi::kFloat32 &&
-          weight.numel() == index.size(2) - (index.scalar_type() == ::tyloi::kInt16 ? 2 : 0) &&
+          weight.scalar_type() == tyloi::tensor::kFloat32 &&
+          weight.numel() == index.size(2) - (index.scalar_type() == tyloi::tensor::kInt16 ? 2 : 0) &&
           frequencies.device() == index.device() && frequencies.is_contiguous() &&
-          frequencies.scalar_type() == ::tyloi::kFloat32 && frequencies.dim() == 1 && frequencies.numel() > 0 &&
-          frequencies.numel() <= (index.size(2) - (index.scalar_type() == ::tyloi::kInt16 ? 2 : 0)) / 2 &&
-          axes.device() == index.device() && axes.is_contiguous() && axes.scalar_type() == ::tyloi::kInt32 &&
+          frequencies.scalar_type() == tyloi::tensor::kFloat32 && frequencies.dim() == 1 && frequencies.numel() > 0 &&
+          frequencies.numel() <= (index.size(2) - (index.scalar_type() == tyloi::tensor::kInt16 ? 2 : 0)) / 2 &&
+          axes.device() == index.device() && axes.is_contiguous() && axes.scalar_type() == tyloi::tensor::kInt32 &&
           axes.sizes() == frequencies.sizes()))
         throw std::runtime_error("invalid pooled rotary storage");
     MfqCudaGuard guard(index.device());
-    const int width = int(index.size(2)) - (index.scalar_type() == ::tyloi::kInt16 ? 2 : 0);
+    const int width = int(index.size(2)) - (index.scalar_type() == tyloi::tensor::kInt16 ? 2 : 0);
     raw::Pool args{index.data_ptr(),
                    weight.data_ptr<float>(),
                    positions.data_ptr(),
@@ -69,57 +71,58 @@ void qsa_pool_rotary_cache_cuda(const ::tyloi::DenseTensor& index, const ::tyloi
                    float(eps),
                    index.stride(1),
                    index.stride(2),
-                   positions.scalar_type() == ::tyloi::kInt64,
+                   positions.scalar_type() == tyloi::tensor::kInt64,
                    false,
                    attention_factor,
-                   index.scalar_type() == ::tyloi::kFloat16 ? raw::PoolType::f16
-                   : index.scalar_type() == ::tyloi::kInt16 ? raw::PoolType::affine
-                                                            : raw::PoolType::f32};
+                   index.scalar_type() == tyloi::tensor::kFloat16 ? raw::PoolType::f16
+                   : index.scalar_type() == tyloi::tensor::kInt16 ? raw::PoolType::affine
+                                                                  : raw::PoolType::f32};
     raw::pool(args, mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void qsa_pool_rotary_cuda(const ::tyloi::DenseTensor& index, const ::tyloi::DenseTensor& weight,
-                          const ::tyloi::DenseTensor& positions, const ::tyloi::DenseTensor& frequencies,
-                          const ::tyloi::DenseTensor& axes, const ::tyloi::DenseTensor& output, int64_t pool,
-                          int64_t rotary_maximum, double eps, double attention_factor,
-                          const ::tyloi::DenseTensor& completion_position, const ::tyloi::DenseTensor& first_position,
-                          bool complete_only) {
+void qsa_pool_rotary_cuda(const tyloi::tensor::DenseTensor& index, const tyloi::tensor::DenseTensor& weight,
+                          const tyloi::tensor::DenseTensor& positions, const tyloi::tensor::DenseTensor& frequencies,
+                          const tyloi::tensor::DenseTensor& axes, const tyloi::tensor::DenseTensor& output,
+                          int64_t pool, int64_t rotary_maximum, double eps, double attention_factor,
+                          const tyloi::tensor::DenseTensor& completion_position,
+                          const tyloi::tensor::DenseTensor& first_position, bool complete_only) {
 
     if (!(index.is_cuda() && index.dim() == 3 && index.size(0) == 1 && index.size(1) > 0 && index.size(1) <= INT_MAX &&
-          index.size(2) > 0 && index.size(2) <= (index.scalar_type() == ::tyloi::kInt16 ? 258 : 256) && pool > 0 &&
-          pool <= INT_MAX && index.size(1) % pool == 0 &&
-          (index.scalar_type() == ::tyloi::kFloat16 || index.scalar_type() == ::tyloi::kFloat32 ||
-           index.scalar_type() == ::tyloi::kInt16) &&
+          index.size(2) > 0 && index.size(2) <= (index.scalar_type() == tyloi::tensor::kInt16 ? 258 : 256) &&
+          pool > 0 && pool <= INT_MAX && index.size(1) % pool == 0 &&
+          (index.scalar_type() == tyloi::tensor::kFloat16 || index.scalar_type() == tyloi::tensor::kFloat32 ||
+           index.scalar_type() == tyloi::tensor::kInt16) &&
           rotary_maximum > 0 && rotary_maximum <= INT_MAX && std::isfinite(eps) && eps >= 0 &&
           std::isfinite(attention_factor) && attention_factor > 0))
         throw std::runtime_error("invalid compact pooled rotary geometry");
     const int64_t tokens = index.size(1) / pool;
     if (!(positions.device() == index.device() && positions.is_contiguous() && positions.dim() >= 1 &&
           positions.dim() <= 3 && positions.size(-1) == tokens && (positions.dim() < 3 || positions.size(1) == 1) &&
-          (positions.scalar_type() == ::tyloi::kInt32 || positions.scalar_type() == ::tyloi::kInt64) &&
+          (positions.scalar_type() == tyloi::tensor::kInt32 || positions.scalar_type() == tyloi::tensor::kInt64) &&
           output.device() == index.device() && output.is_contiguous() && output.dim() == 3 && output.size(0) == 1 &&
           output.size(1) == tokens && output.size(2) == index.size(2) && output.scalar_type() == index.scalar_type() &&
-          weight.device() == index.device() && weight.is_contiguous() && weight.scalar_type() == ::tyloi::kFloat32 &&
-          weight.numel() == index.size(2) - (index.scalar_type() == ::tyloi::kInt16 ? 2 : 0) &&
+          weight.device() == index.device() && weight.is_contiguous() &&
+          weight.scalar_type() == tyloi::tensor::kFloat32 &&
+          weight.numel() == index.size(2) - (index.scalar_type() == tyloi::tensor::kInt16 ? 2 : 0) &&
           frequencies.device() == index.device() && frequencies.is_contiguous() &&
-          frequencies.scalar_type() == ::tyloi::kFloat32 && frequencies.dim() == 1 && frequencies.numel() > 0 &&
-          frequencies.numel() <= (index.size(2) - (index.scalar_type() == ::tyloi::kInt16 ? 2 : 0)) / 2 &&
-          axes.device() == index.device() && axes.is_contiguous() && axes.scalar_type() == ::tyloi::kInt32 &&
+          frequencies.scalar_type() == tyloi::tensor::kFloat32 && frequencies.dim() == 1 && frequencies.numel() > 0 &&
+          frequencies.numel() <= (index.size(2) - (index.scalar_type() == tyloi::tensor::kInt16 ? 2 : 0)) / 2 &&
+          axes.device() == index.device() && axes.is_contiguous() && axes.scalar_type() == tyloi::tensor::kInt32 &&
           axes.sizes() == frequencies.sizes()))
         throw std::runtime_error("invalid compact pooled rotary storage");
     const auto position_axes = positions.dim() == 1 ? 1 : positions.size(0);
     if ((complete_only && !completion_position.defined()) ||
         (completion_position.defined() &&
          (tokens != 1 || completion_position.device() != index.device() || !completion_position.is_contiguous() ||
-          completion_position.scalar_type() != ::tyloi::kInt64 || completion_position.numel() != 1)) ||
+          completion_position.scalar_type() != tyloi::tensor::kInt64 || completion_position.numel() != 1)) ||
         (first_position.defined() &&
          (!completion_position.defined() || first_position.device() != index.device() ||
-          !first_position.is_contiguous() || first_position.scalar_type() != ::tyloi::kInt64 ||
+          !first_position.is_contiguous() || first_position.scalar_type() != tyloi::tensor::kInt64 ||
           first_position.numel() != 4 || (position_axes != 1 && position_axes != 3))))
         throw std::runtime_error("invalid compact pooled rotary completion position");
     MfqCudaGuard guard(index.device());
-    const int width = int(index.size(2)) - (index.scalar_type() == ::tyloi::kInt16 ? 2 : 0);
+    const int width = int(index.size(2)) - (index.scalar_type() == tyloi::tensor::kInt16 ? 2 : 0);
     raw::Pool args{index.data_ptr(),
                    weight.data_ptr<float>(),
                    positions.data_ptr(),
@@ -137,23 +140,23 @@ void qsa_pool_rotary_cuda(const ::tyloi::DenseTensor& index, const ::tyloi::Dens
                    float(eps),
                    index.stride(1),
                    index.stride(2),
-                   positions.scalar_type() == ::tyloi::kInt64,
+                   positions.scalar_type() == tyloi::tensor::kInt64,
                    true,
                    attention_factor,
-                   index.scalar_type() == ::tyloi::kFloat16 ? raw::PoolType::f16
-                   : index.scalar_type() == ::tyloi::kInt16 ? raw::PoolType::affine
-                                                            : raw::PoolType::f32,
+                   index.scalar_type() == tyloi::tensor::kFloat16 ? raw::PoolType::f16
+                   : index.scalar_type() == tyloi::tensor::kInt16 ? raw::PoolType::affine
+                                                                  : raw::PoolType::f32,
                    first_position.defined() ? first_position.data_ptr<int64_t>() : nullptr,
                    complete_only};
     raw::pool(args, mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-::tyloi::DenseTensor prepare_rotary_shared_angles(const RotaryNormalizedProjection& p,
-                                                  const ::tyloi::DenseTensor& like) {
+tyloi::tensor::DenseTensor prepare_rotary_shared_angles(const RotaryNormalizedProjection& p,
+                                                        const tyloi::tensor::DenseTensor& like) {
 
     auto angles = ::tyloi::cuda::empty({int64_t(p.batches), int64_t(p.tokens), int64_t(p.pairs), 2},
-                                       like.options().dtype(::tyloi::kFloat32));
+                                       like.options().dtype(tyloi::tensor::kFloat32));
     const auto count = angles.numel() / 2;
     raw::angles(p, reinterpret_cast<float2*>(angles.data_ptr<float>()), count, mfq_current_cuda_stream());
     return angles;
@@ -165,20 +168,21 @@ bool same_rotary_angles(const RotaryNormalizedProjection& a, const RotaryNormali
            a.batches == b.batches && a.maximum == b.maximum;
 }
 
-static std::pair<::tyloi::DenseTensor, RotaryNormalizedProjection>
-prepare_rotary_normalized(::tyloi::DenseTensor input, ::tyloi::DenseTensor weight, ::tyloi::DenseTensor positions,
-                          ::tyloi::DenseTensor frequencies, ::tyloi::DenseTensor axes, int64_t maximum, double eps,
-                          ::tyloi::DenseTensor key_cache, ::tyloi::DenseTensor cache_positions,
-                          ::tyloi::DenseTensor projected_value, ::tyloi::DenseTensor value_cache) {
+static std::pair<tyloi::tensor::DenseTensor, RotaryNormalizedProjection>
+prepare_rotary_normalized(tyloi::tensor::DenseTensor input, tyloi::tensor::DenseTensor weight,
+                          tyloi::tensor::DenseTensor positions, tyloi::tensor::DenseTensor frequencies,
+                          tyloi::tensor::DenseTensor axes, int64_t maximum, double eps,
+                          tyloi::tensor::DenseTensor key_cache, tyloi::tensor::DenseTensor cache_positions,
+                          tyloi::tensor::DenseTensor projected_value, tyloi::tensor::DenseTensor value_cache) {
     const auto half_or_float = [](const auto& x) {
-        return x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32;
+        return x.scalar_type() == tyloi::tensor::kFloat16 || x.scalar_type() == tyloi::tensor::kFloat32;
     };
     const auto integer = [](const auto& x) {
-        return x.scalar_type() == ::tyloi::kInt32 || x.scalar_type() == ::tyloi::kInt64;
+        return x.scalar_type() == tyloi::tensor::kInt32 || x.scalar_type() == tyloi::tensor::kInt64;
     };
     if (!(input.is_cuda() && input.dim() == 4 && half_or_float(input) && weight.is_cuda() &&
-          weight.device() == input.device() && weight.is_contiguous() && weight.scalar_type() == ::tyloi::kFloat32 &&
-          weight.dim() == 1 && weight.numel() == input.size(3)))
+          weight.device() == input.device() && weight.is_contiguous() &&
+          weight.scalar_type() == tyloi::tensor::kFloat32 && weight.dim() == 1 && weight.numel() == input.size(3)))
         throw std::runtime_error("normalized rotary input/weight mismatch");
     const auto batches = input.size(0), tokens = input.size(1), heads = input.size(2), width = input.size(3);
     if (!(batches > 0 && tokens > 0 && heads > 0 && width > 0 && width <= INT_MAX && tokens <= INT_MAX &&
@@ -193,9 +197,9 @@ prepare_rotary_normalized(::tyloi::DenseTensor input, ::tyloi::DenseTensor weigh
     if (!(position_axes > 0 && position_axes <= INT_MAX && position_batches <= INT_MAX &&
           (position_batches == 1 || position_batches == batches) && frequencies.is_cuda() && axes.is_cuda() &&
           frequencies.device() == input.device() && axes.device() == input.device() && frequencies.is_contiguous() &&
-          axes.is_contiguous() && frequencies.scalar_type() == ::tyloi::kFloat32 &&
-          axes.scalar_type() == ::tyloi::kInt32 && frequencies.dim() == 1 && frequencies.sizes() == axes.sizes() &&
-          frequencies.numel() > 0 && frequencies.numel() <= width / 2))
+          axes.is_contiguous() && frequencies.scalar_type() == tyloi::tensor::kFloat32 &&
+          axes.scalar_type() == tyloi::tensor::kInt32 && frequencies.dim() == 1 &&
+          frequencies.sizes() == axes.sizes() && frequencies.numel() > 0 && frequencies.numel() <= width / 2))
         throw std::runtime_error("normalized rotary frequency/axis mismatch");
     if (!(key_cache.defined() == cache_positions.defined() && projected_value.defined() == value_cache.defined() &&
           (!value_cache.defined() || key_cache.defined())))
@@ -203,9 +207,9 @@ prepare_rotary_normalized(::tyloi::DenseTensor input, ::tyloi::DenseTensor weigh
     int64_t capacity = 0;
     if (key_cache.defined()) {
         if (!(key_cache.is_cuda() && key_cache.device() == input.device() && key_cache.is_contiguous() &&
-              key_cache.scalar_type() == ::tyloi::kFloat16 && key_cache.dim() == 4 && key_cache.size(0) == batches &&
-              key_cache.size(1) == heads && key_cache.size(2) > 0 && key_cache.size(3) == width &&
-              cache_positions.is_cuda() && cache_positions.device() == input.device() &&
+              key_cache.scalar_type() == tyloi::tensor::kFloat16 && key_cache.dim() == 4 &&
+              key_cache.size(0) == batches && key_cache.size(1) == heads && key_cache.size(2) > 0 &&
+              key_cache.size(3) == width && cache_positions.is_cuda() && cache_positions.device() == input.device() &&
               cache_positions.is_contiguous() && integer(cache_positions) && cache_positions.dim() == 1 &&
               cache_positions.numel() == tokens))
             throw std::runtime_error("normalized rotary key cache mismatch");
@@ -213,13 +217,13 @@ prepare_rotary_normalized(::tyloi::DenseTensor input, ::tyloi::DenseTensor weigh
     }
     if (value_cache.defined()) {
         if (!(value_cache.is_cuda() && value_cache.device() == input.device() && value_cache.is_contiguous() &&
-              value_cache.scalar_type() == ::tyloi::kFloat16 && value_cache.sizes() == key_cache.sizes() &&
+              value_cache.scalar_type() == tyloi::tensor::kFloat16 && value_cache.sizes() == key_cache.sizes() &&
               projected_value.is_cuda() && projected_value.device() == input.device() &&
               half_or_float(projected_value) && projected_value.sizes() == input.sizes()))
             throw std::runtime_error("normalized rotary value cache mismatch");
     }
     MfqCudaGuard guard(input.device());
-    auto output = key_cache.defined() ? ::tyloi::DenseTensor{}
+    auto output = key_cache.defined() ? tyloi::tensor::DenseTensor{}
                                       : ::tyloi::cuda::empty({batches, heads, tokens, width}, input.options());
     const auto layout = [](const auto& x) {
         return RotaryProjectionLayout{x.stride(0), x.stride(1), x.stride(2), x.stride(3)};
@@ -240,34 +244,33 @@ prepare_rotary_normalized(::tyloi::DenseTensor input, ::tyloi::DenseTensor weigh
         int(position_batches),
         int(maximum),
         int(threads),
-        positions.scalar_type() == ::tyloi::kInt64,
+        positions.scalar_type() == tyloi::tensor::kInt64,
         float(eps),
         layout(input),
         key_cache.defined() ? key_cache.data_ptr() : nullptr,
         cache_positions.defined() ? cache_positions.data_ptr() : nullptr,
-        cache_positions.defined() && cache_positions.scalar_type() == ::tyloi::kInt64,
+        cache_positions.defined() && cache_positions.scalar_type() == tyloi::tensor::kInt64,
         capacity,
         projected_value.defined() ? projected_value.data_ptr() : nullptr,
-        projected_value.defined() && projected_value.scalar_type() == ::tyloi::kFloat32,
+        projected_value.defined() && projected_value.scalar_type() == tyloi::tensor::kFloat32,
         projected_value.defined() ? layout(projected_value) : RotaryProjectionLayout{},
         value_cache.defined() ? value_cache.data_ptr() : nullptr,
         input.numel() / width};
     return {output, projection};
 }
 
-::tyloi::DenseTensor rotary_normalized_cached_cuda(::tyloi::DenseTensor input, ::tyloi::DenseTensor weight,
-                                                   ::tyloi::DenseTensor positions, ::tyloi::DenseTensor frequencies,
-                                                   ::tyloi::DenseTensor axes, int64_t maximum, double eps,
-                                                   ::tyloi::DenseTensor key_cache, ::tyloi::DenseTensor cache_positions,
-                                                   ::tyloi::DenseTensor projected_value,
-                                                   ::tyloi::DenseTensor value_cache, double attention_factor) {
+tyloi::tensor::DenseTensor rotary_normalized_cached_cuda(
+    tyloi::tensor::DenseTensor input, tyloi::tensor::DenseTensor weight, tyloi::tensor::DenseTensor positions,
+    tyloi::tensor::DenseTensor frequencies, tyloi::tensor::DenseTensor axes, int64_t maximum, double eps,
+    tyloi::tensor::DenseTensor key_cache, tyloi::tensor::DenseTensor cache_positions,
+    tyloi::tensor::DenseTensor projected_value, tyloi::tensor::DenseTensor value_cache, double attention_factor) {
     if (!(std::isfinite(attention_factor) && attention_factor > 0))
         throw std::runtime_error("invalid rotary attention factor");
     auto prepared = prepare_rotary_normalized(input, weight, positions, frequencies, axes, maximum, eps, key_cache,
                                               cache_positions, projected_value, value_cache);
     prepared.second.attention_factor = attention_factor;
     MfqCudaGuard guard(input.device());
-    ::tyloi::DenseTensor angles;
+    tyloi::tensor::DenseTensor angles;
     if (prepared.second.heads > 1 &&
         raw::share_angles(raw_type(input), false, true, prepared.second.threads, prepared.second.rows)) {
         angles = prepare_rotary_shared_angles(prepared.second, input);
@@ -277,13 +280,13 @@ prepare_rotary_normalized(::tyloi::DenseTensor input, ::tyloi::DenseTensor weigh
     return prepared.first;
 }
 
-std::vector<::tyloi::DenseTensor>
-rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
-                               const std::vector<::tyloi::DenseTensor>& weights, ::tyloi::DenseTensor positions,
-                               ::tyloi::DenseTensor frequencies, ::tyloi::DenseTensor axes, int64_t maximum, double eps,
-                               int cache_entry, ::tyloi::DenseTensor key_cache, ::tyloi::DenseTensor cache_positions,
-                               ::tyloi::DenseTensor projected_value, ::tyloi::DenseTensor value_cache,
-                               const std::vector<::tyloi::DenseTensor>& entry_positions, double attention_factor) {
+std::vector<tyloi::tensor::DenseTensor> rotary_normalized_grouped_cuda(
+    const std::vector<tyloi::tensor::DenseTensor>& inputs, const std::vector<tyloi::tensor::DenseTensor>& weights,
+    tyloi::tensor::DenseTensor positions, tyloi::tensor::DenseTensor frequencies, tyloi::tensor::DenseTensor axes,
+    int64_t maximum, double eps, int cache_entry, tyloi::tensor::DenseTensor key_cache,
+    tyloi::tensor::DenseTensor cache_positions, tyloi::tensor::DenseTensor projected_value,
+    tyloi::tensor::DenseTensor value_cache, const std::vector<tyloi::tensor::DenseTensor>& entry_positions,
+    double attention_factor) {
 
     if (!(std::isfinite(attention_factor) && attention_factor > 0))
         throw std::runtime_error("invalid grouped rotary attention factor");
@@ -296,7 +299,7 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
         throw std::runtime_error("normalized rotary cache entry is outside the group");
     RotaryNormalizedGroup group{};
     group.count = int(inputs.size());
-    std::vector<::tyloi::DenseTensor> outputs;
+    std::vector<tyloi::tensor::DenseTensor> outputs;
     outputs.reserve(inputs.size());
     int64_t rows = 0;
     int threads = 32;
@@ -304,10 +307,10 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
     for (size_t i = 0; i < inputs.size(); ++i) {
         auto prepared = prepare_rotary_normalized(
             inputs[i], weights[i], entry_positions.empty() ? positions : entry_positions[i], frequencies, axes, maximum,
-            eps, int(i) == cache_entry ? key_cache : ::tyloi::DenseTensor{},
-            int(i) == cache_entry ? cache_positions : ::tyloi::DenseTensor{},
-            int(i) == cache_entry ? projected_value : ::tyloi::DenseTensor{},
-            int(i) == cache_entry ? value_cache : ::tyloi::DenseTensor{});
+            eps, int(i) == cache_entry ? key_cache : tyloi::tensor::DenseTensor{},
+            int(i) == cache_entry ? cache_positions : tyloi::tensor::DenseTensor{},
+            int(i) == cache_entry ? projected_value : tyloi::tensor::DenseTensor{},
+            int(i) == cache_entry ? value_cache : tyloi::tensor::DenseTensor{});
         if (!(inputs[i].device() == inputs[0].device()))
             throw std::runtime_error("normalized rotary group device mismatch");
         uniform = uniform && inputs[i].scalar_type() == inputs[0].scalar_type();
@@ -318,7 +321,7 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
         threads = std::max(threads, prepared.second.threads);
     }
     MfqCudaGuard guard(inputs[0].device());
-    std::vector<::tyloi::DenseTensor> angles(inputs.size());
+    std::vector<tyloi::tensor::DenseTensor> angles(inputs.size());
     if (raw::share_angles(raw_type(inputs[0]), true, uniform, threads, rows))
         for (int i = 0; i < group.count; ++i) {
             auto& p = group.entries[i];
@@ -343,9 +346,11 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
     return outputs;
 }
 
-::tyloi::DenseTensor rotary_embedding_cached_cuda(::tyloi::DenseTensor input, ::tyloi::DenseTensor positions,
-                                                  ::tyloi::DenseTensor frequencies, ::tyloi::DenseTensor axes,
-                                                  int64_t maximum, double attention_factor) {
+tyloi::tensor::DenseTensor rotary_embedding_cached_cuda(tyloi::tensor::DenseTensor input,
+                                                        tyloi::tensor::DenseTensor positions,
+                                                        tyloi::tensor::DenseTensor frequencies,
+                                                        tyloi::tensor::DenseTensor axes, int64_t maximum,
+                                                        double attention_factor) {
 
     if (!(std::isfinite(attention_factor) && attention_factor > 0))
         throw std::runtime_error("invalid rotary attention factor");
@@ -355,9 +360,9 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
         throw std::runtime_error("cached rotary tensors must share a CUDA device");
     if (!(input.is_contiguous() && positions.is_contiguous() && frequencies.is_contiguous() && axes.is_contiguous() &&
           input.dim() == 4 && positions.dim() >= 1 && positions.dim() <= 3 && frequencies.dim() == 1 &&
-          axes.sizes() == frequencies.sizes() && positions.scalar_type() == ::tyloi::kInt32 &&
-          frequencies.scalar_type() == ::tyloi::kFloat32 && axes.scalar_type() == ::tyloi::kInt32 &&
-          (input.scalar_type() == ::tyloi::kFloat16 || input.scalar_type() == ::tyloi::kFloat32)))
+          axes.sizes() == frequencies.sizes() && positions.scalar_type() == tyloi::tensor::kInt32 &&
+          frequencies.scalar_type() == tyloi::tensor::kFloat32 && axes.scalar_type() == tyloi::tensor::kInt32 &&
+          (input.scalar_type() == tyloi::tensor::kFloat16 || input.scalar_type() == tyloi::tensor::kFloat32)))
         throw std::runtime_error("cached rotary layout/dtype mismatch");
     const int64_t pairs = frequencies.numel();
     const int64_t batches = positions.dim() < 3 ? 1 : positions.size(1),
@@ -377,17 +382,18 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
     return output;
 }
 
-::tyloi::DenseTensor rope_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor pos, double base) {
+tyloi::tensor::DenseTensor rope_cuda(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor pos, double base) {
     return rope_ext_cuda(
         x, pos, base, x.size(-1),
-        ::tyloi::cuda::empty({0}, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCPU)));
+        ::tyloi::cuda::empty({0},
+                             tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCPU)));
 }
 
-::tyloi::DenseTensor rope_ext_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor pos, double base, int64_t rotary_dim,
-                                   ::tyloi::DenseTensor sections) {
-    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor rope_ext_cuda(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor pos, double base,
+                                         int64_t rotary_dim, tyloi::tensor::DenseTensor sections) {
+    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("rope: x must be cuda contiguous f32");
-    if (!(pos.is_cuda() && pos.is_contiguous() && pos.scalar_type() == ::tyloi::kFloat32))
+    if (!(pos.is_cuda() && pos.is_contiguous() && pos.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("rope: pos must be cuda contiguous f32");
     int T = (int)x.size(-2);
     int D = (int)x.size(-1);
@@ -401,7 +407,7 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
         throw std::runtime_error("rope: pos last dim must match T");
     int s0 = 0, s1 = 0, s2 = 0;
     if (sections.numel() > 0) {
-        if (!(!sections.is_cuda() && sections.is_contiguous() && sections.scalar_type() == ::tyloi::kInt64))
+        if (!(!sections.is_cuda() && sections.is_contiguous() && sections.scalar_type() == tyloi::tensor::kInt64))
             throw std::runtime_error("rope: sections must be CPU contiguous int64");
         if (!(sections.numel() == 3))
             throw std::runtime_error("rope: sections must have 3 entries");
@@ -422,15 +428,16 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
     return out;
 }
 
-::tyloi::DenseTensor rope_table_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor pos, ::tyloi::DenseTensor cos,
-                                     ::tyloi::DenseTensor sin, int64_t rotary_dim, ::tyloi::DenseTensor sections) {
-    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor rope_table_cuda(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor pos,
+                                           tyloi::tensor::DenseTensor cos, tyloi::tensor::DenseTensor sin,
+                                           int64_t rotary_dim, tyloi::tensor::DenseTensor sections) {
+    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("rope_table: x must be cuda contiguous f32");
-    if (!(pos.is_cuda() && pos.is_contiguous() && pos.scalar_type() == ::tyloi::kInt64))
+    if (!(pos.is_cuda() && pos.is_contiguous() && pos.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("rope_table: pos must be cuda contiguous int64");
-    if (!(cos.is_cuda() && cos.is_contiguous() && cos.scalar_type() == ::tyloi::kFloat32))
+    if (!(cos.is_cuda() && cos.is_contiguous() && cos.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("rope_table: cos must be cuda contiguous f32");
-    if (!(sin.is_cuda() && sin.is_contiguous() && sin.scalar_type() == ::tyloi::kFloat32))
+    if (!(sin.is_cuda() && sin.is_contiguous() && sin.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("rope_table: sin must be cuda contiguous f32");
     int T = (int)x.size(-2);
     int D = (int)x.size(-1);
@@ -450,7 +457,7 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
     int table_len = (int)cos.size(0);
     int s0 = 0, s1 = 0, s2 = 0;
     if (sections.numel() > 0) {
-        if (!(!sections.is_cuda() && sections.is_contiguous() && sections.scalar_type() == ::tyloi::kInt64))
+        if (!(!sections.is_cuda() && sections.is_contiguous() && sections.scalar_type() == tyloi::tensor::kInt64))
             throw std::runtime_error("rope_table: sections must be CPU contiguous int64");
         if (!(sections.numel() == 3))
             throw std::runtime_error("rope_table: sections must have 3 entries");
@@ -472,15 +479,17 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
     return out;
 }
 
-::tyloi::DenseTensor rope_table_bf16_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor pos, ::tyloi::DenseTensor cos,
-                                          ::tyloi::DenseTensor sin, int64_t rotary_dim) {
-    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == ::tyloi::kBFloat16))
+tyloi::tensor::DenseTensor rope_table_bf16_cuda(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor pos,
+                                                tyloi::tensor::DenseTensor cos, tyloi::tensor::DenseTensor sin,
+                                                int64_t rotary_dim) {
+    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("rope_table_bf16: x must be cuda contiguous bf16");
-    if (!(pos.is_cuda() && pos.is_contiguous() && pos.scalar_type() == ::tyloi::kInt64 && pos.dim() == 1))
+    if (!(pos.is_cuda() && pos.is_contiguous() && pos.scalar_type() == tyloi::tensor::kInt64 && pos.dim() == 1))
         throw std::runtime_error("rope_table_bf16: pos must be cuda contiguous int64 [T]");
-    if (!(cos.is_cuda() && cos.is_contiguous() && cos.scalar_type() == ::tyloi::kFloat32))
+    if (!(cos.is_cuda() && cos.is_contiguous() && cos.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("rope_table_bf16: cos must be cuda contiguous f32");
-    if (!(sin.is_cuda() && sin.is_contiguous() && sin.scalar_type() == ::tyloi::kFloat32 && cos.sizes() == sin.sizes()))
+    if (!(sin.is_cuda() && sin.is_contiguous() && sin.scalar_type() == tyloi::tensor::kFloat32 &&
+          cos.sizes() == sin.sizes()))
         throw std::runtime_error("rope_table_bf16: sin must match cos");
     const int T = (int)x.size(-2);
     const int D = (int)x.size(-1);
@@ -496,12 +505,13 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
     return out;
 }
 
-::tyloi::DenseTensor minicpm_bf16_rope_cache_write_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                        ::tyloi::DenseTensor v, ::tyloi::DenseTensor rope_pos,
-                                                        ::tyloi::DenseTensor write_pos, ::tyloi::DenseTensor cos,
-                                                        ::tyloi::DenseTensor sin, ::tyloi::DenseTensor k_cache,
-                                                        ::tyloi::DenseTensor v_cache, int64_t rotary_dim) {
-    const auto bf16 = ::tyloi::kBFloat16;
+tyloi::tensor::DenseTensor
+minicpm_bf16_rope_cache_write_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                   tyloi::tensor::DenseTensor v, tyloi::tensor::DenseTensor rope_pos,
+                                   tyloi::tensor::DenseTensor write_pos, tyloi::tensor::DenseTensor cos,
+                                   tyloi::tensor::DenseTensor sin, tyloi::tensor::DenseTensor k_cache,
+                                   tyloi::tensor::DenseTensor v_cache, int64_t rotary_dim) {
+    const auto bf16 = tyloi::tensor::kBFloat16;
     if (!(q.is_cuda() && k.is_cuda() && v.is_cuda() && q.is_contiguous() && k.is_contiguous() && v.is_contiguous() &&
           q.scalar_type() == bf16 && k.scalar_type() == bf16 && v.scalar_type() == bf16))
         throw std::runtime_error("minicpm_rope_kv: q/k/v must be cuda contiguous bf16");
@@ -518,11 +528,11 @@ rotary_normalized_grouped_cuda(const std::vector<::tyloi::DenseTensor>& inputs,
     if (!(k_cache.size(0) == k.size(0) && k_cache.size(1) == k.size(1) && k_cache.size(3) == k.size(3)))
         throw std::runtime_error("minicpm_rope_kv: cache shape mismatch");
     if (!(rope_pos.is_cuda() && write_pos.is_cuda() && rope_pos.is_contiguous() && write_pos.is_contiguous() &&
-          rope_pos.scalar_type() == ::tyloi::kInt64 && write_pos.scalar_type() == ::tyloi::kInt64 &&
+          rope_pos.scalar_type() == tyloi::tensor::kInt64 && write_pos.scalar_type() == tyloi::tensor::kInt64 &&
           rope_pos.numel() == 1 && write_pos.numel() == 1))
         throw std::runtime_error("minicpm_rope_kv: positions must be cuda contiguous int64[1]");
     if (!(cos.is_cuda() && sin.is_cuda() && cos.is_contiguous() && sin.is_contiguous() &&
-          cos.scalar_type() == ::tyloi::kFloat32 && sin.scalar_type() == ::tyloi::kFloat32 &&
+          cos.scalar_type() == tyloi::tensor::kFloat32 && sin.scalar_type() == tyloi::tensor::kFloat32 &&
           cos.sizes() == sin.sizes() && cos.dim() == 2))
         throw std::runtime_error("minicpm_rope_kv: cos/sin must be matching cuda contiguous f32 tables");
     if (!(rotary_dim == 128 && cos.size(1) == 64))

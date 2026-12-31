@@ -1,7 +1,7 @@
 #include "grid_vision.h"
 #include "engine/models/source/model_graph.h"
 #include "engine/requests/media.h"
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,21 +19,19 @@ std::int32_t GridShape::patch_count(std::int32_t merge, bool image) const {
     return temporal * height * width;
 }
 
-GridMedia split_grid_media(const MfqMultimodalInput& media, int merge, std::int64_t width) {
+GridMedia split_grid_media(const engine::MultimodalInput& media, int merge, std::int64_t width) {
     const auto valid_grid = [](const auto& grid, const auto& shape) {
         return grid.size() % 3 == 0 && shape.size() == 2 && shape[1] == 3 && shape[0] >= 0 &&
                std::size_t(shape[0]) == grid.size() / 3;
     };
     const auto count = media.vision_types.size();
-    if (media.processor != MfqMultimodalProcessor::grid_vision || media.processor_name != kGridVisionInputContract ||
-        !count || !valid_grid(media.vision_grid, media.vision_grid_shape) ||
+    if (media.processor != engine::MultimodalProcessor::grid_vision ||
+        media.processor_name != kGridVisionInputContract || !count ||
+        !valid_grid(media.vision_grid, media.vision_grid_shape) ||
         !valid_grid(media.image_grid, media.image_grid_shape) ||
         !valid_grid(media.video_grid, media.video_grid_shape) || media.vision_grid.size() / 3 != count)
         throw std::invalid_argument("grid-Vision media geometry is invalid");
 
-    const auto& refs = media.cached_video_hashes;
-    if (!refs.empty() && refs.size() != media.video_grid.size() / 3)
-        throw std::invalid_argument("grid-Vision video references disagree with video grids");
     auto remaining = std::span<const float>(media.pixel_values);
     if (width <= 0 || remaining.size() % width ||
         media.pixel_shape != std::vector<int64_t>{int64_t(remaining.size() / width), width})
@@ -52,13 +50,10 @@ GridMedia split_grid_media(const MfqMultimodalInput& media, int merge, std::int6
             throw std::invalid_argument("grid-Vision split grids disagree with media order");
         const GridShape grid{thw[0], thw[1], thw[2]};
         const auto patches = std::size_t(grid.patch_count(merge, image));
-        const std::string_view ref = image || refs.empty() ? std::string_view{} : std::string_view(refs[grids.size()]);
-        const auto rows = ref.empty() ? patches : 0;
-        if (rows > remaining.size() / width)
+        if (patches > remaining.size() / width)
             throw std::invalid_argument("grid-Vision pixels do not cover the media grids");
-        result.pixels.push_back(remaining.first(rows * width));
-        remaining = remaining.subspan(rows * width);
-        result.references.push_back(ref);
+        result.pixels.push_back(remaining.first(patches * width));
+        remaining = remaining.subspan(patches * width);
         result.grids.push_back(grid);
         grids.push_back(grid);
     }
@@ -69,10 +64,8 @@ GridMedia split_grid_media(const MfqMultimodalInput& media, int merge, std::int6
 }
 
 std::string GridMedia::hash(std::size_t index) const {
-    if (!references.at(index).empty())
-        return std::string(references[index]);
-    const auto data = pixels[index];
-    return cache::block_hash_hex(cache::sha256(data.data(), data.size_bytes()));
+    const auto data = pixels.at(index);
+    return io::sha256_hex(io::sha256(data.data(), data.size_bytes()));
 }
 
 GridMropePositions GridMedia::positions(const std::vector<std::int64_t>& tokens, std::int64_t image_token,
@@ -86,17 +79,6 @@ GridMropePositions GridMedia::positions(const std::vector<std::int64_t>& tokens,
                 throw std::invalid_argument("grid-Vision placeholder order does not match media inputs");
     }
     return result;
-}
-
-void index_grid_pixels(MfqMultimodalInput& media) {
-    if (media.processor != MfqMultimodalProcessor::grid_vision)
-        return;
-    if (media.pixel_shape.size() != 2 || !media.cached_video_hashes.empty())
-        throw std::invalid_argument("decision reads need complete grid-Vision patches");
-    const auto items = split_grid_media(media, 1, media.pixel_shape[1]);
-    media.grid_pixel_hashes.clear();
-    for (std::size_t i = 0; i < items.grids.size(); ++i)
-        media.grid_pixel_hashes.push_back(items.hash(i));
 }
 
 namespace {

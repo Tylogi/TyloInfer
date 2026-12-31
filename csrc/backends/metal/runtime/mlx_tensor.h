@@ -43,7 +43,7 @@ mlx::core::array load_dense_array(const std::string& dtype, std::span<const std:
 
 class MlxChannelFp8Weight {
   public:
-    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const { return backings_; }
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const { return backings_; }
     static MlxChannelFp8Weight from_blob(std::span<const std::uint8_t> blob);
 
     int input_size() const noexcept { return values_.shape(1) * 4; }
@@ -68,12 +68,12 @@ class MlxChannelFp8Weight {
     mlx::core::array unit_scales_;
     mlx::core::array channel_scales_;
     bool dynamic_activations_;
-    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings_;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings_;
 };
 
 class MlxLinear {
   public:
-    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const;
     enum class GgufAccess { general, projection_only, row_lookup };
 
     static MlxLinear load(const MfqContainer& model, const std::string& name,
@@ -113,7 +113,7 @@ class MlxLinear {
 
     int input_size() const noexcept { return input_size_; }
     int output_size() const noexcept { return output_size_; }
-    bool packed() const noexcept { return !std::holds_alternative<tyloi::Tensor>(weight_); }
+    bool packed() const noexcept { return !std::holds_alternative<tensor::Tensor>(weight_); }
     std::optional<MlxGroupedLinearWeightRef> grouped_weight_ref() const noexcept;
     const MlxMxWeight* mx_weight_ref() const noexcept;
     const MlxTqWeight* tq_weight_ref() const noexcept;
@@ -126,7 +126,7 @@ class MlxLinear {
     void materialize_fp16();
 
   private:
-    std::variant<MlxMxWeight, MlxTqWeight, MlxGgufWeight, MlxAffineWeight, MlxChannelFp8Weight, tyloi::Tensor> weight_;
+    std::variant<MlxMxWeight, MlxTqWeight, MlxGgufWeight, MlxAffineWeight, MlxChannelFp8Weight, tensor::Tensor> weight_;
     int input_size_ = 0;
     int output_size_ = 0;
 };
@@ -152,7 +152,7 @@ class MlxEmbedding {
     void materialize_fp16();
 
   private:
-    std::variant<MlxMxWeight, MlxTqWeight, MlxGgufWeight, MlxAffineWeight, tyloi::Tensor> weight_;
+    std::variant<MlxMxWeight, MlxTqWeight, MlxGgufWeight, MlxAffineWeight, tensor::Tensor> weight_;
     int vocabulary_size_ = 0;
     int hidden_size_ = 0;
     std::optional<mlx::core::Dtype> activation_dtype_;

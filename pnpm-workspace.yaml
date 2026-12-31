@@ -1,4 +1,5 @@
 allowBuilds:
+  '@bufbuild/buf': true
   onnxruntime-node: false
   esbuild: true
   '@deepseek-ai/dsh-subprocess-local': true
@@ -7,3 +8,6 @@ allowBuilds:
   koffi: true
   node-pty: true
   protobufjs: true
+
+patchedDependencies:
+  '@deepseek-ai/dsh-llm-deepseek@0.2.3-alpha.3': packaging/patches/@deepseek-ai__dsh-llm-deepseek@0.2.3-alpha.3.patch

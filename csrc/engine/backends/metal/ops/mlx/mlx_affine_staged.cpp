@@ -6,7 +6,6 @@
 #include "engine/backends/metal/native/indirect.h"
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 
 #include <algorithm>
 #include <climits>
@@ -317,7 +316,7 @@ std::optional<mlx::core::array> MlxAffineStaged::project(const MlxAffineWeight& 
         (swiglu && output % 64) ||
         (weight.group_size_ != 32 && weight.group_size_ != 64 && weight.group_size_ != 128) ||
         (weight.activation_dtype() != float16 && weight.activation_dtype() != bfloat16) ||
-        input.size() >= std::uint64_t(1) << 32 || mlx_metal_nax_disabled() || !metal_supports_nax())
+        input.size() >= std::uint64_t(1) << 32 || !metal_supports_nax())
         return std::nullopt;
     const auto total = std::int64_t(plan.tokens_) * plan.routes_;
     if (total > INT_MAX)
@@ -375,7 +374,7 @@ std::optional<mlx::core::array> MlxAffineStaged::project_indirect(const MlxAffin
     if (ids.shape(0) <= MlxAffineIndirectWeight::kVectorRows || experts > 2048 || width % 32 || output % 32 ||
         (weight.group_size_ != 32 && weight.group_size_ != 64 && weight.group_size_ != 128) ||
         weight.dtype_ != input.dtype() || (input.dtype() != float16 && input.dtype() != bfloat16) ||
-        input.size() >= std::uint64_t(1) << 32 || mlx_metal_nax_disabled() || !metal_supports_nax())
+        input.size() >= std::uint64_t(1) << 32 || !metal_supports_nax())
         return std::nullopt;
     const auto config = geometry(int(ids.size()), experts, width, output);
     const int capacity = int(std::min(ids.size(), (ids.size() + config.rows - 1) / config.rows + experts - 1));

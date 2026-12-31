@@ -11,25 +11,27 @@
 namespace tyloi::ops {
 
 // Dense CPU/CUDA arena view; retains the original backing without copying.
-Tensor storage_view(const Tensor& arena, std::size_t offset, std::span<const std::int64_t> shape, ScalarType dtype);
-inline Tensor storage_view(const Tensor& arena, std::size_t offset, std::initializer_list<std::int64_t> shape,
-                           ScalarType dtype) {
+tensor::Tensor storage_view(const tensor::Tensor& arena, std::size_t offset, std::span<const std::int64_t> shape,
+                            tensor::ScalarType dtype);
+inline tensor::Tensor storage_view(const tensor::Tensor& arena, std::size_t offset,
+                                   std::initializer_list<std::int64_t> shape, tensor::ScalarType dtype) {
     return storage_view(arena, offset, std::span<const std::int64_t>(shape.begin(), shape.size()), dtype);
 }
 
 // CUDA pointer tables retain their addresses; the upload completes before return.
-void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index, const Tensor& key_chunk, const Tensor& value_chunk);
+void bind_kv_chunk(tensor::Tensor keys, tensor::Tensor values, std::size_t index, const tensor::Tensor& key_chunk,
+                   const tensor::Tensor& value_chunk);
 
 struct KvGatherUploadFence;
 
 struct KvGatherWorkspace {
-    Tensor rows, upload, host, descriptors, device_descriptors;
+    tensor::Tensor rows, upload, host, descriptors, device_descriptors;
     std::int64_t heads = 1, key_width = 0;
     mutable std::shared_ptr<KvGatherUploadFence> upload_fence;
 };
 
 struct KvGatherRow {
-    Tensor source;
+    tensor::Tensor source;
     std::int64_t row = 0, output = 0;
 };
 

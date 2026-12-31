@@ -2,6 +2,7 @@ import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useJobStore } from '../../stores/jobStore';
 import { runtimeApi } from '../../api/runtime';
+import { modelsApi } from '../../api/models';
 import { toast } from '../../stores/toastStore';
 import { useModelCacheProfiles } from '../models/useModelCacheProfiles';
 import { ModelContextSettingsView } from '@ui/features/runtime/ModelContextSettingsView';
@@ -20,7 +21,13 @@ export function ModelContextSettings({ scope = 'all', modelName }: ModelContextS
       modelName={modelName}
       runtimeState={runtimeState}
       jobs={jobs}
-      services={{ runtimeApi, connectionScope, toast, useModelCacheProfiles }}
+      services={{
+        runtimeApi,
+        connectionScope,
+        toast,
+        useModelCacheProfiles,
+        loadPlan: modelsApi.loadPlan,
+      }}
     />
   );
 }

@@ -17,14 +17,14 @@ State::State(const Model& model) : layers(model.layers.size()), graph_views_(mod
         layout_.push_back({layer.device, attention.kv_heads, attention.attention_head_dim,
                            attention.sliding ? attention.attention_window : attention.max_position_embeddings,
                            attention.sliding,
-                           attention.official_bf16 ? tyloi::ScalarType::bfloat16 : tyloi::ScalarType::float16,
+                           attention.official_bf16 ? tensor::ScalarType::bfloat16 : tensor::ScalarType::float16,
                            attention.kv_quantization});
     }
 }
 
 void State::preallocate() { prepare_caches(1, 0, {}); }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::preallocate_growth() const { return cache_growth(1, 0, {}); }
+std::vector<std::pair<tensor::Device, std::size_t>> State::preallocate_growth() const { return cache_growth(1, 0, {}); }
 
 void State::prepare_caches(std::int64_t batch, std::int64_t tokens, const tyloi::models::ForwardOptions& options) {
     if (batch <= 0 || tokens < 0 || cache_pos < 0)
@@ -39,7 +39,7 @@ void State::prepare_caches(std::int64_t batch, std::int64_t tokens, const tyloi:
         const auto& layout = layout_[index];
         const auto capacity = kv_capacity_for(layout.sliding, layout.capacity, end, options.kv_capacity);
         prepared.push_back(tyloi::state::allocate_kv(batch, layout.heads, capacity, layout.head_dim, layout.sliding,
-                                                     tyloi::Device(tyloi::DeviceType::cuda, layout.device),
+                                                     tensor::Device(tensor::DeviceType::cuda, layout.device),
                                                      layout.dtype, layout.quantization));
     }
     // Publish only once every layer cache exists, so a failed allocation cannot
@@ -63,22 +63,22 @@ void State::reset(std::int64_t next_batch) {
     }
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::models::Input& input,
-                                                                 const tyloi::models::ForwardOptions& options) const {
+std::vector<std::pair<tensor::Device, std::size_t>> State::growth(const tyloi::models::Input& input,
+                                                                  const tyloi::models::ForwardOptions& options) const {
     const auto [next_batch, tokens] = input.shape();
     if (batch <= 0 || next_batch != batch || tokens <= 0 || cache_pos < 0 || input.confirmed != 0 || input.suffix)
         throw std::invalid_argument("Gemma4 KV planning requires positive batch and tokens and a nonnegative position");
     return cache_growth(batch, tokens, options);
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>>
+std::vector<std::pair<tensor::Device, std::size_t>>
 State::cache_growth(std::int64_t batch, std::int64_t tokens, const tyloi::models::ForwardOptions& options) const {
     if (batch <= 0 || tokens < 0 || cache_pos < 0)
         throw std::invalid_argument("Gemma4 KV planning requires a positive batch and nonnegative tokens and position");
     if (cache_pos > std::numeric_limits<std::int64_t>::max() - tokens)
         throw std::overflow_error("Gemma4 KV planning position overflow");
     const auto end = cache_pos + tokens;
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     for (std::size_t index = 0; index < layers.size(); ++index) {
         if (layers[index].defined())
             continue;
@@ -86,7 +86,7 @@ State::cache_growth(std::int64_t batch, std::int64_t tokens, const tyloi::models
         const auto capacity = kv_capacity_for(layout.sliding, layout.capacity, end, options.kv_capacity);
         const auto bytes = tyloi::state::kv_bytes(batch, layout.heads, capacity, layout.head_dim, layout.sliding,
                                                   layout.dtype, layout.quantization);
-        const tyloi::Device device(tyloi::DeviceType::cuda, layout.device);
+        const tensor::Device device(tensor::DeviceType::cuda, layout.device);
         auto entry =
             std::find_if(result.begin(), result.end(), [device](const auto& item) { return item.first == device; });
         if (entry == result.end()) {
@@ -100,11 +100,11 @@ State::cache_growth(std::int64_t batch, std::int64_t tokens, const tyloi::models
     return result;
 }
 
-std::vector<tyloi::Tensor*> State::graph_state() {
+std::vector<tensor::Tensor*> State::graph_state() {
     if (cache_pos <= 0 || layers.empty())
         throw std::runtime_error("Gemma4 graph warmup requires a prefilled KV cache");
 
-    std::vector<::tyloi::Tensor> views;
+    std::vector<tensor::Tensor> views;
     views.reserve(layers.size() * 2);
     for (const auto& cache : layers) {
         if (cache.paged() || !cache.defined() || cache.physical_key.dim() != 4 || cache.physical_value.dim() != 4 ||
@@ -118,7 +118,7 @@ std::vector<tyloi::Tensor*> State::graph_state() {
         views.push_back(tyloi::ops::slice(cache.physical_key, 2, position, position + 1));
         views.push_back(tyloi::ops::slice(cache.physical_value, 2, position, position + 1));
     }
-    std::vector<tyloi::Tensor*> result;
+    std::vector<tensor::Tensor*> result;
     result.reserve(views.size());
     for (std::size_t index = 0; index < views.size(); ++index) {
         graph_views_[index] = std::move(views[index]);
@@ -127,8 +127,8 @@ std::vector<tyloi::Tensor*> State::graph_state() {
     return result;
 }
 
-std::vector<::tyloi::Tensor> State::storage() const {
-    std::vector<::tyloi::Tensor> result;
+std::vector<tensor::Tensor> State::storage() const {
+    std::vector<tensor::Tensor> result;
     for (const auto& cache : layers) {
         if (cache.paged()) {
             if (cache.key_chunk_ptrs && cache.key_chunk_ptrs.defined())

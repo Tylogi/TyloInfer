@@ -11,7 +11,7 @@ namespace {
 thread_local Memory* loading_weight_memory = nullptr;
 }
 
-void Memory::observe(const Tensor& tensor) {
+void Memory::observe(const tensor::Tensor& tensor) {
     for (const auto& storage : tensor.backings()) {
         if (!storage)
             continue;
@@ -28,12 +28,12 @@ void Memory::observe_ple(const std::shared_ptr<void>& owner, std::size_t bytes) 
 
 std::size_t Memory::resident_bytes(int device) const { return resident_bytes(device, nullptr); }
 
-std::size_t Memory::resident_bytes(Device device) const { return resident_bytes(-1, &device); }
+std::size_t Memory::resident_bytes(tensor::Device device) const { return resident_bytes(-1, &device); }
 
-std::size_t Memory::resident_bytes(int index, const Device* device) const {
+std::size_t Memory::resident_bytes(int index, const tensor::Device* device) const {
     std::size_t bytes = 0;
     std::unordered_set<const void*> seen;
-    const auto count = [&](const void* identity, Device actual, std::size_t size) {
+    const auto count = [&](const void* identity, tensor::Device actual, std::size_t size) {
         if (identity && (index < 0 || actual.index == index) && (!device || actual == *device) &&
             seen.insert(identity).second) {
             if (size > std::numeric_limits<std::size_t>::max() - bytes)
@@ -47,7 +47,7 @@ std::size_t Memory::resident_bytes(int index, const Device* device) const {
     for (const auto& backing : backings_)
         if (auto owner = backing.owner.lock())
             count(backing.identity, backing.device, backing.bytes);
-    const auto count_tensor = [&](const Tensor& tensor) {
+    const auto count_tensor = [&](const tensor::Tensor& tensor) {
         for (const auto& storage : tensor.backings())
             if (storage)
                 count(storage->owner ? storage->owner.get() : storage->base, storage->device, storage->bytes);
@@ -80,7 +80,7 @@ void observe_streamed_ple(const std::shared_ptr<void>& owner, std::size_t bytes)
         loading_weight_memory->observe_ple(owner, bytes);
 }
 
-void observe_weight(const Tensor& tensor) {
+void observe_weight(const tensor::Tensor& tensor) {
     if (loading_weight_memory)
         loading_weight_memory->observe(tensor);
 }

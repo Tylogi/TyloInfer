@@ -18,8 +18,8 @@
 namespace tyloi::models::grid {
 namespace {
 
-::tyloi::Tensor required_vector(const ::tyloi::weights::Loader& weights, GridVisionTensorRole role, int64_t width,
-                                size_t block = 0) {
+tensor::Tensor required_vector(const ::tyloi::weights::Loader& weights, GridVisionTensorRole role, int64_t width,
+                               size_t block = 0) {
     const auto name = grid_vision_canonical_name(role, block);
     auto value = weights.tensor(name);
     if (value.dim() != 1 || value.size(0) != width) {
@@ -87,11 +87,11 @@ Encoder Encoder::load(const weights::Loader& weights, const GridVisionConfig& co
         }
         blocks.push_back(std::move(block));
     }
-    return Encoder(weights.residency, config, std::move(patch_weight), std::move(patch_bias), std::move(position_weight),
-                   std::move(blocks));
+    return Encoder(weights.residency, config, std::move(patch_weight), std::move(patch_bias),
+                   std::move(position_weight), std::move(blocks));
 }
 
-tyloi::StepSequence<::tyloi::Tensor> Encoder::encode(::tyloi::Tensor pixels, std::vector<GridShape> grids) const {
+tyloi::StepSequence<tensor::Tensor> Encoder::encode(tensor::Tensor pixels, std::vector<GridShape> grids) const {
     // Everything this encoder stages follows the pixels' device.
     const auto device = pixels.device();
     const auto layout = make_grid_vision_layout(grids, static_cast<int32_t>(config_.spatial_merge_size));
@@ -125,12 +125,12 @@ tyloi::StepSequence<::tyloi::Tensor> Encoder::encode(::tyloi::Tensor pixels, std
     auto position = [&] {
         auto run = [&] {
             auto position_weight = tyloi::ops::cast(position_weight_, position_weight_.scalar_type(), device);
-            auto index = tyloi::ops::tensor(interpolation.indices, tyloi::Device{tyloi::DeviceType::cpu, 0});
-            index = tyloi::ops::cast(index, ::tyloi::kInt32, position_weight.device());
-            index = tyloi::ops::cast(index, ::tyloi::kInt64);
-            auto weights = tyloi::ops::tensor(interpolation.weights, tyloi::Device{tyloi::DeviceType::cpu, 0});
+            auto index = tyloi::ops::tensor(interpolation.indices, tensor::Device{tensor::DeviceType::cpu, 0});
+            index = tyloi::ops::cast(index, tensor::kInt32, position_weight.device());
+            index = tyloi::ops::cast(index, tensor::kInt64);
+            auto weights = tyloi::ops::tensor(interpolation.weights, tensor::Device{tensor::DeviceType::cpu, 0});
             weights = tyloi::ops::reshape(weights, {interpolation.patch_count, 4, 1});
-            weights = tyloi::ops::cast(weights, ::tyloi::kFloat32, position_weight.device());
+            weights = tyloi::ops::cast(weights, tensor::kFloat32, position_weight.device());
             auto selected = tyloi::ops::index_select(position_weight, 0, tyloi::ops::reshape(index, {-1}));
             selected = tyloi::ops::reshape(selected, {interpolation.patch_count, 4, config_.hidden_size});
             return tyloi::ops::sum(tyloi::ops::multiply(selected, weights), 1);
@@ -161,7 +161,7 @@ tyloi::StepSequence<::tyloi::Tensor> Encoder::encode(::tyloi::Tensor pixels, std
                                                         projection_scratch +
                                                         std::size_t(value.size(0) * config_.intermediate_size) * 12 +
                                                         (std::size_t(16) << 20));
-                ::tyloi::Tensor output;
+                tensor::Tensor output;
                 {
                     // Block weights stage on the same device as the hidden state.
                     auto resident = block;
@@ -179,14 +179,14 @@ tyloi::StepSequence<::tyloi::Tensor> Encoder::encode(::tyloi::Tensor pixels, std
     co_yield std::move(hidden);
 }
 
-Encoder::Encoder(::tyloi::Residency& weights, GridVisionConfig config, ::tyloi::Tensor patch_weight,
-                 ::tyloi::Tensor patch_bias, ::tyloi::Tensor position_weight, std::vector<Layer> blocks)
+Encoder::Encoder(::tyloi::Residency& weights, GridVisionConfig config, tensor::Tensor patch_weight,
+                 tensor::Tensor patch_bias, tensor::Tensor position_weight, std::vector<Layer> blocks)
     : weights_(weights), config_(std::move(config)), patch_weight_(std::move(patch_weight)),
       patch_bias_(std::move(patch_bias)), position_weight_(std::move(position_weight)), blocks_(std::move(blocks)) {}
 
 Vision Vision::load_qwen4(const weights::Loader& weights, const ModelSource& source,
                           const ModelGraphComponent& component, int64_t hidden, int64_t vocab, bool resident) {
-    const auto document = tyloi::Metadata::parse(tyloi::models::config_json(source));
+    const auto document = tyloi::weights::Metadata::parse(tyloi::models::config_json(source));
     const auto& vision = document.at("vision_config");
     if (vision.value("hidden_act", std::string("gelu_pytorch_tanh")) != "gelu_pytorch_tanh" ||
         !vision.value("deepstack_visual_indexes", std::vector<int>{}).empty())
@@ -225,7 +225,7 @@ Vision Vision::load(const weights::Loader& weights, const ModelGraphComponent& c
     }
     vision.validate();
     const bool host = !resident && !weights.placement.tensor.enabled();
-    const auto placed = weights.for_layer(host ? ::tyloi::Device(::tyloi::kCPU) : weights.placement.target);
+    const auto placed = weights.for_layer(host ? tensor::Device(tensor::kCPU) : weights.placement.target);
     const int64_t unit = vision.spatial_merge_size * vision.spatial_merge_size;
     auto merger_norm = load_norm(placed, GridVisionTensorRole::merger_norm_weight,
                                  GridVisionTensorRole::merger_norm_bias, vision.hidden_size, vision.layer_norm_eps);
@@ -242,14 +242,13 @@ Vision Vision::load(const weights::Loader& weights, const ModelGraphComponent& c
                   std::move(merger_down), image_token_id, video_token_id);
 }
 
-Vision::Vision(::tyloi::Residency& weights, Encoder encoder, Norm merger_norm,
-               tyloi::weights::BiasWeight merger_up, tyloi::weights::BiasWeight merger_down, int64_t image_token_id,
-               int64_t video_token_id)
+Vision::Vision(::tyloi::Residency& weights, Encoder encoder, Norm merger_norm, tyloi::weights::BiasWeight merger_up,
+               tyloi::weights::BiasWeight merger_down, int64_t image_token_id, int64_t video_token_id)
     : weights_(weights), encoder_(std::move(encoder)), merger_norm_(std::move(merger_norm)),
       merger_up_(std::move(merger_up)), merger_down_(std::move(merger_down)), image_token_id_(image_token_id),
       video_token_id_(video_token_id) {}
 
-Tensor Vision::project(const Tensor& patches, Device target) const {
+tensor::Tensor Vision::project(const tensor::Tensor& patches, tensor::Device target) const {
     const auto unit = encoder_.config().spatial_merge_size * encoder_.config().spatial_merge_size;
     if (!(unit > 0 && patches.size(0) > 0 && patches.size(0) % unit == 0))
         throw std::runtime_error("grid-Vision patch count is not divisible by merge unit");
@@ -263,7 +262,7 @@ Tensor Vision::project(const Tensor& patches, Device target) const {
         const auto bytes = ::tyloi::weights::fields::bytes(merger_norm_) + ::tyloi::weights::fields::bytes(merger_up_) +
                            ::tyloi::weights::fields::bytes(merger_down_);
         tyloi::weights::Loan loan(weights_, bytes + patches.nbytes() * 12 + (std::size_t(16) << 20));
-        ::tyloi::Tensor output;
+        tensor::Tensor output;
         {
             // Stage copies of the merger weights on the target device.
             auto norm = merger_norm_;
@@ -280,7 +279,8 @@ Tensor Vision::project(const Tensor& patches, Device target) const {
     return merge(merger_norm_, merger_up_, merger_down_);
 }
 
-StepSequence<Tensor> Vision::encode(std::span<const float> pixels, GridShape grid, Device target) const {
+StepSequence<tensor::Tensor> Vision::encode(std::span<const float> pixels, GridShape grid,
+                                            tensor::Device target) const {
     co_yield StepState::advanced;
     auto input = ops::reshape(ops::tensor(pixels, target), {-1, encoder_.config().patch_width()});
     auto encoding = encoder_.encode(std::move(input), {grid});
@@ -292,8 +292,9 @@ StepSequence<Tensor> Vision::encode(std::span<const float> pixels, GridShape gri
     }
 }
 
-StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media& images, Device target,
-                                       const std::vector<int64_t>& token_ids, const MfqMultimodalInput& media) const {
+StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media& images, tensor::Device target,
+                                       const std::vector<int64_t>& token_ids,
+                                       const engine::MultimodalInput& media) const {
     const auto capabilities = language.capabilities();
     const bool interleaved = capabilities.interleaved_vision;
     const auto merge = encoder_.config().spatial_merge_size;
@@ -308,37 +309,27 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
     std::vector<std::vector<int64_t>> indices(count);
     for (std::size_t i = 0; i < count; ++i) {
         const auto& grid = items.grids[i];
-        const auto hash = media.grid_pixel_hashes.empty() ? items.hash(i) : media.grid_pixel_hashes.at(i);
+        const auto hash = items.hash(i);
         keys.push_back(media.processor_name + (items.types[i] == 1 ? "|image|" : "|video|") +
                        std::to_string(grid.temporal) + '|' + std::to_string(grid.height) + '|' +
                        std::to_string(grid.width) + '|' + std::to_string(width) + '|' + hash);
     }
     const auto semantic = items.positions(token_ids, image_token_id_, video_token_id_, merge);
     std::vector<MediaSpan> spans;
-    std::size_t required_prefix = 0;
     for (std::size_t i = 0; i < count; ++i) {
         for (int frame = 0; frame < items.grids[i].temporal; ++frame) {
             const auto [begin, end] = semantic.frames.at(spans.size());
             spans.push_back({begin, end, keys[i], std::size_t(items.grids[i].width / merge)});
-            if (items.pixels[i].empty()) {
-                required_prefix = end;
-                continue;
-            }
             for (auto index = begin; index < end; ++index)
                 indices[i].push_back(index);
         }
     }
 
     images.retain(keys);
-    auto prompt = vision::embed(language, token_ids, target, required_prefix);
+    auto prompt = vision::embed(language, token_ids, target);
     prompt.media_spans = std::move(spans);
     for (std::size_t i = 0; i < count; ++i) {
-        if (indices[i].empty() || indices[i].back() < std::int64_t(required_prefix))
-            continue;
-        if (required_prefix)
-            for (auto& index : indices[i])
-                index -= std::int64_t(required_prefix);
-        Tensor features;
+        tensor::Tensor features;
         auto encoding =
             vision::encode_cached(encode(items.pixels[i], items.grids[i], target), images, keys[i], indices[i].size(),
                                   encoder_.config().out_hidden_size, features, interleaved);
@@ -347,7 +338,7 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
         vision::inject(prompt, features, indices[i]);
     }
     auto positions = ops::reshape(ops::tensor(semantic.values, target), {3, semantic.token_count});
-    prompt.positions = ops::cast(positions, kInt64);
+    prompt.positions = ops::cast(positions, tensor::kInt64);
     prompt.decode_position_delta = semantic.decode_delta;
     co_yield std::move(prompt);
 }

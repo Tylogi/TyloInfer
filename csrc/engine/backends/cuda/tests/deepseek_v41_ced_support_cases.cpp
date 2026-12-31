@@ -17,17 +17,18 @@ void require(bool value, const char* message) {
     if (!value)
         throw std::runtime_error(message);
 }
-DenseTensor fp32(std::vector<int64_t> shape) {
-    return tb::ones(shape, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32));
+tensor::DenseTensor fp32(std::vector<int64_t> shape) {
+    return tb::ones(shape, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kFloat32));
 }
-Tensor matrix(int out, int in) {
-    return (tb::randn({out, in}, fp32({1}).options()) / std::sqrt(double(in))).to(tyloi::kFloat16).contiguous();
+tensor::Tensor matrix(int out, int in) {
+    return (tb::randn({out, in}, fp32({1}).options()) / std::sqrt(double(in))).to(tensor::kFloat16).contiguous();
 }
 
 model_impl::State& CedFixture::state() const { return static_cast<model_impl::State&>(*request); }
 
-DenseTensor CedFixture::forward(const DenseTensor& tokens, DenseTensor* raw, std::int64_t confirmed, bool suffix) {
-    Tensor raw_output;
+tensor::DenseTensor CedFixture::forward(const tensor::DenseTensor& tokens, tensor::DenseTensor* raw,
+                                        std::int64_t confirmed, bool suffix) {
+    tensor::Tensor raw_output;
     auto hidden = model
                       ->forward(
                           {
@@ -44,8 +45,9 @@ DenseTensor CedFixture::forward(const DenseTensor& tokens, DenseTensor* raw, std
     return hidden;
 }
 
-DenseTensor CedFixture::prefill(const DenseTensor& tokens, std::int64_t compute, DenseTensor* raw, int cancel_after) {
-    Tensor raw_output;
+tensor::DenseTensor CedFixture::prefill(const tensor::DenseTensor& tokens, std::int64_t compute,
+                                        tensor::DenseTensor* raw, int cancel_after) {
+    tensor::Tensor raw_output;
     const tyloi::models::PrefillOptions options{
         .tokens = tokens.size(1), .compute = compute, .retained = state().position() > 0};
     require(model->prefill_plan(state(), options).layered, "CED prefill plan was not selected");
@@ -104,9 +106,9 @@ void clear_ram_prefix(tyloi::engine::SessionCache& cache, tyloi::cache::PagedPre
     paged.blocks.flush();
 }
 
-bool same_payload(const Tensor& lhs, const Tensor& rhs) {
-    const auto left = lhs.dense().to(kCPU).contiguous();
-    const auto right = rhs.dense().to(kCPU).contiguous();
+bool same_payload(const tensor::Tensor& lhs, const tensor::Tensor& rhs) {
+    const auto left = lhs.dense().to(tensor::kCPU).contiguous();
+    const auto right = rhs.dense().to(tensor::kCPU).contiguous();
     return same_host_tensor(left, right);
 }
 
@@ -184,8 +186,8 @@ CedFixture make_model(TestExecution& execution, int ratio) {
         b.mlp.shared.down() = matrix(c.hidden, 128);
         // The current block always uses the common MoE operator. A zero-valued
         // routed expert keeps this fixture's original shared-only output.
-        const auto half = fp32({1}).options().dtype(kFloat16);
-        b.mlp.router = tb::zeros({1, c.hidden}, half.dtype(kFloat32));
+        const auto half = fp32({1}).options().dtype(tensor::kFloat16);
+        b.mlp.router = tb::zeros({1, c.hidden}, half.dtype(tensor::kFloat32));
         b.mlp.top_k = 1;
         b.mlp.gate_up = {tb::zeros({1, 128, c.hidden}, half), tb::zeros({1, 128, c.hidden}, half)};
         b.mlp.down = tb::zeros({1, c.hidden, 128}, half);
@@ -197,10 +199,10 @@ CedFixture make_model(TestExecution& execution, int ratio) {
     request->reset(1);
     return {execution, std::move(owned), std::move(request)};
 }
-DenseTensor ids(int tokens) {
-    return tb::arange(tokens, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kInt64))
+tensor::DenseTensor ids(int tokens) {
+    return tb::arange(tokens, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64))
         .remainder(8.)
-        .to(tyloi::kInt64)
+        .to(tensor::kInt64)
         .reshape({1, tokens})
         .contiguous();
 }

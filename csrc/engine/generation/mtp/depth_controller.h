@@ -26,10 +26,10 @@ class DepthController {
     explicit DepthController(int maximum_depth = 3, const DepthController* seed = nullptr, double marginal_ms = 7.0,
                              double exit_margin = 1.15, bool gradual_warmup = false, double cold_window_ms = 0.0,
                              bool blockwise = false, bool periodic_cost = true)
-        : maximum_depth_(std::clamp(maximum_depth, 1, kMaximumReportedDraftDepth)), current_depth_(maximum_depth_),
-          gradual_warmup_(gradual_warmup), blockwise_(blockwise), periodic_cost_(periodic_cost),
-          marginal_ms_(marginal_ms > 0.0 ? marginal_ms : 7.0), exit_margin_(std::clamp(exit_margin, 1.0, 1.5)),
-          acceptance_(static_cast<std::size_t>(maximum_depth_)),
+        : maximum_depth_(std::clamp(maximum_depth, 1, memory::kMaximumReportedDraftDepth)),
+          current_depth_(maximum_depth_), gradual_warmup_(gradual_warmup), blockwise_(blockwise),
+          periodic_cost_(periodic_cost), marginal_ms_(marginal_ms > 0.0 ? marginal_ms : 7.0),
+          exit_margin_(std::clamp(exit_margin, 1.0, 1.5)), acceptance_(static_cast<std::size_t>(maximum_depth_)),
           block_yields_(blockwise_ ? static_cast<std::size_t>(maximum_depth_ + 1) : 0),
           cycle_ms_(static_cast<std::size_t>(maximum_depth_ + 1)),
           cycle_age_ms_(static_cast<std::size_t>(maximum_depth_ + 1)) {
@@ -320,8 +320,8 @@ class DepthController {
     };
 
     bool baseline_changed_since_width(int depth) const {
-        if (!gradual_warmup_ || !cache_resweep_ || depth <= 0 || width_baseline_ms_[depth] <= 0.0 ||
-            !cycle_ms_.front() || *cycle_ms_.front() <= 0.0)
+        if (!gradual_warmup_ || depth <= 0 || width_baseline_ms_[depth] <= 0.0 || !cycle_ms_.front() ||
+            *cycle_ms_.front() <= 0.0)
             return false;
         const double previous = width_baseline_ms_[depth], current = *cycle_ms_.front();
         return current < 0.9 * previous || (!periodic_cost_ && current > 1.1 * previous);
@@ -351,7 +351,7 @@ class DepthController {
         return std::nullopt;
     }
     void seed_width_cost(int depth, double cycle_ms) {
-        if (!gradual_warmup_ || !cost_window_ || depth <= 0)
+        if (!gradual_warmup_ || depth <= 0)
             return;
         const auto index = std::size_t(depth);
         width_cost_ms_[index][0] = cycle_ms;
@@ -395,7 +395,7 @@ class DepthController {
             seed_width_cost(depth, *estimate);
             return;
         }
-        if (gradual_warmup_ && cost_window_ && depth > 0) {
+        if (gradual_warmup_ && depth > 0) {
             // A width's expert cache can warm while scalar time stays flat.
             // Include complete periodic exchange costs, but do not retain a
             // cold width estimate for the old ~1.6-second smoothing horizon.
@@ -559,18 +559,10 @@ class DepthController {
     std::vector<int> warmup_;
     std::vector<int> measurement_order_;
     std::array<double, 4> baseline_warmup_ms_{};
-    std::array<double, kMaximumReportedDraftDepth + 1> width_baseline_ms_{};
-    std::array<std::array<double, 4>, kMaximumReportedDraftDepth + 1> width_cost_ms_{};
-    std::array<std::size_t, kMaximumReportedDraftDepth + 1> width_cost_count_{}, width_cost_next_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> width_baseline_ms_{};
+    std::array<std::array<double, 4>, memory::kMaximumReportedDraftDepth + 1> width_cost_ms_{};
+    std::array<std::size_t, memory::kMaximumReportedDraftDepth + 1> width_cost_count_{}, width_cost_next_{};
     bool cost_window_reported_ = false;
-    bool cost_window_ = [] {
-        const auto* option = std::getenv("TYLOINFER_MTP_COST_WINDOW");
-        return !option || option[0] != '0';
-    }();
-    bool cache_resweep_ = [] {
-        const auto* option = std::getenv("TYLOINFER_MTP_CACHE_RESWEEP");
-        return !option || option[0] != '0';
-    }();
     std::size_t baseline_warmup_count_ = 0, baseline_warmup_next_ = 0;
 };
 
@@ -700,19 +692,6 @@ class DepthPolicy {
     virtual std::uint64_t reentries() const noexcept = 0;
 };
 
-inline int fixed_draft_depth(int maximum) {
-    const auto* configured = std::getenv("TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
-    if (!configured || !*configured)
-        return 0;
-    const std::string_view value(configured);
-    const auto end = value.data() + value.size();
-    int depth = 0;
-    const auto [parsed, error] = std::from_chars(value.data(), end, depth);
-    if (error != std::errc{} || parsed != end || depth < 0 || depth > kMaximumBlockwiseDraftDepth)
-        throw std::invalid_argument("invalid TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
-    return std::min(depth, maximum);
-}
-
 class AdaptivePolicy final : public DepthPolicy {
   public:
     using Clock = BatchDepthPolicy::Clock;
@@ -721,8 +700,6 @@ class AdaptivePolicy final : public DepthPolicy {
                    bool periodic_cost = true)
         : state_(state ? *state : local_state_), gradual_warmup_(gradual_warmup), blockwise_(blockwise),
           periodic_cost_(periodic_cost), fixed_depth_(fixed_depth) {
-        if (!fixed_depth_)
-            fixed_depth_ = fixed_draft_depth(maximum_depth);
         if (fixed_depth_ < 0 || fixed_depth_ > maximum_depth)
             throw std::invalid_argument("fixed MTP draft depth exceeds the request limit");
         if (fixed_depth_) {
@@ -812,7 +789,6 @@ class AdaptivePolicy final : public DepthPolicy {
         }
         const bool was_warmup = controller_->warming_up();
         controller_->observe(used, accepted, elapsed_ms, time_sample);
-        trace_decision("observe", used, accepted, elapsed_ms, time_sample);
         if (park_.reentry && !was_warmup && !controller_->warming_up() && !controller_->speculation_losing())
             park_.probe_succeeded();
         if (controller_->should_exit()) {
@@ -847,7 +823,6 @@ class AdaptivePolicy final : public DepthPolicy {
             controller_.emplace(
                 state_.begin(controller_->maximum_depth(), gradual_warmup_, 0.0, blockwise_, periodic_cost_));
             ++reentries_;
-            trace_decision("reentry", 0, 0, elapsed_ms, time_sample, true);
         }
     }
     std::uint64_t parks() const noexcept override { return batch_ ? batch_->parks() + seeded_batch_park_ : parks_; }
@@ -864,67 +839,13 @@ class AdaptivePolicy final : public DepthPolicy {
             ++reentries_;
         if (batch_->parks() != previous_parks)
             state_.park_batch(*batch_);
-        if (trace_ &&
-            (depth() != trace_depth_ || batch_->parks() != previous_parks || (was_parked && !batch_->remaining()))) {
-            trace_depth_ = depth();
-            std::fprintf(stderr,
-                         "runtime_mtp_batch_decision used=%d accepted=%d valid=%d depth=%d remaining=%llu parks=%llu "
-                         "reentries=%llu ms0=%.4f ms1=%.4f ms2=%.4f ms3=%.4f\n",
-                         used, accepted, int(valid), depth(), static_cast<unsigned long long>(batch_->remaining()),
-                         static_cast<unsigned long long>(parks()), static_cast<unsigned long long>(reentries_),
-                         batch_->cost(0).value_or(0), batch_->cost(1).value_or(0), batch_->cost(2).value_or(0),
-                         batch_->cost(3).value_or(0));
-            // Wider block drafts need the same measured yield/cost evidence
-            // as shallow native MTP. Emit it only under the existing trace.
-            for (int candidate = 0; candidate <= batch_->maximum(); ++candidate) {
-                const auto cost = batch_->cost(candidate).value_or(0.);
-                const auto committed = batch_->committed_tokens(candidate);
-                const auto tokens = batch_->ordinary_requests() + batch_->requests().size() * committed;
-                std::fprintf(stderr,
-                             "runtime_mtp_batch_candidate depth=%d cycle_ms=%.4f committed=%.5f tokens_per_ms=%.6f "
-                             "selected=%d\n",
-                             candidate, cost, committed, cost > 0 ? tokens / cost : 0., int(candidate == depth()));
-            }
-        }
     }
-    void trace_decision(const char* event, int used, int accepted, double elapsed, bool valid, bool force = false) {
-        if (!trace_)
-            return;
-        const auto& c = *controller_;
-        const int depth = c.depth();
-        const bool warm = c.warming_up();
-        ++trace_observations_;
-        if (!force && trace_observations_ > 12 && depth == trace_depth_ && warm == trace_warm_ && !c.should_exit())
-            return;
-        trace_depth_ = depth;
-        trace_warm_ = warm;
-        std::array<double, kMaximumReportedDraftDepth + 1> costs{};
-        std::array<double, kMaximumReportedDraftDepth> acceptance{};
-        for (int i = 0; i <= c.maximum_depth(); ++i)
-            costs[i] = c.measured_cycle_ms(i).value_or(0.0);
-        for (int i = 0; i < c.maximum_depth(); ++i)
-            acceptance[i] = c.conditional_acceptance(i);
-        std::fprintf(stderr,
-                     "runtime_mtp_policy_decision event=%s used=%d accepted=%d cycle_ms=%.4f valid=%d depth=%d warm=%d "
-                     "losing=%d exit=%d gain=%.4f ms0=%.4f ms1=%.4f ms2=%.4f ms3=%.4f ms4=%.4f ms5=%.4f a1=%.5f "
-                     "a2=%.5f a3=%.5f a4=%.5f a5=%.5f\n",
-                     event, used, accepted, elapsed, int(valid), depth, int(warm), int(c.speculation_losing()),
-                     int(c.should_exit()), c.comparison_margin(), costs[0], costs[1], costs[2], costs[3], costs[4],
-                     costs[5], acceptance[0], acceptance[1], acceptance[2], acceptance[3], acceptance[4]);
-    }
-    bool trace_ = [] {
-        const auto* setting = std::getenv("TYLOINFER_PROFILE_MTP");
-        return setting && setting[0] == '1';
-    }();
-    uint64_t trace_observations_ = 0;
-    int trace_depth_ = -1;
-    bool trace_warm_ = false;
     PolicyState local_state_;
     PolicyState& state_;
     bool gradual_warmup_ = false, blockwise_ = false, periodic_cost_ = true;
     int fixed_depth_ = 0;
-    std::array<double, kMaximumReportedDraftDepth + 1> fixed_total_ms_{};
-    std::array<std::uint64_t, kMaximumReportedDraftDepth + 1> fixed_samples_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> fixed_total_ms_{};
+    std::array<std::uint64_t, memory::kMaximumReportedDraftDepth + 1> fixed_samples_{};
     std::optional<DepthController> controller_;
     std::optional<v1::BatchDepthPolicy> batch_;
     bool seeded_batch_park_ = false;

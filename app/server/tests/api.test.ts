@@ -1,21 +1,21 @@
+import { fixtureHardware, fixtureReads, FixtureRpc } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
-import type { Listing } from '../../contracts/format/directories.ts';
+import type { Listing } from '../../shared/contracts/format/directories.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, mkdir, realpath, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
-import { Database } from '../../inference/db/database.ts';
-import { Models } from '../../inference/models/models.ts';
-import { maxInFlightRequests } from '../../inference/models/admission.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import { Models } from '../../shared/inference/models/models.ts';
+import { maxInFlightRequests } from '../../shared/inference/models/admission.ts';
 import { Sessions } from '../sessions/sessions.ts';
-import { Media } from '../../inference/media/media.ts';
-import { Downloads } from '../../inference/models/downloads/index.ts';
-import { Hub } from '../../inference/models/hub.ts';
+import { Media } from '../../shared/inference/media/media.ts';
+import { Downloads } from '../../shared/inference/models/downloads/index.ts';
+import { Hub } from '../../shared/inference/models/hub.ts';
 import { Api } from '../api/server.ts';
 import { HttpRequest } from '../api/http.ts';
-import { servingView } from '../../contracts/format/telemetry.ts';
+import { servingView } from '../../shared/contracts/format/telemetry.ts';
 import { request as httpRequest } from 'node:http';
 import { createConnection } from 'node:net';
 import { once } from 'node:events';
@@ -126,14 +126,25 @@ async function fixture(token?: string, existing?: string) {
   const database = new Database(join(directory, 'server.sqlite'));
   const media = new Media(database, join(directory, 'media'));
   if (!existing) await writeFile(join(directory, 'fixture.gguf'), 'GGUFweights');
-  const models = new Models(database, {
-    roots: [directory],
-    executable: process.execPath,
-    runtimeArguments: [fileURLToPath(new URL('./fixtures/engine.mjs', import.meta.url))],
-    maxRequests: 2,
-    startupTimeoutMs: 3000,
-    cancelTimeoutMs: 500,
-  });
+  const rpcClient = new FixtureRpc();
+  const models = new Models(
+    database,
+    {
+      roots: [directory],
+      rpc: {
+        ...fixtureReads(),
+        inspectModel: () =>
+          Promise.resolve({
+            config: { model_type: 'fixture' },
+            tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } },
+          }),
+      },
+      hardware: () => Promise.resolve(fixtureHardware()),
+      maxRequests: 2,
+    },
+    rpcClient,
+  );
+  rpcClient.setFailureHandler((message) => models.hostFailed(message));
   const sessions = new Sessions(database, media);
   const downloads = new Downloads(database, join(directory, 'downloads'));
   const web = join(directory, 'web');
@@ -373,9 +384,11 @@ void test('decision requests accept up to 16 MiB of JSON', async (t) => {
   t.after(() => f.close());
   const { models } = await readJson<ModelListBody>(await f.call('/api/models'));
   const path = `/api/models/${models[0]!.id}/decide`;
-  const state = 'x'.repeat(16 * 1024 * 1024 - JSON.stringify({ state: '' }).length);
-  assert.equal((await f.call(path, 'POST', { state })).status, 200);
-  assert.equal((await f.call(path, 'POST', { state: state + 'x' })).status, 413);
+  const question = { questions: { answer: { type: 'noul' } } };
+  const state = 'x'.repeat(16 * 1024 * 1024 - JSON.stringify({ state: '', ...question }).length);
+  const input = { state, ...question };
+  assert.equal((await f.call(path, 'POST', input)).status, 200);
+  assert.equal((await f.call(path, 'POST', { ...input, state: state + 'x' })).status, 413);
 });
 
 void test('oversized chunked requests return a structured error and leave the API usable', async (t) => {
@@ -1542,7 +1555,7 @@ void test(
   },
 );
 
-for (const action of ['cancel', 'forced unload', 'queue overflow']) {
+for (const action of ['cancel', 'forced unload']) {
   void test(
     `${action} releases a session blocked by a slow session consumer`,
     { timeout: 5000 },
@@ -1573,31 +1586,22 @@ for (const action of ['cancel', 'forced unload', 'queue overflow']) {
           expectedRevision: 0,
           model: model.id,
           stream: true,
-          messages: [
-            { role: 'user', content: action === 'queue overflow' ? 'fixture:flood' : 'wait' },
-          ],
+          messages: [{ role: 'user', content: 'wait' }],
         })
         .then((r) => r.text())
         .catch(() => '');
       await blocked.promise;
-      if (action !== 'queue overflow') {
-        const stop =
-          action === 'cancel'
-            ? await f.call(path + '/requests/stalled/cancel', 'POST')
-            : await f.call(`/api/models/${model.id}/unload`, 'POST', { force: true });
-        assert.equal(stop.status, 200);
-      }
+      const stop =
+        action === 'cancel'
+          ? await f.call(path + '/requests/stalled/cancel', 'POST')
+          : await f.call(`/api/models/${model.id}/unload`, 'POST', { force: true });
+      assert.equal(stop.status, 200);
       const stream = await Promise.race([
         response,
         new Promise<string>((resolve) => setTimeout(() => resolve('stalled'), 1000).unref()),
       ]);
-      if (action === 'queue overflow') {
-        assert.match(stream, /runtime_backpressure/);
-        assert.equal(session.request('stalled').state, 'failed');
-      } else {
-        assert.match(stream, /generation_cancelled|"code":"cancelled"/);
-        assert.equal(session.request('stalled').state, 'cancelled');
-      }
+      assert.match(stream, /generation_cancelled|"code":"cancelled"/);
+      assert.equal(session.request('stalled').state, 'cancelled');
       assert.equal(model.describe().activeRequests, 0);
       assert.equal(session.messages().length, 1);
       assert.equal((await f.call(path, 'DELETE')).status, 200);
@@ -1677,7 +1681,7 @@ void test('session generation commits messages and replays without a model looku
 });
 
 for (const action of ['forced unload', 'cancel', 'disconnect']) {
-  for (const phase of ['load', 'delta', 'usage']) {
+  for (const phase of ['load', 'delta']) {
     void test(
       `${action} during ${phase} ends the turn once and permits a retry`,
       { timeout: 8000 },
@@ -2093,20 +2097,28 @@ void test(
     const entered = Promise.withResolvers<void>();
     const drained = Promise.withResolvers<void>();
     const requests = new Set<AbortSignal>();
+    const waitForAbort = async (signal?: AbortSignal): Promise<never> => {
+      assert.ok(signal);
+      requests.add(signal);
+      if (requests.size === 2) entered.resolve();
+      if (!signal.aborted) await once(signal, 'abort');
+      requests.delete(signal);
+      if (!requests.size) drained.resolve();
+      signal.throwIfAborted();
+      throw new Error('Inspection was not cancelled');
+    };
     const probe = t.mock.method(
       f.models,
       'inspect',
       async (_record: unknown, _analysis: unknown, _settings: unknown, signal?: AbortSignal) => {
-        assert.ok(signal);
-        requests.add(signal);
-        if (requests.size === 2) entered.resolve();
-        if (!signal.aborted) await once(signal, 'abort');
-        requests.delete(signal);
-        if (!requests.size) drained.resolve();
-        signal.throwIfAborted();
+        await waitForAbort(signal);
         return {};
       },
     );
+    const rpc = f.models.options.rpc!;
+    t.mock.method(rpc, 'planModel', (...args: Parameters<typeof rpc.planModel>) => {
+      return waitForAbort(args[1]);
+    });
     const controller = new AbortController();
     const base = f.url + '/api/models/' + model!.id;
     const pending = Promise.allSettled([

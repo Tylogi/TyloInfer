@@ -17,7 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace tyloi::archive {
+namespace tyloi::weights::archive {
 
 struct Header {
     std::uint32_t version = 0;
@@ -80,18 +80,18 @@ class Merge {
     Index output_;
 };
 
-} // namespace tyloi::archive
+} // namespace tyloi::weights::archive
 
-namespace tyloi {
+namespace tyloi::weights {
 
 bool is_gguf_file(const std::filesystem::path& path);
 
-} // namespace tyloi
+} // namespace tyloi::weights
 
-namespace tyloi::gguf {
+namespace tyloi::weights::gguf {
 
 class File;
-FileReadStats file_read_stats(const File& file) noexcept;
+io::FileReadStats file_read_stats(const File& file) noexcept;
 
 struct ShardTensorInfo {
     std::string name;
@@ -108,7 +108,7 @@ struct ShardTensorInfo {
 class Shard {
   public:
     explicit Shard(const std::filesystem::path& path, int split_count = 1, std::size_t split_no = 0,
-                   std::optional<source::ModelReadPolicy> policy = {});
+                   std::optional<ModelReadPolicy> policy = {});
     ~Shard();
 
     std::int64_t count() const;
@@ -142,16 +142,16 @@ struct Record {
     std::vector<Piece> pieces;
 
     void read(std::uint64_t relative_offset, std::byte* destination, std::size_t size) const;
-    void read(const std::vector<ReadSpan>& spans) const;
+    void read(const std::vector<encoding::ReadSpan>& spans) const;
     std::optional<TensorFileRange> file_range() const;
 };
 
 int splits(const std::filesystem::path& path);
 std::vector<std::filesystem::path> paths(const std::filesystem::path& path, int splits);
 
-} // namespace tyloi::gguf
+} // namespace tyloi::weights::gguf
 
-namespace tyloi {
+namespace tyloi::weights {
 
 struct HfTensorLocation {
     std::size_t shard = 0;
@@ -185,9 +185,9 @@ class Safetensors final {
     std::unique_ptr<Impl> impl_;
 };
 
-class Safetensors;
+} // namespace tyloi::weights
 
-namespace hf {
+namespace tyloi::weights::hf {
 
 // Virtual GGUF_Q4_1 image synthesized from compressed-tensors INT4 fields.
 // Reads transcode only the requested blocks; the packed source stays external.
@@ -224,11 +224,11 @@ struct Record {
     std::optional<TensorFileRange> file_range(const Safetensors& files, std::uint64_t offset, std::size_t size) const;
 };
 
-} // namespace hf
+} // namespace tyloi::weights::hf
 
-class Safetensors;
+namespace tyloi::weights {} // namespace tyloi::weights
 
-namespace hf {
+namespace tyloi::weights::hf {
 
 Record prepare(const Safetensors& files, const TensorMetadata& values, std::string name,
                const std::vector<std::int64_t>& dense_shape, const std::vector<std::string>& scale_names,
@@ -236,20 +236,22 @@ Record prepare(const Safetensors& files, const TensorMetadata& values, std::stri
 
 Record experts(std::string name, const std::map<std::size_t, const Record*>& records);
 
-} // namespace hf
+} // namespace tyloi::weights::hf
+
+namespace tyloi::weights {
 
 struct MlxAffineBinding {
-    MlxAffineLayout layout;
+    encoding::MlxAffineLayout layout;
     std::vector<std::byte> prefix;
     std::string scales, biases;
 };
 
-MlxAffineBinding mlx_affine_binding(const tyloi::Safetensors& source, const Metadata& quantization,
-                                    const tyloi::TensorMetadata& values);
+MlxAffineBinding mlx_affine_binding(const Safetensors& source, const Metadata& quantization,
+                                    const TensorMetadata& values);
 
-} // namespace tyloi
+} // namespace tyloi::weights
 
-namespace tyloi::gguf {
+namespace tyloi::weights::gguf {
 
 Record prepare(const ShardTensorInfo& tensor, std::string name, std::vector<std::int64_t> shape,
                bool engram_rows = false);
@@ -262,4 +264,4 @@ Record join_experts(std::string name, const std::string& bank_prefix, const Reco
                     std::vector<std::string>& bank_names);
 Record integers(std::string name, const std::vector<std::int64_t>& values);
 
-} // namespace tyloi::gguf
+} // namespace tyloi::weights::gguf

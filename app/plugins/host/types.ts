@@ -1,5 +1,5 @@
-import type { RpcInputs, RpcMethod, RpcValues } from '../../contracts/rpc/schema.ts';
-import type { RpcResult } from '../../contracts/rpc/outcomes.ts';
+import type { RpcInputs, RpcMethod, RpcValues } from '../../shared/contracts/rpc/schema.ts';
+import type { RpcResult } from '../../shared/contracts/rpc/outcomes.ts';
 
 export interface Listener {
   start(): Promise<void>;

@@ -1,6 +1,3 @@
-    add_library(mfq-cuda-storage INTERFACE)
-    add_library(mfq::cuda-storage ALIAS mfq-cuda-storage)
-
 # Engine assembly uses model and weight dependencies. Kernel/quant
 # ops have no Engine, model-family, scheduler or transport link.
 function(mfq_configure_cuda_engine_target target)
@@ -80,7 +77,6 @@ target_link_libraries(mfq-cuda-engine PRIVATE
     CUDA::cublas
     mfq-cuda-core
     mfq-cuda-native-kernels
-    mfq-cuda-storage
     mfq-gguf-cpu
     tyloinfer-d1-serving
 )
@@ -118,5 +114,17 @@ set_target_properties(mfq-cuda-engine PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
-# The production entry point is part of the CUDA engine build.
-include(${PROJECT_SOURCE_DIR}/apps/cuda.cmake)
+# Wire the CUDA engine into the production worker target.
+if(TARGET tyloi-engine)
+    if(WIN32)
+        set(worker tyloi-runtime)
+    else()
+        set(worker tyloi-engine)
+        set(TYLOINFER_SYSTEM_RUNTIME_DIR "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}" CACHE PATH
+            "directory containing the host libstdc++ runtime")
+        set_property(TARGET tyloi-engine PROPERTY BUILD_RPATH "${TYLOINFER_SYSTEM_RUNTIME_DIR}")
+    endif()
+    mfq_configure_cuda_engine_target(${worker})
+    target_link_libraries(${worker} PRIVATE mfq-cuda-engine CUDA::cuda_driver ${CMAKE_DL_LIBS})
+    tyloinfer_rescan_cuda_engine(${worker})
+endif()

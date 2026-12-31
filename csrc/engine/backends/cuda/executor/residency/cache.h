@@ -46,10 +46,11 @@ enum class RoutedPhase;
 
 class RoutedExpertCache final : public RoutedWeightPool {
   public:
-    RoutedExpertCache(std::size_t device_bytes, std::size_t host_bytes, std::size_t host_limit);
+    RoutedExpertCache(std::size_t device_bytes, std::size_t host_bytes, std::size_t host_limit,
+                      std::size_t pinned_limit = SIZE_MAX);
     ~RoutedExpertCache() override;
-    std::uint32_t register_source(const std::shared_ptr<RoutedExpertBank>& bank, source::Source::TensorReader read,
-                                  source::Source::TensorBatchReader read_batch, bool permanent = false,
+    std::uint32_t register_source(const std::shared_ptr<RoutedExpertBank>& bank, weights::Source::TensorReader read,
+                                  weights::Source::TensorBatchReader read_batch, bool permanent = false,
                                   const std::function<void()>& prepare_views = {});
     RoutedImages prepare(const RoutedExpertBank& bank, std::span<const std::int64_t> ids,
                          const RoutedUpload* graph_upload = nullptr, bool admit = true);
@@ -66,7 +67,7 @@ class RoutedExpertCache final : public RoutedWeightPool {
     // A defined destination lends transient storage for misses. An empty view
     // keeps normal admission. The caller orders arena reuse after compute.
     RoutedImages prepare_on_stream(const RoutedExpertBank& bank, std::span<const std::int64_t> ids,
-                                   const DenseTensor& destination, const cuda::StreamHandle& upload,
+                                   const tensor::DenseTensor& destination, const cuda::StreamHandle& upload,
                                    PrefillHostPacket* host_packet = nullptr, std::span<const std::size_t> packed = {});
     struct StagedPrefill {
         std::shared_ptr<PrefillHostPacket> packet;
@@ -80,8 +81,8 @@ class RoutedExpertCache final : public RoutedWeightPool {
     enum class ResidentViewAvailability { none, fixed, reclaimable };
     enum class ResidentViewContents { addresses, images };
     struct ResidentViews {
-        std::array<DenseTensor, 3> addresses;
-        std::array<std::vector<DenseTensor>, 3> images;
+        std::array<tensor::DenseTensor, 3> addresses;
+        std::array<std::vector<tensor::DenseTensor>, 3> images;
         std::shared_ptr<const bool> residency;
         ResidentViewAvailability availability = ResidentViewAvailability::none;
     };
@@ -94,8 +95,8 @@ class RoutedExpertCache final : public RoutedWeightPool {
     std::shared_ptr<const RoutedLayerUpload> graph_upload(int device, std::span<const std::uint64_t> sources) const;
     void refresh_resident(RoutedBanks banks, std::span<std::uint64_t> addresses, RoutedResidentSnapshot& snapshot);
     void visit_resident(RoutedBanks banks, RoutedResidentSnapshot& snapshot,
-                        const std::function<void(std::size_t, std::size_t, const DenseTensor*)>& publish);
-    void observe_routes(RoutedBanks banks, const DenseTensor& ids, int row_offset, int row_total, bool prefill,
+                        const std::function<void(std::size_t, std::size_t, const tensor::DenseTensor*)>& publish);
+    void observe_routes(RoutedBanks banks, const tensor::DenseTensor& ids, int row_offset, int row_total, bool prefill,
                         std::int64_t visit, std::int64_t visits);
     void attach_prefill(PrefillRouteJournal& journal) override;
     void detach_prefill(const PrefillRouteJournal& journal) noexcept override;
@@ -112,13 +113,14 @@ class RoutedExpertCache final : public RoutedWeightPool {
     void begin_route_warmup() override;
     void end_route_warmup() noexcept override;
     bool admission_due() override;
-    void admit_routes(Device device, std::size_t workspace_reserve) override;
-    void prime_sources(Device device, std::size_t workspace_reserve, const ExpertStartupProfile&) override;
-    void restore_decode(Device device, std::size_t workspace_reserve, bool restore_displaced) override;
+    void admit_routes(tensor::Device device, std::size_t workspace_reserve) override;
+    void prime_sources(tensor::Device device, std::size_t workspace_reserve, const ExpertStartupProfile&) override;
+    void restore_decode(tensor::Device device, std::size_t workspace_reserve, bool restore_displaced) override;
     void resize(std::size_t bytes, bool remember_displaced = false) override;
-    void reclaim_device(Device device, std::size_t available, bool remember_displaced = false) override;
-    std::size_t lendable_bytes(Device device) const override;
-    std::vector<std::shared_ptr<TensorStorage>> take_workspace(Device device, std::size_t bytes) override;
+    void reclaim_device(tensor::Device device, std::size_t available, bool remember_displaced = false) override;
+    std::size_t lendable_bytes(tensor::Device device) const override;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> take_workspace(tensor::Device device,
+                                                                       std::size_t bytes) override;
     void return_workspace(std::optional<WorkspaceRegions> writes, const PrefillRouteJournal* hint = nullptr) override;
     void share_host(std::size_t available);
     void share_host_budget(std::size_t bytes) override { share_host(bytes); }
@@ -128,8 +130,8 @@ class RoutedExpertCache final : public RoutedWeightPool {
     std::size_t pinned_expert_bytes() const;
     std::size_t budget() const override;
     std::size_t cache_demand() const override;
-    std::size_t uncovered_bytes(Device device) const override;
-    void require_resident(Device device) override;
+    std::size_t uncovered_bytes(tensor::Device device) const override;
+    void require_resident(tensor::Device device) override;
     bool has_streamed_sources() const override { return host_routes_required(); }
     bool host_routes_required() const;
     std::uint64_t streamed_bytes() const override;
@@ -144,17 +146,18 @@ class RoutedExpertCache final : public RoutedWeightPool {
         bool pending(bool query, bool consumer = false);
     };
     struct DeviceImage {
-        DenseTensor tensor;
+        tensor::DenseTensor tensor;
         std::shared_ptr<UploadCompletion> completion;
         std::size_t capacity = 0;
         std::size_t slot_capacity() const { return capacity ? capacity : tensor.nbytes(); }
-        DenseTensor slot() const {
+        tensor::DenseTensor slot() const {
             if (!capacity)
                 return tensor;
             const std::array<std::int64_t, 1> shape{static_cast<std::int64_t>(capacity)};
-            return DenseTensor(tensor.storage(),
-                               make_contiguous_view(tensor.data_ptr(), shape, kUInt8, tensor.device()),
-                               tensor.byte_offset());
+            return tensor::DenseTensor(
+                tensor.storage(),
+                tensor::make_contiguous_view(tensor.data_ptr(), shape, tensor::kUInt8, tensor.device()),
+                tensor.byte_offset());
         }
     };
     struct HostImage;
@@ -174,12 +177,13 @@ class RoutedExpertCache final : public RoutedWeightPool {
     bool refresh_retention();
     void exchange_prefill_slots(RoutedBanks, std::span<const std::int64_t> ordered_ids,
                                 std::span<const std::size_t> route_counts, std::size_t prompt_rows);
-    void exchange_resident_slots(Device, std::size_t workspace_reserve, bool boundary = false,
+    void exchange_resident_slots(tensor::Device, std::size_t workspace_reserve, bool boundary = false,
                                  bool restore_displaced = false);
     RoutedImages prepare_images(const RoutedExpertBank&, std::span<const std::int64_t>, const RoutedUpload*,
-                                ImageUse use = ImageUse::demand, const DenseTensor* prefill = nullptr,
+                                ImageUse use = ImageUse::demand, const tensor::DenseTensor* prefill = nullptr,
                                 const cuda::StreamHandle* upload = nullptr, PrefillHostPacket* host_packet = nullptr,
-                                std::span<const std::size_t> packed = {}, std::span<const DenseTensor> slots = {});
+                                std::span<const std::size_t> packed = {},
+                                std::span<const tensor::DenseTensor> slots = {});
     void record_resident_change(std::uint64_t key);
     void release_mirrors_if_resident();
     bool recoverable_device(std::uint64_t key, bool grouped) const;
@@ -191,16 +195,16 @@ class RoutedExpertCache final : public RoutedWeightPool {
     void trim_device(std::size_t bytes, bool remember_displaced = false);
     std::size_t uncovered_bytes_locked() const;
     std::unordered_set<std::uint64_t> retained_source_keys() const;
-    std::size_t uncovered_bytes_locked(Device device) const;
+    std::size_t uncovered_bytes_locked(tensor::Device device) const;
     void set_device_limit(std::size_t bytes, bool remember_displaced = false);
-    std::vector<RoutedWorkspaceBacking<std::uint64_t>> workspace_backing(Device, std::size_t minimum,
+    std::vector<RoutedWorkspaceBacking<std::uint64_t>> workspace_backing(tensor::Device, std::size_t minimum,
                                                                          std::size_t* capacity = nullptr) const;
     std::shared_ptr<const HostImage> workspace_source(std::uint64_t key) const;
     struct Routes;
     struct Reader {
         std::weak_ptr<const RoutedExpertBank> bank;
-        source::Source::TensorReader read;
-        source::Source::TensorBatchReader read_batch;
+        weights::Source::TensorReader read;
+        weights::Source::TensorBatchReader read_batch;
         std::uint64_t revision = 0;
         std::vector<std::uint64_t> changed;
         std::vector<Lru<std::uint64_t, DeviceImage>::Lookup> recency;
@@ -217,18 +221,19 @@ class RoutedExpertCache final : public RoutedWeightPool {
     friend class ::tyloi::Residency;
     std::size_t begin_source_registration();
     void commit_source_registration(std::size_t first, bool required, std::size_t workspace);
-    void prime_registered_sources(Device, std::size_t workspace, const ExpertStartupProfile&, std::size_t first,
+    void prime_registered_sources(tensor::Device, std::size_t workspace, const ExpertStartupProfile&, std::size_t first,
                                   bool seed_routes);
     std::size_t source_registration_count() const;
     void rollback_source_registrations(std::size_t first) noexcept;
     struct HostImage {
-        DenseTensor tensor;
+        tensor::DenseTensor tensor;
         const std::byte* mapped;
         std::shared_ptr<std::atomic_size_t> physical;
-        HostImage(DenseTensor tensor, std::shared_ptr<std::atomic_size_t> physical, const std::byte* mapped = nullptr);
+        HostImage(tensor::DenseTensor tensor, std::shared_ptr<std::atomic_size_t> physical,
+                  const std::byte* mapped = nullptr);
         ~HostImage();
     };
-    std::shared_ptr<HostImage> allocate_host_image(Device, std::size_t bytes, HostPin pin, bool locked = false);
+    std::shared_ptr<HostImage> allocate_host_image(tensor::Device, std::size_t bytes, HostPin pin, bool locked = false);
     std::shared_ptr<const HostImage> fixed_host_image(std::uint64_t key) const;
     std::shared_ptr<const HostImage>
     lookup_host_image(std::uint64_t key, std::vector<std::shared_ptr<const RoutedLayerUpload>>* dependencies = nullptr);
@@ -240,7 +245,7 @@ class RoutedExpertCache final : public RoutedWeightPool {
     std::size_t reclaim_host_locked(std::size_t bytes, bool duplicates_only);
     std::size_t evacuate_host(std::size_t bytes, bool& interrupted);
     struct Upload {
-        DenseTensor packet;
+        tensor::DenseTensor packet;
         std::shared_ptr<cuda::Event> ready;
         std::shared_ptr<const RoutedLayerUpload> exchange;
         std::vector<std::shared_ptr<const HostImage>> sources;

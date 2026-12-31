@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 namespace tyloi::weights {
-void validate_expert_geometry(std::span<const Tensor> gate_up, const Tensor& down, bool ungated) {
+void validate_expert_geometry(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, bool ungated) {
     if (gate_up.empty() || gate_up.size() > 2 || !down || down.dim() != 3 || (ungated && gate_up.size() != 1))
         throw std::invalid_argument("invalid routed expert projections");
     for (const auto& bank : gate_up)

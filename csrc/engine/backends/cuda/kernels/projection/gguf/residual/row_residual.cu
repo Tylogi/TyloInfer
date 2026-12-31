@@ -1,4 +1,4 @@
-#include "row_residual.h"
+#include "residual.h"
 #include "../compact/decode.cuh"
 #include <climits>
 #include <stdexcept>

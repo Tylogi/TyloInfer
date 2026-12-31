@@ -1,6 +1,5 @@
 #pragma once
 
-#include "engine/requests/constraint.h"
 #include "engine/ops/ops.h"
 #include "engine/requests/sampling.h"
 
@@ -71,12 +70,14 @@ std::int64_t sample_top_k_top_p(std::span<const float> logits, std::int64_t top_
 
 class Sampler {
   public:
-    using Params = MfqSamplingParams;
+    using Params = SamplingParams;
 
-    explicit Sampler(Params params, Device device)
+    explicit Sampler(Params params, tensor::Device device)
         : params_(std::move(params)), rng_(params_.seed),
-          random_host_(ops::empty({1}, TensorOptions().dtype(kFloat32).device(kCPU).pinned_memory(device.is_cuda()))),
-          random_device_(ops::empty({1}, TensorOptions().dtype(kFloat32).device(device))) {
+          random_host_(ops::empty(
+              {1},
+              tensor::TensorOptions().dtype(tensor::kFloat32).device(tensor::kCPU).pinned_memory(device.is_cuda()))),
+          random_device_(ops::empty({1}, tensor::TensorOptions().dtype(tensor::kFloat32).device(device))) {
         if (params_.top_k < 0)
             throw std::invalid_argument("top_k must be non-negative");
     }
@@ -96,13 +97,13 @@ class Sampler {
         return uniform(rng_);
     }
     double next_uniform() { return std::generate_canonical<double, 53>(rng_); }
-    Tensor& random_host() noexcept { return random_host_; }
-    const Tensor& device_random() const noexcept { return random_device_; }
-    const Tensor& next_random() {
+    tensor::Tensor& random_host() noexcept { return random_host_; }
+    const tensor::Tensor& device_random() const noexcept { return random_device_; }
+    const tensor::Tensor& next_random() {
         ops::fill(random_host_, next_uniform_float());
         return random_host_;
     }
-    Tensor sample(const Tensor& logits) {
+    tensor::Tensor sample(const tensor::Tensor& logits) {
         if (greedy())
             return ops::sample_greedy(logits);
         const auto& random = next_random();
@@ -112,12 +113,12 @@ class Sampler {
             ops::copy_into(random_device_, random);
         return ops::sample_stochastic(logits, random_device_, params_.temperature, params_.top_k, params_.top_p);
     }
-    Tensor sample(Tensor& logits, const Tensor& counts) {
+    tensor::Tensor sample(tensor::Tensor& logits, const tensor::Tensor& counts) {
         if (has_penalties())
             apply_penalties(logits, counts);
         return sample(logits);
     }
-    void apply_penalties(Tensor& logits, const Tensor& counts) {
+    void apply_penalties(tensor::Tensor& logits, const tensor::Tensor& counts) {
         ops::apply_penalties(logits, counts, params_.presence_penalty, params_.frequency_penalty,
                              params_.repetition_penalty);
     }
@@ -125,11 +126,11 @@ class Sampler {
   private:
     Params params_;
     std::mt19937_64 rng_;
-    Tensor random_host_, random_device_;
+    tensor::Tensor random_host_, random_device_;
 };
 
-inline Tensor sample_logits(Sampler& sampler, Tensor logits, const Tensor& counts,
-                            const MfqTokenConstraintPtr& token_constraint = {}) {
+inline tensor::Tensor sample_logits(Sampler& sampler, tensor::Tensor logits, const tensor::Tensor& counts,
+                                    const TokenConstraintPtr& token_constraint = {}) {
     logits = ops::reshape(ops::contiguous(logits), {1, -1});
     if (sampler.has_penalties())
         sampler.apply_penalties(logits, counts);
@@ -159,8 +160,8 @@ inline Tensor sample_logits(Sampler& sampler, Tensor logits, const Tensor& count
 // Condition each target distribution on its proposed prefix before computing
 // acceptance and residual probabilities. Only the verifier advances the live
 // cursor. Transfer the whole window once, including the bonus row.
-inline Tensor constrain_verification(const Tensor& logits, std::span<const std::int32_t> drafts,
-                                     const MfqTokenConstraintPtr& constraint) {
+inline tensor::Tensor constrain_verification(const tensor::Tensor& logits, std::span<const std::int32_t> drafts,
+                                             const TokenConstraintPtr& constraint) {
     if (logits.dim() != 2 || logits.size(0) != std::int64_t(drafts.size()) + 1 || logits.size(1) <= 0)
         throw std::invalid_argument("invalid constrained verification window");
     const auto vocab = logits.size(1);

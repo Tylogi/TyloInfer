@@ -81,21 +81,21 @@ void WorkerGate::close() noexcept {
     }
 }
 
-DenseTensor host(std::size_t bytes, int value, bool pinned) {
+tensor::DenseTensor host(std::size_t bytes, int value, bool pinned) {
     return cuda::full({static_cast<std::int64_t>(bytes)}, value,
-                      TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(pinned));
+                      tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(pinned));
 }
-bool all(const DenseTensor& tensor, std::uint8_t value) {
+bool all(const tensor::DenseTensor& tensor, std::uint8_t value) {
     const auto cpu = tensor.is_cpu() ? tensor : tensor.cpu();
     return std::all_of(cpu.data_ptr<std::uint8_t>(), cpu.data_ptr<std::uint8_t>() + cpu.nbytes(),
                        [&](auto byte) { return byte == value; });
 }
 
-void fail_copy(const std::vector<HostCopy>&) { throw std::runtime_error("injected backup CPU copy failure"); }
+void fail_copy(const std::vector<memory::HostCopy>&) { throw std::runtime_error("injected backup CPU copy failure"); }
 
-void worker_cooperation_and_failure(Device device) {
+void worker_cooperation_and_failure(tensor::Device device) {
     const auto make_copy = [&] {
-        const auto payload = cuda::full({64}, 37, TensorOptions{}.device(device).dtype(kUInt8));
+        const auto payload = cuda::full({64}, 37, tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8));
         auto staged = host(64, 0, true);
         auto target = host(64, 0xa5);
         auto progress = std::make_shared<weights::RoutedResidentUpload>(1);
@@ -138,23 +138,24 @@ void worker_cooperation_and_failure(Device device) {
     require(refused, "failed backup became visible to an immediate source reader");
 }
 
-void exchanges(Device device, bool destroy_pending) {
+void exchanges(tensor::Device device, bool destroy_pending) {
     using Admission = weights::RoutedAdmission;
     auto admission = std::make_unique<Admission>();
-    auto large = std::make_shared<DenseTensor>(host(4096, 65));
-    auto incoming = std::make_shared<DenseTensor>(host(256, 73));
-    auto next = std::make_shared<DenseTensor>(host(256, 91));
-    std::shared_ptr<const DenseTensor> recovered;
-    std::weak_ptr<DenseTensor> backup_owner;
-    DenseTensor slot, backup_target, saved_staging;
+    auto large = std::make_shared<tensor::DenseTensor>(host(4096, 65));
+    auto incoming = std::make_shared<tensor::DenseTensor>(host(256, 73));
+    auto next = std::make_shared<tensor::DenseTensor>(host(256, 91));
+    std::shared_ptr<const tensor::DenseTensor> recovered;
+    std::weak_ptr<tensor::DenseTensor> backup_owner;
+    tensor::DenseTensor slot, backup_target, saved_staging;
     std::vector<Admission::Change> published;
     const auto retain = [&](const Admission::Image& image) {
-        const auto source = image.key == 1 ? (recovered ? recovered : large)
-                                           : std::shared_ptr<const DenseTensor>(image.key == 2 ? incoming : next);
+        const auto source = image.key == 1
+                                ? (recovered ? recovered : large)
+                                : std::shared_ptr<const tensor::DenseTensor>(image.key == 2 ? incoming : next);
         return Admission::Source{source->data_ptr<std::byte>(), nullptr, source};
     };
     const auto allocate_backup = [&](const Admission::Image& image) {
-        auto value = std::make_shared<DenseTensor>(host(image.bytes, 0xa5));
+        auto value = std::make_shared<tensor::DenseTensor>(host(image.bytes, 0xa5));
         backup_owner = value;
         backup_target = *value;
         return Admission::Backup{image.key, *value, value, {}, false};
@@ -209,7 +210,7 @@ void exchanges(Device device, bool destroy_pending) {
                     all(slot.narrow(0, 0, 256), 91),
                 "slot reuse ran or overwrote an unrelated pending backup");
         std::vector<std::shared_ptr<const weights::RoutedLayerUpload>> dependencies;
-        recovered = std::static_pointer_cast<const DenseTensor>(admission->backup_source(1, &dependencies));
+        recovered = std::static_pointer_cast<const tensor::DenseTensor>(admission->backup_source(1, &dependencies));
         require(recovered && all(*recovered, 65) && dependencies.empty(),
                 "immediate backup read returned an incomplete pageable target");
         submit(1, 3, true, false);
@@ -228,14 +229,14 @@ void exchanges(Device device, bool destroy_pending) {
     require(all(backup_target, 65), "queued backup task copied a second time after cooperative completion");
 }
 
-void retired_slot_tickets(Device device) {
+void retired_slot_tickets(tensor::Device device) {
     using Admission = weights::RoutedAdmission;
     Admission admission;
-    const auto source = std::make_shared<DenseTensor>(host(4096, 65));
-    std::map<std::uint64_t, DenseTensor> resident;
+    const auto source = std::make_shared<tensor::DenseTensor>(host(4096, 65));
+    std::map<std::uint64_t, tensor::DenseTensor> resident;
     std::vector<Admission::Change> published;
     std::vector<std::shared_ptr<weights::RoutedBackupHostCopy>> tails;
-    std::vector<DenseTensor> targets;
+    std::vector<tensor::DenseTensor> targets;
     std::size_t publications = 0, retained = 0;
     const auto submit = [&](std::uint64_t key, std::uint64_t victim, std::size_t bytes, std::size_t groups = 1) {
         std::array<Admission::Candidate, 2> candidates;
@@ -253,7 +254,7 @@ void retired_slot_tickets(Device device) {
             },
             [&](const auto& image) { return resident.at(image.key); },
             [&](const auto& image) {
-                auto target = std::make_shared<DenseTensor>(host(image.bytes, 0xa5));
+                auto target = std::make_shared<tensor::DenseTensor>(host(image.bytes, 0xa5));
                 return Admission::Backup{image.key, *target, target, {}, false};
             },
             [&](std::span<const Admission::Change> changes) {
@@ -316,7 +317,7 @@ void retired_slot_tickets(Device device) {
 }
 } // namespace routed_backup_detail
 
-void verify_routed_backup_host_copy(Device device) {
+void verify_routed_backup_host_copy(tensor::Device device) {
     using routed_backup_detail::BackupTarget;
     routed_backup_detail::readable_before_gpu_retirement(device, true);
     routed_backup_detail::readable_before_gpu_retirement(device, false);

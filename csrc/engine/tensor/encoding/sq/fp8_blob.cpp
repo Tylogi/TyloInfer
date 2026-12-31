@@ -2,7 +2,7 @@
 
 #include "engine/tensor/encoding/bytes.h"
 
-namespace tyloi::fp8sq {
+namespace tyloi::encoding::fp8sq {
 
 std::vector<std::byte> block128_prefix(const std::vector<std::int64_t>& shape, std::string_view scale_dtype,
                                        const std::vector<std::int64_t>& scale_shape, const std::string& name) {
@@ -64,4 +64,4 @@ std::vector<std::byte> block128_prefix(const std::vector<std::int64_t>& shape, s
     return result;
 }
 
-} // namespace tyloi::fp8sq
+} // namespace tyloi::encoding::fp8sq

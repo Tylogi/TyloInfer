@@ -14,22 +14,21 @@ ops::MoeRouting Config::routing() const {
     return {tyloi::ops::RouterActivation::sigmoid, normalize_routes, false, router_scale};
 }
 
-
 Config Config::from_json(std::string_view payload) {
-    using tyloi::Metadata;
-    const auto outer = Metadata::parse(payload);
+    using tyloi::weights::Metadata;
+    const auto outer = weights::Metadata::parse(payload);
     const auto& text = outer.contains("text_config") ? outer.at("text_config") : outer;
     const auto outer_type = outer.value("model_type", std::string{});
     if ((outer_type != "glm5_next" && outer_type != "glm5_next_text") ||
         text.value("model_type", outer_type) != "glm5_next_text")
         throw std::runtime_error("expected glm5_next/glm5_next_text config");
-    const auto positive = [](const Metadata& value, const char* key) {
+    const auto positive = [](const weights::Metadata& value, const char* key) {
         const auto& field = value.at(key);
         if (!field.is_number_integer() || field.get<std::int64_t>() <= 0)
             throw std::runtime_error(std::string("invalid GLM positive integer: ") + key);
         return field.get<std::int64_t>();
     };
-    const auto finite = [](const Metadata& value, const char* key, double fallback) {
+    const auto finite = [](const weights::Metadata& value, const char* key, double fallback) {
         const double result = value.value(key, fallback);
         if (!std::isfinite(result))
             throw std::runtime_error(std::string("nonfinite GLM config: ") + key);
@@ -63,7 +62,7 @@ Config Config::from_json(std::string_view payload) {
             throw std::runtime_error("unknown GLM MLP/indexer layer type");
     }
     const auto& linear = text.at("linear_attn_config");
-    const auto set_from = [](const Metadata& value) {
+    const auto set_from = [](const weights::Metadata& value) {
         const auto values = value.get<std::vector<std::int64_t>>();
         return std::set<std::int64_t>(values.begin(), values.end());
     };

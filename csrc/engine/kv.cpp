@@ -1,5 +1,6 @@
 #include "engine/budget.h"
 #include "engine/memory/host.h"
+#include "engine/state/kv/layout.h"
 #include "engine/generation/prefill/budget.h"
 
 #include <algorithm>
@@ -9,40 +10,11 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tyloi::engine {
+namespace tyloi::memory {
 namespace {
-constexpr const char* insufficient = "kv_memory_insufficient: available VRAM and RAM cannot hold the configured KV "
-                                     "cache; choose automatic with SSD KV or reduce context length";
-
-double kv_resident_fraction(std::int64_t context) {
-    constexpr double x[]{0, 131072, 262144, 1048576}, y[]{1, .6, .3, .1};
-    if (context <= 0)
-        return 1;
-    if (context >= 1048576)
-        return .1;
-    double h[3], d[3], m[4];
-    for (int i = 0; i < 3; ++i) {
-        h[i] = x[i + 1] - x[i];
-        d[i] = (y[i + 1] - y[i]) / h[i];
-    }
-    m[0] = (3 * d[0] - d[1]) / 2;
-    m[3] = 0;
-    for (int i = 1; i < 3; ++i) {
-        const double w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1];
-        m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
-    }
-    int i = 0;
-    while (context > x[i + 1])
-        ++i;
-    const double t = (context - x[i]) / h[i], t2 = t * t, t3 = t2 * t;
-    return std::clamp((2 * t3 - 3 * t2 + 1) * y[i] + (t3 - 2 * t2 + t) * h[i] * m[i] + (-2 * t3 + 3 * t2) * y[i + 1] +
-                          (t3 - t2) * h[i] * m[i + 1],
-                      y[i + 1], y[i]);
-}
-
 std::size_t host_available() {
-    return static_cast<std::size_t>(
-        std::min<std::uint64_t>(sample_host_memory().available_host_bytes(), std::numeric_limits<std::size_t>::max()));
+    return static_cast<std::size_t>(std::min<std::uint64_t>(memory::sample_host_memory().available_host_bytes(),
+                                                            std::numeric_limits<std::size_t>::max()));
 }
 constexpr auto kv_ram_headroom = std::size_t(1) << 30;
 } // namespace
@@ -53,35 +25,42 @@ std::size_t available_kv_ram(const KvOptions& options) {
     return options.ram_limit_set ? std::min(free, options.ram_limit) : free;
 }
 
-std::size_t admit_kv_ram_growth(std::size_t bytes, Budget* budget) {
-    const auto available = available_kv_ram({});
+std::size_t admit_kv_ram_growth(std::size_t bytes, engine::Budget* budget) {
+    const auto available = memory::available_kv_ram({});
     if (available >= bytes)
         return available;
-    const auto target = prefill_budget_add(bytes, kv_ram_headroom);
+    const auto target = engine::prefill_budget_add(bytes, kv_ram_headroom);
     if (budget)
         budget->reserve_ram(target);
     else
-        reclaim_host(target);
+        memory::reclaim_host(target);
     const auto free = host_available();
     const auto after_reserve = free - std::min(free, kv_ram_headroom);
     // The load-time reserve leaves room for other work. Existing RAM-only
     // sequences can grow into that margin if reclaim could not restore it.
     return after_reserve >= bytes ? after_reserve : free;
 }
+} // namespace tyloi::memory
 
-KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand, std::size_t available,
-                             Residency& cache) {
+namespace tyloi::engine {
+namespace {
+constexpr const char* insufficient = "kv_memory_insufficient: available VRAM and RAM cannot hold the configured KV "
+                                     "cache; choose automatic with SSD KV or reduce context length";
+} // namespace
+
+memory::KvPlacement Budget::place_kv(const memory::KvOptions& options, const memory::KvDemand& demand,
+                                     std::size_t available, Residency& cache) {
     if (!options.ram_preallocated && options.placement != "auto_ssd")
         throw std::invalid_argument("kv_ssd_required: disabling RAM preallocation requires SSD KV");
     if (available < demand.reserve || demand.index > available - demand.reserve)
         throw std::runtime_error(insufficient);
-    KvPlacement result;
+    memory::KvPlacement result;
     result.gpu = available - demand.reserve - demand.index;
     if (options.gpu_limit)
         result.gpu = std::min(result.gpu, options.gpu_limit);
     result.cells = demand.cells;
     const auto ram_available = [&] {
-        const auto available = available_kv_ram(options);
+        const auto available = memory::available_kv_ram(options);
         return available - std::min(available, demand.host_index_bytes);
     };
     auto ram = ram_available();
@@ -99,7 +78,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand, s
                    : (options.placement == "vram" || options.dynamic ? std::max(raw, demand.initial_mapped)
                       : options.placement == "ram"
                           ? 0
-                          : std::size_t(std::ceil(raw * kv_resident_fraction(demand.maximum))));
+                          : std::size_t(std::ceil(raw * state::kv_resident_fraction(demand.maximum))));
     };
     const auto ensure_ram = [&](std::size_t required) {
         if (!options.ram_preallocated)
@@ -115,7 +94,8 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand, s
         if (can_spill) {
             cache.reclaim_host_duplicates(required - ram);
         } else {
-            cache.reserve(prefill_budget_add(prefill_budget_add(required, demand.host_index_bytes), kv_ram_headroom));
+            cache.reserve(
+                prefill_budget_add(prefill_budget_add(required, demand.host_index_bytes), std::size_t(1) << 30));
         }
         ram = ram_available();
     };
@@ -160,7 +140,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand, s
             check_disk(disk);
             result.disk_needed = disk;
         }
-        state::KvOffloadConfig config;
+        memory::KvOffloadConfig config;
         config.buffer_bytes = staging;
         config.gpu_budget_bytes = prefill_budget_add(gpu, staging);
         config.ram_budget_bytes = std::min(ram, required);
@@ -198,7 +178,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand, s
                     throw std::runtime_error(insufficient);
                 const auto disk_needed = options.ram_preallocated ? required - std::min(required, ram) : required;
                 check_disk(disk_needed);
-                state::KvOffloadConfig config;
+                memory::KvOffloadConfig config;
                 config.buffer_bytes = demand.stream_buffer;
                 config.gpu_budget_bytes = prefill_budget_add(gpu, config.buffer_bytes);
                 config.ram_budget_bytes = std::min(ram, prefill_budget_add(required, config.buffer_bytes));
@@ -242,7 +222,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand, s
     if (demand.admission && options.dynamic && demand.initial_mapped > gpu)
         throw std::runtime_error("kv_dynamic_unavailable: initial dynamic KV pages exceed available VRAM");
     if (!tiered && !result.automatic_ram && !options.dynamic && options.placement != "ram" && raw > gpu) {
-        state::KvOffloadConfig config;
+        memory::KvOffloadConfig config;
         config.buffer_bytes = std::min<std::size_t>(64ULL << 20, std::max<std::size_t>(4096, raw / 16));
         config.gpu_budget_bytes = std::min(raw, gpu);
         if (config.gpu_budget_bytes < config.buffer_bytes * 2)

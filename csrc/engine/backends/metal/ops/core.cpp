@@ -2,8 +2,6 @@
 #include "engine/backends/metal/executor/executor.h"
 
 #include <algorithm>
-#include <atomic>
-#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <map>
@@ -12,7 +10,7 @@
 
 namespace tyloi::ops {
 namespace {
-const Device cpu{DeviceType::cpu, 0}, gpu{DeviceType::metal, 0};
+const tensor::Device cpu{tensor::DeviceType::cpu, 0}, gpu{tensor::DeviceType::metal, 0};
 struct Capture {
     bool selected = false, active = false;
     std::map<std::string, std::pair<std::size_t, double>> timings;
@@ -25,7 +23,7 @@ void report_capture(const Capture& value, const std::string& name) {
 }
 } // namespace
 
-std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executor, Device target) {
+std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executor, tensor::Device target) {
     if (!executor)
         return metal::Executor::current().enter();
     if (target != gpu)
@@ -35,16 +33,16 @@ std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executo
         throw std::invalid_argument("dense scope requires a Metal executor");
     return backend->enter();
 }
-void schedule_layer(const Tensor& hidden, std::size_t index) {
+void schedule_layer(const tensor::Tensor& hidden, std::size_t index) {
     if (!hidden || hidden.device() != gpu || profiling::active())
         return;
     const auto rows = hidden.numel() / hidden.size(-1);
     if (rows <= 64 && (index < 6 || index % 3 == 0))
         schedule(hidden);
 }
-void schedule(const Tensor& value) {
+void schedule(const tensor::Tensor& value) {
     if (value && value.device() == gpu && !profiling::active())
-        metal::Executor::current().submit(std::span<const Tensor>(&value, 1));
+        metal::Executor::current().submit(std::span<const tensor::Tensor>(&value, 1));
 }
 struct ProfileRange::Impl {
     Capture* owner;
@@ -63,7 +61,7 @@ struct ProfileRange::Impl {
         finished = true;
     }
 };
-ProfileRange::ProfileRange(const char* name, std::optional<Device> device) {
+ProfileRange::ProfileRange(const char* name, std::optional<tensor::Device> device) {
     if (device && *device != gpu && *device != cpu)
         throw std::invalid_argument("unsupported profile device");
     if (capture && capture->active)
@@ -113,16 +111,7 @@ void ProfileCapture::suspend() {
         impl_->state.active = false;
 }
 ProfileCapture ProfileCapture::prefill_once(std::int64_t tokens) {
-    const auto* option = std::getenv("TYLOINFER_PROFILE_PREFILL_ONCE");
-    const bool enabled = option && option[0] == '1';
-    const auto* skip = std::getenv("TYLOINFER_PROFILE_PREFILL_SKIP");
-    const auto skipped = skip ? std::max<long long>(0, std::atoll(skip)) : 0;
-    static std::atomic<std::uint64_t> requests{0};
-    const auto index = enabled ? requests.fetch_add(1) : 0;
-    const bool selected = enabled && index == std::uint64_t(skipped);
-    if (enabled)
-        std::cerr << "prefill_profile_request index=" << index << " tokens=" << tokens << " collect=" << int(selected)
-                  << '\n';
-    return ProfileCapture(selected, "prefill_regression_once");
+    (void)tokens;
+    return ProfileCapture(false);
 }
 } // namespace tyloi::ops

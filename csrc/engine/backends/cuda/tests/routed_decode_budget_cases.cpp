@@ -4,8 +4,8 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
@@ -44,13 +44,6 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include <cuda.h>
 
-#include <array>
-#include <atomic>
-#include <cmath>
-#include <cstring>
-#include <map>
-#include <optional>
-#include <string>
 
 namespace tyloi::cuda::test {
 namespace routed_decode_budget_detail {
@@ -58,32 +51,22 @@ namespace routed_decode_budget_detail {
 using routed_coverage_fixture::check;
 using routed_coverage_fixture::metric;
 
-struct Setting {
-    const char* name;
-    std::optional<std::string> previous;
-    Setting(const char* key, const char* value) : name(key), previous(cuda::env_value(key)) {
-        if (value)
-            cuda::env_set(name, value);
-        else
-            cuda::env_clear(name);
-    }
-    ~Setting() {
-        if (previous)
-            cuda::env_set(name, previous->c_str());
-        else
-            cuda::env_clear(name);
-    }
-};
+weights::CachePolicy decode_budget_policy(std::optional<std::size_t> workspace = 0) {
+    weights::CachePolicy policy;
+    policy.host_cache_bytes = 32u << 20;
+    policy.workspace_bytes = workspace;
+    return policy;
+}
 
 struct MemoryLimit {
     std::shared_ptr<cuda::Context> context;
     std::size_t previous;
-    explicit MemoryLimit(Device device)
+    explicit MemoryLimit(tensor::Device device)
         : context(cuda::default_context(device.index)), previous(context->memory_stats().limit) {}
     ~MemoryLimit() { context->set_memory_limit(previous); }
 };
 
-void budget_phase(Device device, const char* phase) {
+void budget_phase(tensor::Device device, const char* phase) {
     const auto context = cuda::default_context(device.index);
     const auto stats = context->memory_stats();
     const auto [used, reserved] = context->pool_memory_stats();
@@ -92,7 +75,7 @@ void budget_phase(Device device, const char* phase) {
               << " limit=" << stats.limit << " pool_used=" << used << " pool_reserved=" << reserved << std::endl;
 }
 
-void transition_coverage(Device device) {
+void transition_coverage(tensor::Device device) {
     using routed_coverage_fixture::Fixture;
     Fixture f(device, 3, 6, 9, 5);
     // First fill the two GPU groups, then discard only their RAM mirrors.
@@ -132,14 +115,14 @@ struct ByteLayer {
         std::array<std::atomic_size_t, 3> count{};
         std::atomic<int> fail_role{-1}, fail_expert{-1};
     };
-    Device device;
+    tensor::Device device;
     std::shared_ptr<weights::RoutedExpertCache> cache;
     std::shared_ptr<Reads> reads = std::make_shared<Reads>();
     std::array<std::shared_ptr<weights::RoutedExpertBank>, 3> owners;
     std::array<const weights::RoutedExpertBank*, 3> roles{};
     std::int64_t experts;
 
-    ByteLayer(Device target, std::shared_ptr<weights::RoutedExpertCache> storage, int layer, int count)
+    ByteLayer(tensor::Device target, std::shared_ptr<weights::RoutedExpertCache> storage, int layer, int count)
         : device(target), cache(std::move(storage)), experts(count) {
         constexpr std::array<const char*, 3> names{"gate", "up", "down"};
         for (std::size_t role = 0; role < owners.size(); ++role) {
@@ -189,7 +172,7 @@ struct ByteLayer {
         }
     }
     void observe(int expert) {
-        auto ids = cuda::full({16, 1}, expert, TensorOptions{}.device(kCPU).dtype(kInt32));
+        auto ids = cuda::full({16, 1}, expert, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
         cache->observe_routes(roles, ids, 0, 16, false, 0, 1);
     }
     std::vector<std::uint64_t> addresses() const {
@@ -200,7 +183,7 @@ struct ByteLayer {
     }
 };
 
-void lazy_admission(Device device) {
+void lazy_admission(tensor::Device device) {
     auto cache = std::make_shared<weights::RoutedExpertCache>(4 * ByteLayer::charge, 32 * ByteLayer::charge, 0);
     ByteLayer first(device, cache, 0, 16), second(device, cache, 1, 16);
     first.verify(0, true);
@@ -226,7 +209,8 @@ void lazy_admission(Device device) {
     // accepted heat must admit its complete group into unused shared capacity.
     const std::array<std::uint8_t, 16> accepted{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     std::array<std::size_t, 3> read_before_admission{};
-    for (std::uint64_t window = 0; window < cuda::options::residency_interval(); ++window) {
+    constexpr std::uint64_t residency_interval = 4;
+    for (std::uint64_t window = 0; window < residency_interval; ++window) {
         cache->begin_routes(16);
         first.verify(15);
         first.observe(15);
@@ -252,7 +236,7 @@ void lazy_admission(Device device) {
           "repeated decode preparation reread sources or rebuilt valid shared images");
 }
 
-void recovery_retry(Device device) {
+void recovery_retry(tensor::Device device) {
     auto cache = std::make_shared<weights::RoutedExpertCache>(2 * ByteLayer::charge, 1, 0);
     ByteLayer layer(device, cache, 0, 4);
     // Register the complete group before eviction so displaced recovery owns
@@ -303,23 +287,23 @@ void recovery_retry(Device device) {
 // bytes and projection math; all budgets below enter Cache/RoutedExpertCache.
 struct Loaded {
     static constexpr int width = 256;
-    Device device;
+    tensor::Device device;
     gguf_storage_test::Source source;
     Residency owner;
-    std::array<Tensor, 2> gate_up;
-    Tensor down;
+    std::array<tensor::Tensor, 2> gate_up;
+    tensor::Tensor down;
     std::array<const weights::RoutedExpertBank*, 3> banks{};
     std::shared_ptr<weights::RoutedExpertCache> cache;
     int experts;
     std::size_t configured_budget;
-    explicit Loaded(Device target, int count, std::size_t budget = 16 << 20)
+    explicit Loaded(tensor::Device target, int count, std::size_t budget = 16 << 20)
         : device(target), experts(count), configured_budget(budget) {
         constexpr std::array<const char*, 3> roles{"gate", "up", "down"};
         for (const auto* role : roles)
             source.add("model.block.0.mlp.experts." + std::string(role) + ".weight", {count, width, width},
                        GGML_TYPE_Q8_0);
         owner.begin_load();
-        owner.configure(configured_budget, {}, false, {});
+        owner.configure(configured_budget, decode_budget_policy(), false, {});
         auto loader = tyloi::weights::Loader(source, owner, {}, {.target = target});
         for (std::size_t role = 0; role < 3; ++role) {
             auto weight = loader.experts("model.block.0.mlp.experts." + std::string(roles[role]) + ".weight", true, 0,
@@ -337,13 +321,16 @@ struct Loaded {
               "decode budget Loader created different cache owners for one expert group");
         owner.finalize();
     }
-    DenseTensor run(const DenseTensor& input, const DenseTensor& ids, const DenseTensor& scores) {
-        weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, input.size(0));
-        return ::tyloi::ops::Ffn::combine(::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {}),
-                                          Tensor(scores), {})
+    tensor::DenseTensor run(const tensor::DenseTensor& input, const tensor::DenseTensor& ids,
+                            const tensor::DenseTensor& scores) {
+        weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids), 0, input.size(0));
+        return ::tyloi::ops::Ffn::combine(
+                   ::tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch, {}),
+                   tensor::Tensor(scores), {})
             .dense();
     }
-    DenseTensor reference(const DenseTensor& input, const DenseTensor& ids, const DenseTensor& scores) {
+    tensor::DenseTensor reference(const tensor::DenseTensor& input, const tensor::DenseTensor& ids,
+                                  const tensor::DenseTensor& scores) {
         const auto project = cuda::Executor::current().projector(cuda::Executor::current_ffn());
         const auto gate = project.run(gate_up[0], input, ids), up = project.run(gate_up[1], input, ids);
         // Routed FFN uses sigmoid_product: sigmoid, Gate multiplication and
@@ -352,15 +339,15 @@ struct Loaded {
         const auto hidden = ((gate * cuda::sigmoid(gate)) * up).contiguous();
         return moe_weighted_reduce_cuda(project.run(down, hidden, ids), scores);
     }
-    void check_result(const DenseTensor& actual, const DenseTensor& input, const DenseTensor& ids,
-                      const DenseTensor& scores) {
+    void check_result(const tensor::DenseTensor& actual, const tensor::DenseTensor& input,
+                      const tensor::DenseTensor& ids, const tensor::DenseTensor& scores) {
         check_expected(actual, reference(input, ids, scores));
     }
-    void check_expected(const DenseTensor& actual, const DenseTensor& reference) {
+    void check_expected(const tensor::DenseTensor& actual, const tensor::DenseTensor& reference) {
         // Validation must not allocate a new GPU pool page while the test is
         // intentionally reserving its remaining GPU capacity for the graph.
-        const auto expected = reference.cpu().to(kFloat32);
-        const auto value = actual.cpu().to(kFloat32);
+        const auto expected = reference.cpu().to(tensor::kFloat32);
+        const auto value = actual.cpu().to(tensor::kFloat32);
         check(value.sizes() == expected.sizes(), "decode budget FFN output shape differs");
         float error = 0, peak = 0;
         for (std::int64_t i = 0; i < value.numel(); ++i) {
@@ -383,20 +370,20 @@ struct Loaded {
     }
 };
 
-void reusable_pool_budget(Device device) {
+void reusable_pool_budget(tensor::Device device) {
     budget_phase(device, "reusable.begin");
     Loaded f(device, 4);
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     auto input = cuda::full({1, Loaded::width}, .0001, options);
-    auto ids = cuda::zeros({1, 1}, options.dtype(kInt32));
-    auto scores = cuda::ones({1, 1}, options.dtype(kFloat32));
+    auto ids = cuda::zeros({1, 1}, options.dtype(tensor::kInt32));
+    auto scores = cuda::ones({1, 1}, options.dtype(tensor::kFloat32));
     f.check_result(f.run(input, ids, scores), input, ids, scores);
     const auto context = cuda::default_context(device.index);
-    std::vector<DenseTensor> fragments;
+    std::vector<tensor::DenseTensor> fragments;
     {
         const cuda::RoutedWeightAllocationScope resident;
         for (int i = 0; i < 128; ++i)
-            fragments.push_back(cuda::empty({65536}, options.dtype(kUInt8)));
+            fragments.push_back(cuda::empty({65536}, options.dtype(tensor::kUInt8)));
     }
     context->reclaim_idle_memory();
     CUmemoryPool handle = nullptr;
@@ -438,16 +425,21 @@ void reusable_pool_budget(Device device) {
     f.check_result(f.run(input, ids, scores), input, ids, scores);
 }
 
-void foreign_idle_restore(Device device, cuda::Executor& executor, bool automatic) {
-    const Setting reserve("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB", "0.001953125");
+void foreign_idle_restore(tensor::Device device, cuda::Executor& executor, bool automatic) {
     constexpr std::size_t workspace = 2 << 20, idle_bytes = 64 << 20, spare = 1 << 20;
     constexpr std::size_t ceiling = 8 << 20;
+    // The production Graph boundary keeps a 700 MiB driver reserve. Leave the
+    // context just below that reserve while the foreign pool owns idle pages;
+    // releasing those pages then gives the automatic routed budget room to
+    // grow during the boundary's common prepare path.
+    constexpr std::size_t driver_headroom = 700u << 20;
+    const MemoryLimit restore(device);
     Loaded f(device, 128, 3 << 20);
     f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     f.cache->resize(0, false);
     const auto context = cuda::default_context(device.index);
-    const auto options = TensorOptions{}.device(device).dtype(kUInt8);
-    DenseTensor scratch;
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8);
+    tensor::DenseTensor scratch;
     cuda::DecodeWindow graph(mfq_current_cuda_stream());
     gguf_storage_test::capture_window(graph, [&] { scratch = cuda::full({4096}, 53, options); }, [&] { scratch = {}; });
     graph.retain_result(scratch);
@@ -455,9 +447,9 @@ void foreign_idle_restore(Device device, cuda::Executor& executor, bool automati
     executor.drain();
     context->reclaim_idle_memory();
     const auto* address = scratch.data_ptr();
-    const MemoryLimit restore(device);
     const auto live = std::max(context->resident_memory_usage(), context->memory_stats().allocated);
-    context->set_memory_limit(live + idle_bytes + workspace + spare);
+    const auto reserve = automatic ? driver_headroom - spare : workspace + spare;
+    context->set_memory_limit(live + idle_bytes + reserve);
     auto released = cuda::empty({std::int64_t(idle_bytes)}, options);
     CUmemoryPool handle = nullptr;
     if (cuPointerGetAttribute(&handle, CU_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
@@ -483,10 +475,13 @@ void foreign_idle_restore(Device device, cuda::Executor& executor, bool automati
     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(threshold.pool, cudaMemPoolAttrReservedMemCurrent, &reserved));
     check(reserved >= used && reserved - used >= idle_bytes,
           "foreign idle restore did not retain its real released allocator pages");
-    f.owner.configure(automatic ? 0 : ceiling, {}, false, {});
+    const auto policy = automatic ? decode_budget_policy(std::nullopt) : decode_budget_policy(workspace);
+    f.owner.configure(automatic ? 0 : ceiling, policy, false, {});
     f.owner.finalize();
+    if (automatic)
+        f.cache->resize(3 << 20, false);
     const auto available = context->available_memory();
-    const auto headroom = context->available_routed_weight_memory(workspace);
+    const auto headroom = context->available_routed_weight_memory(automatic ? driver_headroom : workspace);
     const auto resident = f.cache->resident_bytes(), before = f.owner.budget();
     const auto target = automatic ? f.cache->cache_demand() : std::min(ceiling, f.cache->cache_demand());
     check(available >= workspace && resident < target && headroom < target - resident,
@@ -514,14 +509,13 @@ void foreign_idle_restore(Device device, cuda::Executor& executor, bool automati
           "foreign idle restore changed a retained Graph address or replay result");
 }
 
-void late_fixed_admission_shortage(Device device, cuda::Executor& executor) {
-    const Setting reserve("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB", "0");
+void late_fixed_admission_shortage(tensor::Device device, cuda::Executor& executor) {
     Loaded f(device, 64, 12 << 20);
     f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     const auto context = cuda::default_context(device.index);
-    const auto options = TensorOptions{}.device(device).dtype(kUInt8);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8);
     cuda::DecodeWindow graph(mfq_current_cuda_stream());
-    DenseTensor output;
+    tensor::DenseTensor output;
     gguf_storage_test::capture_window(
         graph, [&] { output = cuda::full({4 << 20}, 53, options); }, [&] { output = {}; });
     graph.retain_result(output);
@@ -597,18 +591,17 @@ void late_fixed_admission_shortage(Device device, cuda::Executor& executor) {
     executor.drain();
 }
 
-void fixed_admission_ceiling(Device device, cuda::Executor& executor) {
-    const Setting reserve("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB", "0");
+void fixed_admission_ceiling(tensor::Device device, cuda::Executor& executor) {
     Loaded f(device, 4, 1 << 20);
     f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     // The only remaining GPU owners are live Graph/storage allocations;
     // optional expert eviction cannot satisfy the later shortage.
     f.cache->resize(0, false);
     const auto context = cuda::default_context(device.index);
-    const auto options = TensorOptions{}.device(device).dtype(kUInt8);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8);
     cuda::DecodeWindow graph(mfq_current_cuda_stream());
     graph.reserve_routed_upload(4096, device);
-    DenseTensor output;
+    tensor::DenseTensor output;
     gguf_storage_test::capture_window(
         graph, [&] { output = cuda::full({4 << 20}, 53, options); }, [&] { output = {}; });
     graph.retain_result(output);
@@ -640,7 +633,7 @@ void fixed_admission_ceiling(Device device, cuda::Executor& executor) {
     bool refused = false;
     try {
         (void)f.owner.reserve_graph_residency(device, 0, pending);
-    } catch (const GraphMemoryBudgetExceeded& error) {
+    } catch (const engine::GraphMemoryBudgetExceeded& error) {
         const auto message = std::string_view(error.what());
         refused = message.starts_with("insufficient CUDA Graph residency:") &&
                   message.find("required=") != message.npos && message.find("available=") != message.npos &&
@@ -664,8 +657,7 @@ void fixed_admission_ceiling(Device device, cuda::Executor& executor) {
     executor.drain();
 }
 
-void planned_upload(Device device, cuda::Executor& executor) {
-    const Setting gpu_only("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
+void planned_upload(tensor::Device device, cuda::Executor& executor) {
     Loaded f(device, 48, 3 << 20);
     f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     const auto addresses = f.addresses();
@@ -684,7 +676,7 @@ void planned_upload(Device device, cuda::Executor& executor) {
         return requirements.peak_images;
     };
 
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     const auto small = peak(1), large = peak(2);
     check(large > small, "planned upload fixture does not exercise growth");
     cuda::DecodeWindow head(mfq_current_cuda_stream()), tail(mfq_current_cuda_stream());
@@ -695,11 +687,13 @@ void planned_upload(Device device, cuda::Executor& executor) {
     auto old_device = packet->device;
     auto old_host = packet->host;
     auto input = cuda::full({1, Loaded::width}, .0001, options);
-    auto ids = cuda::full({1, 1}, cold[0], options.dtype(kInt32));
-    auto scores = cuda::ones({1, 1}, options.dtype(kFloat32));
+    auto ids = cuda::full({1, 1}, cold[0], options.dtype(tensor::kInt32));
+    auto scores = cuda::ones({1, 1}, options.dtype(tensor::kFloat32));
     auto output = cuda::empty_like(input);
     const auto* output_address = output.data_ptr();
     gguf_storage_test::capture_window(head, [&] { output.copy_(f.run(input, ids, scores)); });
+    for (auto& [_, stage] : cuda::RoutedGraphRegistry::of(head).layers)
+        stage->pcie_fraction = 1.0;
     check(packet->device.data_ptr() == old_device.data_ptr() && packet->host.data_ptr() == old_host.data_ptr() &&
               packet->device.nbytes() == small && packet->host.nbytes() == small,
           "first capture replaced its admitted upload allocation");
@@ -718,11 +712,13 @@ void planned_upload(Device device, cuda::Executor& executor) {
     old_device = {};
     old_host = {};
     auto tail_input = cuda::full({2, Loaded::width}, .0002, options);
-    auto tail_ids = cuda::full({2, 1}, cold[0], options.dtype(kInt32));
+    auto tail_ids = cuda::full({2, 1}, cold[0], options.dtype(tensor::kInt32));
     tail_ids.select(0, 1).fill_(cold[1]);
-    auto tail_scores = cuda::ones({2, 1}, options.dtype(kFloat32));
+    auto tail_scores = cuda::ones({2, 1}, options.dtype(tensor::kFloat32));
     auto tail_output = cuda::empty_like(tail_input);
     gguf_storage_test::capture_window(tail, [&] { tail_output.copy_(f.run(tail_input, tail_ids, tail_scores)); });
+    for (auto& [_, stage] : cuda::RoutedGraphRegistry::of(tail).layers)
+        stage->pcie_fraction = 1.0;
     head.reserve_routed_upload(small, device);
     check(packet->device.data_ptr() == grown_device && packet->host.data_ptr() == grown_host,
           "capture or smaller reservation replaced the grown upload allocation");
@@ -739,20 +735,19 @@ void planned_upload(Device device, cuda::Executor& executor) {
     f.check_result(tail_output, tail_input, tail_ids, tail_scores);
 }
 
-void workspace_budget(Device device, cuda::Executor& executor, bool before_first_replay = false) {
+void workspace_budget(tensor::Device device, cuda::Executor& executor, bool before_first_replay = false) {
     budget_phase(device, "workspace.begin");
-    constexpr std::size_t installed_reserve = 5 << 20, pending_upload = 256 << 10;
-    std::optional<Setting> installed_limit;
-    if (before_first_replay)
-        installed_limit.emplace("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB", "0.0048828125");
+    constexpr std::size_t installed_reserve = 700u << 20, pending_upload = 256 << 10;
     // Unlike the reusable-pool case, this graph must stage a partial resident
     // set. A full bank is correctly pinned for the graph's entire lifetime.
     Loaded f(device, 48, 3 << 20);
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    if (before_first_replay)
+        f.owner.configure(f.configured_budget, decode_budget_policy(std::nullopt), false, {});
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     auto input = cuda::full({1, Loaded::width}, .0001, options);
-    auto ids = cuda::zeros({1, 1}, options.dtype(kInt32));
-    auto tail_ids = cuda::full({1, 1}, 47, options.dtype(kInt32));
-    auto scores = cuda::ones({1, 1}, options.dtype(kFloat32));
+    auto ids = cuda::zeros({1, 1}, options.dtype(tensor::kInt32));
+    auto tail_ids = cuda::full({1, 1}, 47, options.dtype(tensor::kInt32));
+    auto scores = cuda::ones({1, 1}, options.dtype(tensor::kFloat32));
     const auto context = cuda::default_context(device.index);
     if (const auto physical = cuda::physical_device_memory_stats(device.index))
         check(physical->total > 0 && physical->free <= physical->total && physical->used <= physical->total,
@@ -777,7 +772,7 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
     // Price the retained graphs, not extra eager-oracle work, against the low
     // cap. Keep independent sequential references on CPU for every changed
     // activation and route that will be replayed under that cap.
-    std::array<DenseTensor, 3> head_reference, tail_reference;
+    std::array<tensor::DenseTensor, 3> head_reference, tail_reference;
     for (int step = 0; step < 3; ++step) {
         input.fill_(.0001 + .00003 * step);
         ids.fill_(step);
@@ -790,7 +785,7 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
     const auto before = f.addresses();
     std::map<const void*, std::size_t> backings;
     weights::RoutedResidentSnapshot storage_snapshot;
-    f.cache->visit_resident(f.banks, storage_snapshot, [&](auto, auto, const DenseTensor* image) {
+    f.cache->visit_resident(f.banks, storage_snapshot, [&](auto, auto, const tensor::DenseTensor* image) {
         if (image)
             backings.emplace(image->storage()->base, image->storage()->bytes);
     });
@@ -798,9 +793,11 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
     check(resident_before > (1 << 20) && lendable_before > (1 << 20),
           "workspace fixture has no releasable expert backing");
     const MemoryLimit restore(device);
-    constexpr std::size_t spare = 4 << 20, shortfall = 1 << 20;
+    constexpr std::size_t shortfall = 1 << 20;
+    const auto spare = before_first_replay ? installed_reserve - shortfall : 4u << 20;
     budget_phase(device, "workspace.before_limit");
-    context->set_memory_limit(std::max(context->resident_memory_usage(), context->memory_stats().allocated) + spare);
+    const auto pressure_limit = std::max(context->resident_memory_usage(), context->memory_stats().allocated) + spare;
+    context->set_memory_limit(pressure_limit);
     const auto available = context->available_memory();
     const auto requested = before_first_replay ? installed_reserve + pending_upload : available + shortfall;
     check(available < requested, "workspace fixture did not create physical memory pressure");
@@ -903,10 +900,7 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
 // helper adds the missing decode-boundary and physical-allocation regressions.
 void verify_routed_decode_budget(cuda::Executor& executor) {
     using namespace routed_decode_budget_detail;
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
-    const Setting host("TYLOINFER_MOE_HOST_CACHE_BYTES", "33554432");
-    const Setting reserve("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB", "0");
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     transition_coverage(device);
     lazy_admission(device);
     recovery_retry(device);

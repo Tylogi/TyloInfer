@@ -944,7 +944,7 @@ __device__ __forceinline__ int unpack_nint_codes4_unchecked(
 // metadata values. Routed execution changes only the indexing contract, not
 // the packed-weight compute kernel.
 // Accumulate a complete quantization group in integers before its affine.
-// Selected by default for one activation row; TYLOINFER_NINT_GROUP_DOT=0 opts out.
+// Selected by default for one activation row.
 __device__ __forceinline__ float nint_group_partial(
         const uint8_t* bitstream,int bits,uint64_t row_bit_offset,
         const uint8_t* scale_row,const uint8_t* minimum_row,
@@ -2769,9 +2769,7 @@ mfq_tensor_backend::Tensor nint_matmul_ws_impl(
     auto output = mfq_tensor_backend::empty(
         {activation_rows, output_rows}, input.options().dtype(mfq_tensor_backend::kFloat16));
     const hipStream_t stream = mfq_current_cuda_stream();
-    const auto* q8_group_flag = std::getenv("TYLOINFER_NINT_GROUP_DOT");
-    const bool grouped_q8 = (!q8_group_flag || std::strcmp(q8_group_flag, "0") != 0) &&
-        aligned_q8 && group_size == 48 && activation_rows == 1 &&
+    const bool grouped_q8 = aligned_q8 && group_size == 48 && activation_rows == 1 &&
         output_rows >= 16 && groups >= 32 &&
         (reinterpret_cast<uintptr_t>(bitstream.data_ptr()) & 3u) == 0 &&
         (reinterpret_cast<uintptr_t>(quantized_input.data_ptr()) & 15u) == 0;
@@ -2800,8 +2798,7 @@ mfq_tensor_backend::Tensor nint_matmul_ws_impl(
             gate != nullptr && gate->scalar_type() == mfq_tensor_backend::kFloat32,
             grouped_q8 ? input_sum.data_ptr<int>() : nullptr);
     }
-    const char* fixed_setting=std::getenv("TYLOINFER_HIP_NINT_FIXED_BITS");
-    if(activation_rows>1 && (!fixed_setting || fixed_setting[0]!='0') &&
+    if(activation_rows>1 &&
             ((uniform_bits==5 && group_size==28) || (uniform_bits==6 && (group_size==24 || group_size==28)))) {
         const auto launch_fixed=[&](auto gs,auto bits) {
             const auto launch_rows=[&](auto rows) {
@@ -2898,8 +2895,7 @@ mfq_tensor_backend::Tensor nint_matmul_ws_impl(
             0,
             false,static_cast<uint64_t>(bitstream.numel()));
     };
-    const auto* single=std::getenv("TYLOINFER_NINT_SINGLE_ROW");
-    if (activation_rows == 1 && (!single || std::strcmp(single, "0") != 0) &&
+    if (activation_rows == 1 &&
             (reinterpret_cast<std::uintptr_t>(bitstream.data_ptr()) & 3u) == 0) {
         const size_t activation_bytes =
             (static_cast<size_t>(padded_width) + 3u) & ~size_t(3u);
@@ -2929,9 +2925,7 @@ mfq_tensor_backend::Tensor nint_matmul_ws_impl(
             use_cache = cache_warps > 1 && shared_bytes <= static_cast<size_t>(shared_limit);
         }
         // Integer group accumulation is the measured default; opt out with 0.
-        const auto* group_flag=std::getenv("TYLOINFER_NINT_GROUP_DOT");
-        const bool group_disabled=group_flag && std::strcmp(group_flag,"0")==0;
-        const bool use_group=!group_disabled && groups>=32 && group_size>=1 && group_size<=64;
+        const bool use_group = groups >= 32 && group_size >= 1 && group_size <= 64;
         if (use_cache) {
             const auto launch_cache=[&](auto grouped) {
            hipLaunchKernelGGL(( nint_matmul_activation_cache_kernel<decltype(grouped)::value>),
@@ -3371,11 +3365,6 @@ mfq_tensor_backend::Tensor nint_matmul_online_f16_cuda(
         const int wanted=std::min({ktiles,32,(3*processors+tiles-1)/tiles});
         while(splits<wanted)splits*=2;
         splits=std::min(splits,ktiles);
-    }
-    if(const char* setting=std::getenv("TYLOINFER_HIP_NINT_ONLINE_SPLITS")) {
-        const int requested=std::atoi(setting);
-        TYLOINFER_RUNTIME_CHECK(requested>=1 && requested<=32,"NINT online splits must be 1..32");
-        splits=std::min(requested,ktiles);
     }
     auto partial=splits>1?tb::empty({splits,m,n},input.options().dtype(tb::kFloat32)):tb::Tensor{};
     const auto launch=[&](auto tile) {

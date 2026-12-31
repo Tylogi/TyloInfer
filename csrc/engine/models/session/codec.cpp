@@ -29,7 +29,7 @@ bool has_magic(const SessionBlockPayload& payload, const SessionBlockMagic::Tag&
 namespace tyloi::models {
 
 std::string prefix_cache_compatibility_key(const tyloi::ModelSource& source, int64_t max_position_embeddings,
-                                           tyloi::Device device, std::string_view kv_fingerprint,
+                                           tensor::Device device, std::string_view kv_fingerprint,
                                            std::string* legacy_key) {
     if (!device.is_cuda() && !device.is_metal())
         throw std::invalid_argument("prefix cache requires a supported device");
@@ -56,7 +56,7 @@ std::string prefix_cache_compatibility_key(const tyloi::ModelSource& source, int
     if (!kv_fingerprint.empty())
         key << "kv=" << kv_fingerprint << '\n';
     for (std::size_t index = 0; index < source.source_paths().size(); ++index) {
-        const auto path = tyloi::native_path(source.source_paths()[index]);
+        const auto path = tyloi::io::native_path(source.source_paths()[index]);
         locations.append(canonical_location(path));
         locations.push_back('\0');
         const auto size = std::filesystem::file_size(path, error);
@@ -69,7 +69,8 @@ std::string prefix_cache_compatibility_key(const tyloi::ModelSource& source, int
         }
         const auto modified_ns =
             std::chrono::duration_cast<std::chrono::nanoseconds>(modified.time_since_epoch()).count();
-        key << "source=" << index << ':' << path_to_utf8(path.filename()) << ':' << size << ':' << modified_ns << '\n';
+        key << "source=" << index << ':' << io::path_to_utf8(path.filename()) << ':' << size << ':' << modified_ns
+            << '\n';
     }
     if (const auto* checkpoint = source.checkpoint_metadata()) {
         std::ostringstream assets;
@@ -77,18 +78,18 @@ std::string prefix_cache_compatibility_key(const tyloi::ModelSource& source, int
         assets << std::string(root.begin(), root.end()) << '\0' << checkpoint->source_prefix << '\0'
                << cache::block_hash_hex(cache::sha256(checkpoint->effective_config));
         for (const auto& [name, file] : checkpoint->sidecars) {
-            const auto path = tyloi::native_path(file);
+            const auto path = tyloi::io::native_path(file);
             const auto location = canonical_location(path);
             const auto size = std::filesystem::file_size(path, error);
             if (error)
                 throw std::runtime_error("cannot identify prefix cache asset: " + error.message());
             assets << '\0' << name << '\0' << location << '\0' << size << ':';
             // Hash small configuration files even if an edit preserves file size and mtime.
-            auto extension = path_to_utf8(path.extension());
+            auto extension = io::path_to_utf8(path.extension());
             std::transform(extension.begin(), extension.end(), extension.begin(),
                            [](unsigned char c) { return std::tolower(c); });
             if (size <= (16u << 20) && (extension == ".json" || extension == ".jinja")) {
-                const auto data = tyloi::source::read_file(path, 16u << 20);
+                const auto data = tyloi::weights::read_file(path, 16u << 20);
                 assets << cache::block_hash_hex(cache::sha256(data.data(), data.size()));
             } else {
                 const auto modified = std::filesystem::last_write_time(path, error);
@@ -162,7 +163,7 @@ SessionBlockPayload SessionOps::encode(const Snapshot& state, std::size_t block_
     // Borrowed prefix images retain immutable file versions. Serializing one
     // block visits adjacent small KV/index ranges; share the existing bounded
     // read window across every codec without retaining another payload cache.
-    tyloinfer::ScopedFileReadWindow reads;
+    tyloi::io::ScopedFileReadWindow reads;
     if (state.kind() == TextSessionStateKind::Qwen4)
         return tyloi::models::qwen4::encode_block(state, block_size, index);
     if (state.kind() == TextSessionStateKind::Qwen4Exp)

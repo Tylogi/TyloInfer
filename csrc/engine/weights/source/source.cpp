@@ -38,62 +38,59 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+
+namespace tyloi::weights {
+
 #endif
 
-namespace tyloi::source {
-
 ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& files,
-                                  std::optional<FileReadMode> requested) {
+                                  std::optional<io::FileReadMode> requested) {
     if (requested)
         return {*requested};
-    const auto mode = model_file_read_mode();
 #ifdef _WIN32
-    const auto* explicit_mode = std::getenv("TYLOINFER_MODEL_FILE_IO");
-    if (!explicit_mode || !*explicit_mode) {
-        try {
-            auto room = sample_host_memory().available_host_bytes();
-            for (const auto& path : files) {
-                std::error_code error;
-                const auto bytes = std::filesystem::file_size(path, error);
-                if (error)
-                    break;
-                // Avoid populating a second copy in the file cache while
-                // the model's own weight backing is being materialized.
-                if (bytes > room)
-                    return {FileReadMode::Direct, true};
-                room -= bytes;
-            }
-        } catch (const std::runtime_error&) {
+    try {
+        auto room = memory::sample_host_memory().available_host_bytes();
+        for (const auto& path : files) {
+            std::error_code error;
+            const auto bytes = std::filesystem::file_size(path, error);
+            if (error)
+                break;
+            // Avoid populating a second copy in the file cache while
+            // the model's own weight backing is being materialized.
+            if (bytes > room)
+                return {io::FileReadMode::Direct, true};
+            room -= bytes;
         }
+    } catch (const std::runtime_error&) {
     }
 #else
     (void)files;
 #endif
-    return {mode};
+    return {io::FileReadMode::Buffered};
 }
 
-Files::Files(std::vector<std::filesystem::path> paths, FileReadMode mode) : paths_(std::move(paths)), mode_(mode) {
-    if (mode_ == FileReadMode::Direct) {
+Files::Files(std::vector<std::filesystem::path> paths, io::FileReadMode mode) : paths_(std::move(paths)), mode_(mode) {
+    if (mode_ == io::FileReadMode::Direct) {
         for (const auto& path : paths_)
-            direct_.emplace(path, std::make_shared<FileRangeReader>(path, mode));
+            direct_.emplace(path, std::make_shared<io::FileRangeReader>(path, mode));
     }
 }
 
 const std::vector<std::filesystem::path>& Files::paths() const noexcept { return paths_; }
 
-FileReadMode Files::mode() const noexcept { return mode_; }
+io::FileReadMode Files::mode() const noexcept { return mode_; }
 
 void Files::read(const std::filesystem::path& path, std::uint64_t absolute_offset, std::byte* destination,
                  std::size_t size) const {
-    if (mode_ == FileReadMode::Direct)
+    if (mode_ == io::FileReadMode::Direct)
         direct_.at(path)->read(absolute_offset, destination, size);
     else
-        tyloi::read_buffered(path, absolute_offset, destination, size);
+        read_buffered(path, absolute_offset, destination, size);
 }
 
 std::function<void(std::uint64_t, std::byte*, std::size_t)>
 Files::reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes) const {
-    if (mode_ == FileReadMode::Direct) {
+    if (mode_ == io::FileReadMode::Direct) {
         auto reader = direct_.at(path);
         const auto base = offset;
         return [reader, base, bytes](std::uint64_t offset, std::byte* destination, std::size_t size) {
@@ -102,22 +99,22 @@ Files::reader(const std::filesystem::path& path, std::uint64_t offset, std::uint
             reader->read(base + offset, destination, size);
         };
     }
-    return tyloi::buffered_reader(path, offset, bytes);
+    return buffered_reader(path, offset, bytes);
 }
 
-std::function<void(const std::vector<ReadSpan>&)> Files::batch_reader(const std::filesystem::path& path,
-                                                                      std::uint64_t offset, std::uint64_t bytes) const {
-    std::shared_ptr<AsyncRangeReader> reader;
+std::function<void(const std::vector<encoding::ReadSpan>&)>
+Files::batch_reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes) const {
+    std::shared_ptr<io::AsyncRangeReader> reader;
     {
         std::lock_guard lock(mutex_);
         auto& slot = batch_[path];
         if (!slot)
-            slot = std::make_shared<AsyncRangeReader>(path, mode_);
+            slot = std::make_shared<io::AsyncRangeReader>(path, mode_);
         reader = slot;
     }
     const auto base = offset;
-    return [reader, base, bytes](const std::vector<ReadSpan>& spans) {
-        std::vector<ReadSpan> absolute;
+    return [reader, base, bytes](const std::vector<encoding::ReadSpan>& spans) {
+        std::vector<encoding::ReadSpan> absolute;
         absolute.reserve(spans.size());
         for (auto span : spans) {
             if (span.offset > bytes || span.size > bytes - span.offset)
@@ -129,8 +126,8 @@ std::function<void(const std::vector<ReadSpan>&)> Files::batch_reader(const std:
     };
 }
 
-FileReadStats Files::stats() const noexcept {
-    FileReadStats result;
+io::FileReadStats Files::stats() const noexcept {
+    io::FileReadStats result;
     result.mode = mode_;
     for (const auto& [path, reader] : direct_) {
         const auto value = reader->stats();
@@ -174,10 +171,6 @@ void Files::drop_cache() const noexcept {
     }
 #endif
 }
-
-} // namespace tyloi::source
-
-namespace tyloi {
 namespace {
 
 // MSVC's filebuf can split a large xsgetn into thousands of small reads.
@@ -188,7 +181,7 @@ class BufferedRecordInput {
   public:
     explicit BufferedRecordInput(const std::filesystem::path& path) {
 #ifdef _WIN32
-        const auto physical = native_path(path);
+        const auto physical = io::native_path(path);
         file_ = _wfopen(physical.c_str(), L"rb");
 #else
         file_ = std::fopen(path.c_str(), "rb");
@@ -255,14 +248,8 @@ std::function<void(std::uint64_t, std::byte*, std::size_t)> buffered_reader(cons
         range->input.read(range->offset + offset, destination, size);
     };
 }
-
-} // namespace tyloi
-
-namespace tyloi {
 namespace {
 
-std::array<std::atomic<std::uint64_t>, 5> mapped_read_totals{};
-using MappedClock = std::chrono::steady_clock;
 thread_local bool mapped_prefetch_context = false;
 thread_local bool mapped_release_context = false;
 
@@ -270,8 +257,6 @@ class MappedTensorRange {
     void* view_ = nullptr;
     std::size_t mapped_bytes_ = 0, prefix_ = 0, page_bytes_ = 0;
     std::uint64_t bytes_ = 0;
-    bool profile_ = false;
-    int prefetch_override_ = -1;
 #ifdef _WIN32
     HANDLE file_ = INVALID_HANDLE_VALUE, mapping_ = nullptr;
 #else
@@ -296,17 +281,12 @@ class MappedTensorRange {
   public:
     explicit MappedTensorRange(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes)
         : bytes_(bytes) {
-        const auto* profile = std::getenv("TYLOINFER_PROFILE_SSD_EXPERTS");
-        profile_ = profile && profile[0] == '1';
-        const auto* prefetch = std::getenv("TYLOINFER_MAPPED_BATCH_PREFETCH");
-        if (prefetch)
-            prefetch_override_ = prefetch[0] != '0';
         if (!bytes_)
             return;
         try {
             std::uint64_t granularity = 0, file_bytes = 0;
 #ifdef _WIN32
-            const auto physical = native_path(path);
+            const auto physical = io::native_path(path);
             file_ = CreateFileW(physical.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                 FILE_FLAG_RANDOM_ACCESS, nullptr);
             if (file_ == INVALID_HANDLE_VALUE)
@@ -389,7 +369,7 @@ class MappedTensorRange {
         (void)::madvise(reinterpret_cast<void*>(begin), end - begin, MADV_DONTNEED);
 #endif
     }
-    void release_read_pages(const std::vector<ReadSpan>& spans) const {
+    void release_read_pages(const std::vector<encoding::ReadSpan>& spans) const {
         if (spans.empty())
             return;
         // Large prefill batches benefit from one view-wide trim. For sparse
@@ -426,16 +406,8 @@ class MappedTensorRange {
             return;
         if (!destination)
             throw std::invalid_argument("mapped tensor destination is null");
-        const auto started = profile_ ? MappedClock::now() : MappedClock::time_point{};
         std::memcpy(destination, static_cast<const std::byte*>(view_) + prefix_ + static_cast<std::size_t>(offset),
                     size);
-        if (profile_) {
-            mapped_read_totals[1].fetch_add(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(MappedClock::now() - started).count(),
-                std::memory_order_relaxed);
-            mapped_read_totals[2].fetch_add(size, std::memory_order_relaxed);
-            mapped_read_totals[3].fetch_add(1, std::memory_order_relaxed);
-        }
     }
     void read(std::uint64_t offset, std::byte* destination, std::size_t size) const {
         copy_range(offset, destination, size);
@@ -448,7 +420,7 @@ class MappedTensorRange {
         const auto [begin, end] = pages_for(offset, size);
         release_pages(begin, end);
     }
-    void read_batch(const std::vector<ReadSpan>& spans) const {
+    void read_batch(const std::vector<encoding::ReadSpan>& spans) const {
         // Check the complete batch before touching any destination. A failed
         // hint is harmless: the following bounded read faults in that page.
         for (const auto& span : spans) {
@@ -460,8 +432,7 @@ class MappedTensorRange {
         // Like Strata's PLE prefetch, submit the independent pages together.
         // NINT stores q, sub-scale/min and neuron anchors in separate streams;
         // sequential mapped reads otherwise fault those five streams in turn.
-        const auto started = profile_ ? MappedClock::now() : MappedClock::time_point{};
-        if (prefetch_override_ < 0 ? mapped_prefetch_context : prefetch_override_ != 0) {
+        if (mapped_prefetch_context) {
 #ifdef _WIN32
             std::vector<WIN32_MEMORY_RANGE_ENTRY> ranges;
             ranges.reserve(std::min<std::size_t>(spans.size(), 4096));
@@ -490,12 +461,6 @@ class MappedTensorRange {
                     }
 #endif
         }
-        if (profile_) {
-            mapped_read_totals[0].fetch_add(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(MappedClock::now() - started).count(),
-                std::memory_order_relaxed);
-            mapped_read_totals[4].fetch_add(1, std::memory_order_relaxed);
-        }
         for (const auto& span : spans)
             if (span.size)
                 copy_range(span.offset, span.destination, span.size);
@@ -518,13 +483,6 @@ std::shared_ptr<MappedTensorRange> map_tensor_range(const std::filesystem::path&
 }
 
 } // namespace
-
-std::array<std::uint64_t, 5> mapped_tensor_read_profile() {
-    std::array<std::uint64_t, 5> result{};
-    for (std::size_t i = 0; i < result.size(); ++i)
-        result[i] = mapped_read_totals[i].load(std::memory_order_relaxed);
-    return result;
-}
 
 std::size_t release_mapped_tensor_pages() {
     std::lock_guard lock(mapped_ranges_mutex);
@@ -564,24 +522,20 @@ std::function<void(std::uint64_t, std::byte*, std::size_t)> mapped_reader(const 
     };
 }
 
-std::function<void(const std::vector<ReadSpan>&)> mapped_batch_reader(const std::filesystem::path& path,
-                                                                      std::uint64_t offset, std::uint64_t bytes) {
+std::function<void(const std::vector<encoding::ReadSpan>&)>
+mapped_batch_reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes) {
     auto range = map_tensor_range(path, offset, bytes);
-    return [range](const std::vector<ReadSpan>& spans) { range->read_batch(spans); };
+    return [range](const std::vector<encoding::ReadSpan>& spans) { range->read_batch(spans); };
 }
-
-} // namespace tyloi
-
-namespace tyloi::source {
 
 struct OwnedRanges::Impl {
     explicit Impl(const std::filesystem::path& directory) {
         if (directory.empty())
             throw std::invalid_argument("owned byte source requires an explicit directory");
         std::filesystem::create_directories(directory);
-        file = std::make_unique<TemporaryFile>(directory);
+        file = std::make_unique<io::TemporaryFile>(directory);
     }
-    std::unique_ptr<TemporaryFile> file;
+    std::unique_ptr<io::TemporaryFile> file;
     mutable std::mutex mutex;
     std::uint64_t bytes = 0, written = 0;
     std::atomic_uint64_t reads{0}, read_bytes{0};
@@ -670,7 +624,7 @@ Source::TensorReader OwnedRanges::reader() const {
 Source::TensorBatchReader OwnedRanges::batch_reader() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->check_published();
-    return [owner = impl_](const std::vector<ReadSpan>& spans) {
+    return [owner = impl_](const std::vector<encoding::ReadSpan>& spans) {
         for (const auto& span : spans)
             owner->validate(span.offset, span.destination, span.size);
         for (const auto& span : spans)
@@ -686,16 +640,12 @@ OwnedRanges::Stats OwnedRanges::stats() const {
 
 std::weak_ptr<const void> OwnedRanges::weak_owner() const noexcept { return impl_; }
 
-} // namespace tyloi::source
-
 bool is_quant_dtype(const std::string& dtype) {
-    return dtype == "TQ" || dtype == tyloi::channel_fp8::dtype || dtype == "FP8-E4M3-BLOCK128" || dtype == "MXFP4" ||
+    return dtype == "TQ" || dtype == encoding::fp8::dtype || dtype == "FP8-E4M3-BLOCK128" || dtype == "MXFP4" ||
            dtype == "MXFP8" || dtype == "MLX-AFFINE" || dtype.compare(0, 5, "GGUF_") == 0;
 }
 
-namespace tyloi {
-
-const tyloi::TensorMetadata& require_tensor(const tyloi::source::Source& source, std::string_view name) {
+const TensorMetadata& require_tensor(const Source& source, std::string_view name) {
     const auto* tensor = source.find_tensor(name);
     if (tensor == nullptr) {
         throw std::runtime_error("missing tensor: " + std::string(name));
@@ -703,11 +653,9 @@ const tyloi::TensorMetadata& require_tensor(const tyloi::source::Source& source,
     return *tensor;
 }
 
-bool has_tensor(const tyloi::source::Source& source, std::string_view name) noexcept {
-    return source.find_tensor(name) != nullptr;
-}
+bool has_tensor(const Source& source, std::string_view name) noexcept { return source.find_tensor(name) != nullptr; }
 
-bool has_tensor_prefix(const tyloi::source::Source& source, std::string_view prefix) {
+bool has_tensor_prefix(const Source& source, std::string_view prefix) {
     for (const auto& tensor : source.tensors()) {
         if (tensor.name == prefix ||
             (tensor.name.size() > prefix.size() && tensor.name.compare(0, prefix.size(), prefix) == 0 &&
@@ -718,7 +666,7 @@ bool has_tensor_prefix(const tyloi::source::Source& source, std::string_view pre
     return false;
 }
 
-std::vector<std::uint8_t> read_tensor(const tyloi::source::Source& source, std::string_view name) {
+std::vector<std::uint8_t> read_tensor(const Source& source, std::string_view name) {
     const auto& tensor = require_tensor(source, name);
     if (tensor.nbytes > std::numeric_limits<std::size_t>::max()) {
         throw std::overflow_error("model tensor is too large to read");
@@ -728,8 +676,8 @@ std::vector<std::uint8_t> read_tensor(const tyloi::source::Source& source, std::
     return result;
 }
 
-dense::Layout read_dense_layout(const source::Source& source, const TensorMetadata& record, std::size_t item_size,
-                                std::optional<std::size_t> expected_rank) {
+encoding::dense::Layout read_dense_layout(const Source& source, const TensorMetadata& record, std::size_t item_size,
+                                          std::optional<std::size_t> expected_rank) {
     if (record.nbytes > std::numeric_limits<std::size_t>::max())
         throw std::overflow_error("dense tensor payload is too large: " + record.name);
     const auto bytes = static_cast<std::size_t>(record.nbytes);
@@ -754,7 +702,7 @@ dense::Layout read_dense_layout(const source::Source& source, const TensorMetada
                                    header.size() - rank_bytes);
     }
     try {
-        auto layout = dense::parse(header, item_size, record.shape, bytes);
+        auto layout = encoding::dense::parse(header, item_size, record.shape, bytes);
         if (expected_rank && layout.shape.size() != *expected_rank)
             throw std::runtime_error("unexpected dense tensor rank");
         return layout;
@@ -763,7 +711,7 @@ dense::Layout read_dense_layout(const source::Source& source, const TensorMetada
     }
 }
 
-std::vector<std::uint8_t> read_asset(const tyloi::source::Source& source, std::string_view name) {
+std::vector<std::uint8_t> read_asset(const Source& source, std::string_view name) {
     const auto bytes = source.read_asset(name);
     std::vector<std::uint8_t> result(bytes.size());
     if (!bytes.empty()) {
@@ -772,14 +720,10 @@ std::vector<std::uint8_t> read_asset(const tyloi::source::Source& source, std::s
     return result;
 }
 
-std::string read_asset_text(const tyloi::source::Source& source, std::string_view name) {
+std::string read_asset_text(const Source& source, std::string_view name) {
     const auto bytes = source.read_asset(name);
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
-
-} // namespace tyloi
-
-namespace tyloi::source {
 
 std::optional<HadamardTransform> hadamard(const Source& source, std::string_view key) {
     const std::string name(key);
@@ -798,7 +742,7 @@ std::optional<HadamardTransform> hadamard(const Source& source, std::string_view
                 throw std::invalid_argument("GGUF Hadamard descriptors are missing");
             return std::nullopt;
         }
-        const auto transforms = tyloi::Metadata::parse(found->second);
+        const auto transforms = Metadata::parse(found->second);
         if (!transforms.contains(name))
             return std::nullopt;
         result.block_size = transforms.at(name).at("block_size").get<std::int64_t>();
@@ -814,10 +758,6 @@ std::optional<HadamardTransform> hadamard(const Source& source, std::string_view
         throw std::invalid_argument("GGUF Hadamard sign value differs");
     return result;
 }
-
-} // namespace tyloi::source
-
-namespace tyloi {
 namespace {
 
 std::uint64_t integer(const std::uint8_t* bytes, unsigned count) {
@@ -830,7 +770,7 @@ std::uint64_t integer(const std::uint8_t* bytes, unsigned count) {
 } // namespace
 
 RowResidualFile::RowResidualFile(const std::filesystem::path& path) {
-    reader_ = std::make_shared<FileRangeReader>(path, FileReadMode::Buffered);
+    reader_ = std::make_shared<io::FileRangeReader>(path, io::FileReadMode::Buffered);
     const auto size = reader_->size();
     std::uint8_t header[48];
     reader_->read(0, reinterpret_cast<std::byte*>(header), sizeof(header));
@@ -855,9 +795,10 @@ RowResidualFile::RowResidualFile(const std::filesystem::path& path) {
         ResidualRow row{integer(descriptor, 8), static_cast<std::uint32_t>(integer(descriptor + 8, 4)),
                         static_cast<std::uint32_t>(integer(descriptor + 12, 4))};
         const bool valid = row.type >= 144 && row.type <= 151;
-        const auto expected = row.type ? valid ? gguf::row_bytes(ggml_type(row.type), static_cast<std::int64_t>(padded))
-                                               : std::numeric_limits<std::uint64_t>::max()
-                                       : 0;
+        const auto expected =
+            row.type ? valid ? encoding::ggml::row_bytes(ggml_type(row.type), static_cast<std::int64_t>(padded))
+                             : std::numeric_limits<std::uint64_t>::max()
+                     : 0;
         if (row.offset != cursor || row.bytes != expected || cursor > payload_bytes_ ||
             row.bytes > payload_bytes_ - cursor) {
             throw std::invalid_argument("invalid row residual descriptor");
@@ -883,4 +824,4 @@ std::vector<std::uint8_t> RowResidualFile::read_row(std::uint64_t index) const {
     return data;
 }
 
-} // namespace tyloi
+} // namespace tyloi::weights

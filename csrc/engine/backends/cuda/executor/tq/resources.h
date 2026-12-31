@@ -16,7 +16,7 @@
 // Execution-owned CUDA resources for TQ.  Constructing the pool is deliberately
 // device-free; a device is touched only when its first resource is requested.
 struct TqPrefillPlan {
-    ::tyloi::DenseTensor host, device;
+    tyloi::tensor::DenseTensor host, device;
     tyloi::cuda::Event done;
     ~TqPrefillPlan() noexcept;
 };

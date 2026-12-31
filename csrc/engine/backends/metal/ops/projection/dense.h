@@ -4,7 +4,7 @@
 
 namespace tyloi::metal::ops {
 
-Tensor dense_project(const Tensor& input, const Tensor& weight);
-Tensor dense_embedding(const Tensor& ids, const Tensor& weight);
+tensor::Tensor dense_project(const tensor::Tensor& input, const tensor::Tensor& weight);
+tensor::Tensor dense_embedding(const tensor::Tensor& ids, const tensor::Tensor& weight);
 
 } // namespace tyloi::metal::ops

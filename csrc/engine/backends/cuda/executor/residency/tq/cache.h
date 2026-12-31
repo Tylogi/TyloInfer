@@ -23,6 +23,8 @@
 
 namespace tyloi {
 class Residency;
+}
+namespace tyloi::encoding {
 class TqTable;
 }
 class TqExec;
@@ -51,12 +53,12 @@ class TqCache final : public ::tyloi::weights::RoutedWeightPool {
         return bank(source, device).get();
     }
     tyloi::encoding::TqTensor view_image(std::uint64_t source, std::int64_t expert,
-                                         const tyloi::DenseTensor& image) const;
+                                         const tyloi::tensor::DenseTensor& image) const;
 
-    std::uint64_t add(std::shared_ptr<const tyloi::TqTable>, std::int64_t rows, bool resident = false,
+    std::uint64_t add(std::shared_ptr<const tyloi::encoding::TqTable>, std::int64_t rows, bool resident = false,
                       std::string name = {}, bool host_only = false);
-    ::tyloi::DenseTensor resident_views(std::uint64_t source, int device,
-                                        std::span<const ::tyloi::DenseTensor> images = {});
+    tyloi::tensor::DenseTensor resident_views(std::uint64_t source, int device,
+                                              std::span<const tyloi::tensor::DenseTensor> images = {});
     std::shared_lock<std::shared_mutex> lock_residency() const;
     std::shared_ptr<const tyloi::weights::RoutedLayerUpload> graph_upload(int device,
                                                                           std::span<const std::uint64_t> sources) const;
@@ -68,9 +70,9 @@ class TqCache final : public ::tyloi::weights::RoutedWeightPool {
                                        std::span<const std::int64_t> ordered_ids, int device,
                                        std::span<const std::size_t> route_counts = {}, std::size_t prompt_rows = 0);
     struct UploadArena {
-        ::tyloi::DenseTensor image;
+        tyloi::tensor::DenseTensor image;
         std::size_t used = 0;
-        ::tyloi::DenseTensor host;
+        tyloi::tensor::DenseTensor host;
         // Copies or unresolved producer dependencies in the current phase.
         bool pending = false;
         ::tyloi::weights::RoutedUploadPacket* packet = nullptr;
@@ -86,38 +88,39 @@ class TqCache final : public ::tyloi::weights::RoutedWeightPool {
                              UploadArena* arena, bool replay,
                              std::array<std::vector<::tyloi::encoding::TqTensor>, 3>& weights,
                              const std::function<void(::tyloi::weights::RoutedPhase)>& publish);
-    ::tyloi::DenseTensor views(std::uint64_t source, const std::int64_t* ids,
-                               const std::vector<::tyloi::encoding::TqTensor>& weights, int device);
+    tyloi::tensor::DenseTensor views(std::uint64_t source, const std::int64_t* ids,
+                                     const std::vector<::tyloi::encoding::TqTensor>& weights, int device);
     std::size_t budget() const override;
     std::size_t resident_bytes() const override;
     std::size_t cache_demand() const override;
-    std::size_t uncovered_bytes(::tyloi::Device device) const override;
-    void require_resident(::tyloi::Device device) override;
+    std::size_t uncovered_bytes(tyloi::tensor::Device device) const override;
+    void require_resident(tyloi::tensor::Device device) override;
     bool has_streamed_sources() const override { return cache_demand() != 0; }
     std::size_t lendable_bytes(int device) const;
-    std::vector<std::shared_ptr<::tyloi::TensorStorage>> take_workspace(int device, std::size_t bytes);
+    std::vector<std::shared_ptr<tyloi::tensor::TensorStorage>> take_workspace(int device, std::size_t bytes);
     void return_workspace(std::optional<::tyloi::weights::WorkspaceRegions> writes = std::nullopt,
                           const ::tyloi::weights::PrefillRouteJournal* hint = nullptr) override;
     void resize(std::size_t bytes, bool remember_displaced = false) override;
-    void prime_sources(::tyloi::Device device, std::size_t workspace_reserve,
+    void prime_sources(tyloi::tensor::Device device, std::size_t workspace_reserve,
                        const ::tyloi::weights::ExpertStartupProfile&) override;
     void reclaim(int device, std::size_t available_bytes, bool remember_displaced = false);
     std::size_t reclaim(std::size_t bytes) override;
     std::size_t reclaim_duplicates(std::size_t bytes) override;
     std::size_t share_host(std::size_t free_bytes);
     void share_host_budget(std::size_t bytes) override { share_host(bytes); }
-    std::size_t lendable_bytes(::tyloi::Device device) const override { return lendable_bytes(device.index); }
-    std::vector<std::shared_ptr<::tyloi::TensorStorage>> take_workspace(::tyloi::Device device,
-                                                                        std::size_t bytes) override {
+    std::size_t lendable_bytes(tyloi::tensor::Device device) const override { return lendable_bytes(device.index); }
+    std::vector<std::shared_ptr<tyloi::tensor::TensorStorage>> take_workspace(tyloi::tensor::Device device,
+                                                                              std::size_t bytes) override {
         return take_workspace(device.index, bytes);
     }
-    void reclaim_device(::tyloi::Device device, std::size_t bytes, bool displaced) override {
+    void reclaim_device(tyloi::tensor::Device device, std::size_t bytes, bool displaced) override {
         reclaim(device.index, bytes, displaced);
     }
-    void restore_decode(::tyloi::Device device, std::size_t workspace_reserve, bool restore_displaced = false) override;
+    void restore_decode(tyloi::tensor::Device device, std::size_t workspace_reserve,
+                        bool restore_displaced = false) override;
     // Decode boundary only. Replay can select experts but cannot admit a prepared group.
     bool admission_due() override;
-    void admit_routes(::tyloi::Device device, std::size_t workspace_reserve) override;
+    void admit_routes(tyloi::tensor::Device device, std::size_t workspace_reserve) override;
     void observe_routes(const std::array<std::uint64_t, 3>& banks, std::span<const std::int64_t> ids, int rows,
                         int row_offset, int row_total, int device, bool independent, bool prefill = false);
     void attach_prefill(::tyloi::weights::PrefillRouteJournal& journal) override;
@@ -149,5 +152,5 @@ class TqCache final : public ::tyloi::weights::RoutedWeightPool {
     std::shared_ptr<Source> source(std::uint64_t id) const;
     std::shared_ptr<tyloi::weights::RoutedExpertBank> bank(std::uint64_t id, int device);
     std::array<const tyloi::weights::RoutedExpertBank*, 3> banks(const std::array<std::uint64_t, 3>&, int device);
-    void upload(const tyloi::DenseTensor&, std::span<const std::uint8_t>);
+    void upload(const tyloi::tensor::DenseTensor&, std::span<const std::uint8_t>);
 };

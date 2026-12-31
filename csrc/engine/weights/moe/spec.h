@@ -26,14 +26,16 @@ struct CachePolicy {
     bool warm = true;
     bool projection_heat = true;
     std::optional<double> ram_fraction;
+    std::size_t host_cache_bytes = 0;
+    std::optional<std::size_t> workspace_bytes;
 };
-} // namespace tyloi::weights
 
 struct MoeLoadOptions {
     bool nvq2 = false;
     bool nvq_groups = false;
     bool heterogeneous = true;
 };
+} // namespace tyloi::weights
 
 namespace tyloi::ops {
 struct Ffn;
@@ -46,8 +48,9 @@ namespace tyloi::weights {
 // Preparation and consumption require the same execution scope.
 class ExpertBatch {
   public:
-    ExpertBatch(std::span<const Tensor> gate_up, const Tensor& down, const Tensor& ids, std::int64_t row_offset,
-                std::int64_t row_total, ops::MlpActivation activation = {}, bool prefill = false);
+    ExpertBatch(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, const tensor::Tensor& ids,
+                std::int64_t row_offset, std::int64_t row_total, ops::MlpActivation activation = {},
+                bool prefill = false);
     ~ExpertBatch();
     ExpertBatch(ExpertBatch&&) noexcept;
     ExpertBatch& operator=(ExpertBatch&&) noexcept;
@@ -60,13 +63,14 @@ class ExpertBatch {
     friend struct ops::Ffn;
 };
 
-void validate_expert_geometry(std::span<const Tensor> gate_up, const Tensor& down, bool ungated = false);
+void validate_expert_geometry(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                              bool ungated = false);
 
-void prepare_experts(std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down, std::int64_t top_k,
+void prepare_experts(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, std::int64_t top_k,
                      double limit);
 
-bool cached(const ::tyloi::Tensor& bank);
-bool expert_parallel(const ::tyloi::Tensor& gate_up, const ::tyloi::Tensor& down);
+bool cached(const tensor::Tensor& bank);
+bool expert_parallel(const tensor::Tensor& gate_up, const tensor::Tensor& down);
 
 struct RoutedGraphCopy {
     const std::byte* source;
@@ -79,8 +83,8 @@ struct RoutedGraphCopy {
 // Byte images and their asynchronous lifetime. Encoding-specific matrix views
 // are attached by the operator adapter after storage preparation.
 struct RoutedImages {
-    std::vector<DenseTensor> images;
-    Device device;
+    std::vector<tensor::DenseTensor> images;
+    tensor::Device device;
     std::size_t upload_bytes = 0;
     std::vector<RoutedGraphCopy> graph_copies;
     RoutedImages() = default;
@@ -99,7 +103,7 @@ struct RoutedImages {
 
   private:
     friend class RoutedExpertCache;
-    std::vector<DenseTensor> graph_images_;
+    std::vector<tensor::DenseTensor> graph_images_;
     std::vector<std::shared_ptr<const void>> graph_host_images_;
     struct Fences;
     std::shared_ptr<Fences> fences_;
@@ -107,7 +111,7 @@ struct RoutedImages {
 };
 
 struct PreparedExperts : RoutedImages {
-    std::vector<GgmlQuantizedTensor> ggml;
+    std::vector<encoding::GgmlQuantizedTensor> ggml;
     PreparedExperts() = default;
     explicit PreparedExperts(RoutedImages images) : RoutedImages(std::move(images)) {}
     void clear() noexcept;

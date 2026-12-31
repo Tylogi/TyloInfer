@@ -12,7 +12,7 @@ namespace {
 
 std::atomic<std::size_t> configured_wired_limit{0};
 
-template <typename Device> static bool available(Device& device) {
+template <typename tensor::Device> static bool available(tensor::Device& device) {
     if constexpr (requires { device.residency_sets(); }) {
         return device.residency_sets().enabled();
     } else {
@@ -20,7 +20,7 @@ template <typename Device> static bool available(Device& device) {
     }
 }
 
-template <typename Device> static std::size_t allocated_bytes(Device& device) {
+template <typename tensor::Device> static std::size_t allocated_bytes(tensor::Device& device) {
     if constexpr (requires { device.residency_sets(); }) {
         return device.residency_sets().wired_size();
     } else if (__builtin_available(macOS 15, *)) {
@@ -34,7 +34,7 @@ template <typename Device> static std::size_t allocated_bytes(Device& device) {
 } // namespace
 
 Memory memory() {
-    const auto host = tyloi::sample_host_memory();
+    const auto host = tyloi::memory::sample_host_memory();
     const auto footprint = host.footprint_bytes.value();
     if (host.total_bytes > std::numeric_limits<std::size_t>::max() ||
         host.available_host_bytes() > std::numeric_limits<std::size_t>::max() ||

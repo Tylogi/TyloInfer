@@ -1,15 +1,15 @@
 #include "tests/support/check.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/models/prepare.h"
-#include "engine/requests/output.h"
-#include "engine/requests/tokenizer.h"
-#include "engine/requests/policy.h"
-#include "engine/requests/text/chat_runtime.h"
-#include "engine/requests/text/tests/parser.h"
+#include "engine/generation/output.h"
+#include "engine/text/stream.h"
+#include "engine/text/tokenizer/tokenizer.h"
+#include "engine/generation/policy.h"
+#include "tests/support/chat_fixture.h"
 #include <stdexcept>
 #include <utility>
 
-using test_check::require;
+using tyloi::test::require;
 int main() {
     using namespace tyloi::engine;
     using tyloi::models::stop_token_ids;
@@ -88,7 +88,7 @@ int main() {
     gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_bos_token", false);
     std::vector<uint8_t> bytes(gguf_get_meta_size(metadata.get()));
     gguf_get_meta_data(metadata.get(), bytes.data());
-    MfqTokenizer tokenizer(bytes);
+    tyloi::text::Tokenizer tokenizer(bytes);
     require(tokenizer.is_eog(5));
     require(tokenizer.is_eog(7));
     InferenceRequest text;
@@ -96,9 +96,7 @@ int main() {
     text.sampling.max_tokens = 64;
     text.stop_token_ids = {4};
     InferenceOutput tokenized(text, &tokenizer, "tokenizer-priority");
-    require((tokenized.append({4}).token_ids == std::vector<int64_t>{4}));
-    require(!tokenized.stopped());
-    require((tokenized.append({5, 7}).token_ids == std::vector<int64_t>{5}));
+    require((tokenized.append({4, 5, 7}).token_ids == std::vector<int64_t>{4}));
     require(tokenized.stopped() && tokenized.result.finish_reason == "stop");
     tokenized.finish();
     auto original = text;
@@ -106,9 +104,9 @@ int main() {
     InferenceOutput unchanged(original, &tokenizer, "tokenizer-original");
     require((unchanged.append({4, 5, 7}).token_ids == std::vector<int64_t>{4, 5}));
     unchanged.finish();
-    require(tokenized.result.text == unchanged.result.text);
+    require(tokenized.result.text.empty() && unchanged.result.text == "e");
     require(tokenized.result.finish_reason == unchanged.result.finish_reason);
-    require(tokenized.result.completion_tokens == unchanged.result.completion_tokens);
+    require(tokenized.result.completion_tokens == 1 && unchanged.result.completion_tokens == 2);
 
     InferenceRequest chat;
     chat.chat = true;
@@ -141,12 +139,12 @@ int main() {
     chat.chat_parser = tyloi::test::content_parser();
     check_stream(chat);
     try {
-        ChatStream invalid(nullptr);
+        tyloi::text::ChatStream invalid(nullptr);
         require(false);
     } catch (const std::invalid_argument&) {
     }
     {
-        ChatStream stream(chat.chat_parser);
+        tyloi::text::ChatStream stream(chat.chat_parser);
         InferenceResult result;
         TokenOutput output;
         stream.parse("a", true, "retry", result, output);

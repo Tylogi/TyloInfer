@@ -5,7 +5,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
-#include "engine/backends/cuda/kernels/projection/gguf/quad/decode.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
 #include "engine/weights/memory.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
@@ -14,7 +13,7 @@
 #include "engine/backends/cuda/ops/gguf/rotation.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/tensor/encoding/ggml/quant.h"
-#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/load.h"
 #include "engine/weights/source/source.h"
 
 #include <algorithm>
@@ -44,7 +43,7 @@ Execution::Execution() {
 }
 
 void TensorImages::add(const std::string& name, const std::vector<std::int64_t>& shape, ggml_type type) {
-    const auto stride = tyloi::gguf::row_bytes(type, shape.back());
+    const auto stride = tyloi::encoding::ggml::row_bytes(type, shape.back());
     std::size_t bytes = stride;
     for (std::size_t i = 0; i + 1 < shape.size(); ++i)
         bytes *= shape[i];
@@ -91,14 +90,14 @@ const std::unordered_map<std::string, std::string>& Source::metadata() const noe
     static const std::unordered_map<std::string, std::string> values;
     return values;
 }
-const std::vector<tyloi::TensorMetadata>& Source::tensors() const noexcept { return records_; }
-const tyloi::TensorMetadata* Source::find_tensor(std::string_view name) const noexcept {
+const std::vector<tyloi::weights::TensorMetadata>& Source::tensors() const noexcept { return records_; }
+const tyloi::weights::TensorMetadata* Source::find_tensor(std::string_view name) const noexcept {
     for (const auto& record : records_)
         if (record.name == name)
             return &record;
     return nullptr;
 }
-tyloi::source::Source::TensorReader Source::tensor_reader(std::string_view name) const {
+tyloi::weights::Source::TensorReader Source::tensor_reader(std::string_view name) const {
     const auto image = images_.at(std::string(name));
     return
         [image, reads = reads, name = std::string(name)](std::uint64_t offset, std::byte* output, std::size_t bytes) {
@@ -117,23 +116,24 @@ const std::vector<std::string>& Source::assets() const noexcept {
 }
 bool Source::has_asset(std::string_view) const noexcept { return false; }
 std::vector<std::byte> Source::read_asset(std::string_view) const { return {}; }
-tyloi::GgmlQuantizedTensor load_canonical(const Source& source, const std::string& name, int device) {
-    auto image = tyloi::weights::load_gguf(source, name, tyloi::Device(tyloi::kCPU));
-    image.packed = image.packed.to(tyloi::Device(tyloi::kCUDA, device));
+tyloi::encoding::GgmlQuantizedTensor load_canonical(const Source& source, const std::string& name, int device) {
+    auto image = tyloi::weights::load_gguf(source, name, tyloi::tensor::Device(tyloi::tensor::kCPU));
+    image.packed = image.packed.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, device));
     return image;
 }
-tyloi::GgmlQuantizedTensor load_quad(const Source& source, const std::string& name, int device) {
-    return tyloi::weights::load_gguf(source, name, tyloi::Device(tyloi::kCUDA, device));
+tyloi::encoding::GgmlQuantizedTensor load_quad(const Source& source, const std::string& name, int device) {
+    return tyloi::weights::load_gguf(source, name, tyloi::tensor::Device(tyloi::tensor::kCUDA, device));
 }
-bool complete_quad_rows(const tyloi::GgmlQuantizedTensor& weight) {
+bool complete_quad_rows(const tyloi::encoding::GgmlQuantizedTensor& weight) {
     return weight.quad_storage_rows && weight.quad_row_begin % 4 == 0 && weight.out % 4 == 0 &&
            weight.quad_row_begin + weight.out <= weight.quad_storage_rows / 4 * 4;
 }
 
-tyloi::DenseTensor fixture_image(ggml_type format, int rows, int columns, bool large_q4_scale) {
+tyloi::tensor::DenseTensor fixture_image(ggml_type format, int rows, int columns, bool large_q4_scale) {
     using namespace tyloi;
-    const auto stride = gguf::row_bytes(format, columns);
-    auto image = cuda::empty({static_cast<int64_t>(rows * stride)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+    const auto stride = tyloi::encoding::ggml::row_bytes(format, columns);
+    auto image = cuda::empty({static_cast<int64_t>(rows * stride)},
+                             tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
     auto* bytes = image.data_ptr<std::uint8_t>();
     const bool compact = format >= GGML_TYPE_PTQ1_0;
     for (std::size_t i = 0; i < image.nbytes(); ++i)
@@ -147,14 +147,14 @@ tyloi::DenseTensor fixture_image(ggml_type format, int rows, int columns, bool l
     return image;
 }
 
-tyloi::GgmlQuantizedTensor packed_weight(ggml_type type, int rows, int columns, const tyloi::DenseTensor& bytes,
-                                         bool quad) {
-    tyloi::GgmlQuantizedTensor weight;
+tyloi::encoding::GgmlQuantizedTensor packed_weight(ggml_type type, int rows, int columns,
+                                                   const tyloi::tensor::DenseTensor& bytes, bool quad) {
+    tyloi::encoding::GgmlQuantizedTensor weight;
     weight.type = type;
     weight.out = rows;
     weight.neuron_len = columns;
     weight.row_bytes = ggml_row_size(type, columns);
-    weight.packed = bytes.to(tyloi::kCUDA);
+    weight.packed = bytes.to(tyloi::tensor::kCUDA);
     if (quad && tyloi::cuda::gguf::supports_quad_storage(type)) {
         const auto stream = tyloi::cuda::current_stream();
         const auto native = std::exchange(weight.packed, tyloi::cuda::empty_like(weight.packed));
@@ -166,13 +166,15 @@ tyloi::GgmlQuantizedTensor packed_weight(ggml_type type, int rows, int columns, 
     return weight;
 }
 
-tyloi::GgmlQuantizedTensor quantized_weight(ggml_type type, int rows, int columns, bool quad) {
-    auto host = tyloi::cuda::empty({rows, columns}, tyloi::TensorOptions{}.device(tyloi::kCPU).dtype(tyloi::kFloat32));
+tyloi::encoding::GgmlQuantizedTensor quantized_weight(ggml_type type, int rows, int columns, bool quad) {
+    auto host = tyloi::cuda::empty(
+        {rows, columns}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (std::int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = std::sin(float(i) * .127f) * 1.7f;
     auto importance = tyloi::cuda::ones({columns}, host.options());
     const auto row_bytes = ggml_row_size(type, columns);
-    auto bytes = tyloi::cuda::empty({static_cast<std::int64_t>(rows * row_bytes)}, host.options().dtype(tyloi::kUInt8));
+    auto bytes =
+        tyloi::cuda::empty({static_cast<std::int64_t>(rows * row_bytes)}, host.options().dtype(tyloi::tensor::kUInt8));
     require(ggml_quantize_chunk(type, host.data_ptr<float>(), bytes.data_ptr(), 0, rows, columns,
                                 importance.data_ptr<float>()) == bytes.nbytes(),
             "synthetic GGUF quantization failed");
@@ -208,13 +210,13 @@ void capture_window(tyloi::cuda::DecodeWindow& window, const std::function<void(
     record->complete();
 }
 
-tyloi::GgmlRowCorrection correction(int rows, int columns, tyloi::Device device) {
+tyloi::encoding::GgmlRowCorrection correction(int rows, int columns, tyloi::tensor::Device device) {
     using namespace tyloi;
-    const auto options = TensorOptions{}.device(kCPU);
-    const auto stride = gguf::row_bytes(GGML_TYPE_TQK4, columns);
-    auto packed = cuda::empty({std::int64_t(rows * stride)}, options.dtype(kUInt8));
-    auto offsets = cuda::empty({rows}, options.dtype(kInt64));
-    auto types = cuda::zeros({rows}, options.dtype(kInt32));
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU);
+    const auto stride = tyloi::encoding::ggml::row_bytes(GGML_TYPE_TQK4, columns);
+    auto packed = cuda::empty({std::int64_t(rows * stride)}, options.dtype(tyloi::tensor::kUInt8));
+    auto offsets = cuda::empty({rows}, options.dtype(tyloi::tensor::kInt64));
+    auto types = cuda::zeros({rows}, options.dtype(tyloi::tensor::kInt32));
     for (std::size_t at = 0; at < packed.nbytes(); ++at)
         packed.data_ptr<std::uint8_t>()[at] = std::uint8_t(at * 29 + at / 7 + 3);
     for (std::size_t at = 0; at < packed.nbytes(); at += ggml_type_size(GGML_TYPE_TQK4)) {

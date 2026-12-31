@@ -33,10 +33,15 @@ inline bool kv_bits_valid(double bits) noexcept {
     return bits == 0 || bits == 2 || bits == 2.5 || bits == 3 || bits == 3.5 || bits == 4 || bits == 6 || bits == 8;
 }
 
+double kv_resident_fraction(std::int64_t context);
+
+// Each CUDA index record carries two additional 16-bit words besides the key.
+constexpr std::int64_t qsa_index_record_width(std::int64_t key_width) { return key_width + 2; }
+
 // QSA index rows are stored as FP16 independently of raw KV dtype.
 struct QsaLayout {
     std::int64_t maximum = 0, heads = 0, key_width = 0, value_width = 0, index_width = 0, pool = 0;
-    ScalarType dtype = kFloat16;
+    tensor::ScalarType dtype = tensor::kFloat16;
 
     std::size_t row_bytes() const;
     std::size_t raw_bytes() const;
@@ -46,7 +51,7 @@ struct QsaLayout {
 
 struct KvLayout {
     std::int64_t key_width, value_width;
-    ScalarType storage_dtype;
+    tensor::ScalarType storage_dtype;
     std::size_t bytes;
 };
 
@@ -59,6 +64,6 @@ std::int64_t kv_window_history(std::int64_t cursor, std::int64_t window);
 
 // Zero capacity plans an empty initial cache without allocating device storage.
 KvLayout kv_layout(std::int64_t batch, std::int64_t heads, std::int64_t capacity, std::int64_t head_dim, bool ring,
-                   ScalarType dtype, KvQuantization quantization = {});
+                   tensor::ScalarType dtype, KvQuantization quantization = {});
 
 } // namespace tyloi::state

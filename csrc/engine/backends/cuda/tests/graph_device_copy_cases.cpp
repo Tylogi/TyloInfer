@@ -1,6 +1,5 @@
 #include "mfq_native_tensor_cases.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/backends/cuda/native/env.h"
 #include <cuda_runtime_api.h>
 #include <algorithm>
 #include <cstdint>
@@ -24,7 +23,7 @@ void check_graph_device_copy() {
                 cudaGraphDestroy(graph);
         }
     };
-    const auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8);
+    const auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kUInt8);
     const auto stream = mfq_current_cuda_stream();
     for (std::size_t bytes :
          {std::size_t(1), std::size_t(15), std::size_t(16), std::size_t(17), std::size_t(4095), std::size_t(4096),
@@ -64,7 +63,7 @@ void check_graph_device_copy() {
                 }
                 check(cudaGraphLaunch(graph.executable, stream));
                 check(cudaStreamSynchronize(stream));
-                const auto result = destination.to(tyloi::kCPU);
+                const auto result = destination.to(tensor::kCPU);
                 const auto* data = result.data_ptr<std::uint8_t>();
                 const auto start = std::size_t(17 - offset);
                 for (std::size_t i = 0; i < host.size(); ++i) {

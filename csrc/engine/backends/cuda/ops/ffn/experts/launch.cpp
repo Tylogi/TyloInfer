@@ -1,15 +1,14 @@
 #include "backend.h"
-#include "env.h"
 #include "engine/backends/cuda/kernels/moe/raw.h"
 #include <stdexcept>
 #include <sstream>
 #include <algorithm>
-#include <cstdlib>
 #include <climits>
 #include <cstdint>
 #include <vector>
 namespace {
-void check_same_device(const ::tyloi::DenseTensor& first, const ::tyloi::DenseTensor& value, const char* name) {
+void check_same_device(const tyloi::tensor::DenseTensor& first, const tyloi::tensor::DenseTensor& value,
+                       const char* name) {
     if (!(value.device() == first.device())) {
         std::ostringstream failure;
         failure << name << " must be on " << first.device();
@@ -17,14 +16,15 @@ void check_same_device(const ::tyloi::DenseTensor& first, const ::tyloi::DenseTe
     }
 }
 } // namespace
-std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int64_t top_k, bool use_sigmoid,
-                                                bool use_sqrt_softplus, bool normalize, bool delayed_softmax,
-                                                MfqOptional<::tyloi::DenseTensor> bias, double norm_floor,
-                                                double scale) {
+std::vector<tyloi::tensor::DenseTensor> moe_topk_cuda(tyloi::tensor::DenseTensor logits, int64_t top_k,
+                                                      bool use_sigmoid, bool use_sqrt_softplus, bool normalize,
+                                                      bool delayed_softmax,
+                                                      MfqOptional<tyloi::tensor::DenseTensor> bias, double norm_floor,
+                                                      double scale) {
     if (!(logits.is_cuda() && logits.is_contiguous() && logits.dim() == 2))
         throw std::runtime_error("logits must be contiguous CUDA [tokens, experts]");
-    if (!(logits.scalar_type() == ::tyloi::kFloat32 || logits.scalar_type() == ::tyloi::kFloat16 ||
-          logits.scalar_type() == ::tyloi::kBFloat16))
+    if (!(logits.scalar_type() == tyloi::tensor::kFloat32 || logits.scalar_type() == tyloi::tensor::kFloat16 ||
+          logits.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("logits must be float16, bfloat16 or float32");
     const int rows = static_cast<int>(logits.size(0));
     const int experts = static_cast<int>(logits.size(1));
@@ -44,7 +44,7 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     int bias_stride = 0;
     if (bias.has_value()) {
         auto& value = bias.value();
-        if (!(value.is_cuda() && value.is_contiguous() && value.scalar_type() == ::tyloi::kFloat32 &&
+        if (!(value.is_cuda() && value.is_contiguous() && value.scalar_type() == tyloi::tensor::kFloat32 &&
               (value.numel() == experts || (value.dim() == 2 && value.size(0) == rows && value.size(1) == experts))))
             throw std::runtime_error("bias must be contiguous CUDA float32 [experts] or [tokens, experts]");
         check_same_device(logits, value, "bias");
@@ -52,35 +52,27 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
         bias_stride = value.numel() == experts ? 0 : experts;
     }
 
-    auto ids = ::tyloi::cuda::empty({rows, top_k}, logits.options().dtype(::tyloi::kInt32));
-    auto weights = ::tyloi::cuda::empty({rows, top_k}, logits.options().dtype(::tyloi::kFloat32));
+    auto ids = ::tyloi::cuda::empty({rows, top_k}, logits.options().dtype(tyloi::tensor::kInt32));
+    auto weights = ::tyloi::cuda::empty({rows, top_k}, logits.options().dtype(tyloi::tensor::kFloat32));
     const cudaStream_t stream = mfq_current_cuda_stream();
-    static const bool disable_topk_sort = [] {
-        const char* value = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_MOE_TOPK_SORT");
-        return value && std::atoi(value) != 0;
-    }();
     using Kernel = tyloi::cuda::moe_raw::RouterKernel;
     Kernel kernel = Kernel::generic;
-    if (!disable_topk_sort && rows == 1 && experts == 128 && top_k == 8 && logits.scalar_type() == ::tyloi::kFloat32 &&
-        !bias_ptr && !use_sigmoid && !normalize && delayed_softmax && scale == 1.0)
+    if (rows == 1 && experts == 128 && top_k == 8 && logits.scalar_type() == tyloi::tensor::kFloat32 && !bias_ptr &&
+        !use_sigmoid && !normalize && delayed_softmax && scale == 1.0)
         kernel = Kernel::fixed_128;
-    else if (!disable_topk_sort && rows == 1 && experts == 256 && top_k == 8 &&
-             logits.scalar_type() == ::tyloi::kFloat32 && !bias_ptr && !use_sigmoid && !use_sqrt_softplus &&
-             !normalize && delayed_softmax && scale == 1.0)
+    else if (rows == 1 && experts == 256 && top_k == 8 && logits.scalar_type() == tyloi::tensor::kFloat32 &&
+             !bias_ptr && !use_sigmoid && !use_sqrt_softplus && !normalize && delayed_softmax && scale == 1.0)
         kernel = Kernel::fixed_256;
-    else if (!disable_topk_sort && rows == 1 && experts == 256 && top_k == 6 &&
-             logits.scalar_type() == ::tyloi::kFloat32 && logits.scalar_type() == ::tyloi::kFloat32 && !use_sigmoid &&
-             use_sqrt_softplus && normalize && !delayed_softmax)
+    else if (rows == 1 && experts == 256 && top_k == 6 && logits.scalar_type() == tyloi::tensor::kFloat32 &&
+             logits.scalar_type() == tyloi::tensor::kFloat32 && !use_sigmoid && use_sqrt_softplus && normalize &&
+             !delayed_softmax)
         kernel = Kernel::fixed_sqrt_256;
     else {
-        const char* flag = tyloi::cuda::env_lookup("TYLOINFER_MOE_TOPK_512");
-        const char* batch = tyloi::cuda::env_lookup("TYLOINFER_MOE_TOPK_512_BATCH");
-        if ((rows == 1 || (rows <= 6 && (!batch || batch[0] != '0'))) && experts == 512 && top_k == 10 && !bias_ptr &&
-            !use_sigmoid && !use_sqrt_softplus && normalize && !delayed_softmax && (!flag || std::atoi(flag) != 0))
+        if ((rows == 1 || rows <= 6) && experts == 512 && top_k == 10 && !bias_ptr && !use_sigmoid &&
+            !use_sqrt_softplus && normalize && !delayed_softmax)
             kernel = Kernel::fixed_512;
         else {
-            const char* cache = tyloi::cuda::env_lookup("TYLOINFER_MOE_TOPK_CACHE");
-            if (experts <= 512 && (!cache || std::atoi(cache) != 0))
+            if (experts <= 512)
                 kernel = Kernel::cached;
         }
     }
@@ -98,23 +90,25 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
                                       delayed_softmax,
                                       float(norm_floor),
                                       float(scale),
-                                      logits.scalar_type() == ::tyloi::kFloat16    ? tyloi::cuda::NumericType::f16
-                                      : logits.scalar_type() == ::tyloi::kBFloat16 ? tyloi::cuda::NumericType::bf16
-                                                                                   : tyloi::cuda::NumericType::f32,
+                                      logits.scalar_type() == tyloi::tensor::kFloat16 ? tyloi::cuda::NumericType::f16
+                                      : logits.scalar_type() == tyloi::tensor::kBFloat16
+                                          ? tyloi::cuda::NumericType::bf16
+                                          : tyloi::cuda::NumericType::f32,
                                       kernel};
     tyloi::cuda::moe_raw::topk(args, stream);
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return {ids, weights};
 }
 
-::tyloi::DenseTensor moe_sqrtsoftplus_weights_cuda(::tyloi::DenseTensor logits, ::tyloi::DenseTensor ids,
-                                                   double norm_floor, double scale) {
+tyloi::tensor::DenseTensor moe_sqrtsoftplus_weights_cuda(tyloi::tensor::DenseTensor logits,
+                                                         tyloi::tensor::DenseTensor ids, double norm_floor,
+                                                         double scale) {
     if (!(logits.is_cuda() && logits.is_contiguous() && logits.dim() == 2))
         throw std::runtime_error("logits must be contiguous CUDA [tokens, experts]");
-    if (!(logits.scalar_type() == ::tyloi::kFloat32 || logits.scalar_type() == ::tyloi::kFloat16 ||
-          logits.scalar_type() == ::tyloi::kBFloat16))
+    if (!(logits.scalar_type() == tyloi::tensor::kFloat32 || logits.scalar_type() == tyloi::tensor::kFloat16 ||
+          logits.scalar_type() == tyloi::tensor::kBFloat16))
         throw std::runtime_error("logits must be float16, bfloat16 or float32");
-    if (!(ids.is_cuda() && ids.is_contiguous() && ids.dim() == 2 && ids.scalar_type() == ::tyloi::kInt32))
+    if (!(ids.is_cuda() && ids.is_contiguous() && ids.dim() == 2 && ids.scalar_type() == tyloi::tensor::kInt32))
         throw std::runtime_error("ids must be contiguous CUDA int32 [tokens, top_k]");
     check_same_device(logits, ids, "ids");
     if (!(ids.size(0) == logits.size(0)))
@@ -127,23 +121,25 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     if (!(top_k >= 1 && top_k <= 32 && top_k <= experts))
         throw std::runtime_error("top_k must be in [1, min(32, experts)]");
 
-    auto weights = ::tyloi::cuda::empty(ids.sizes(), logits.options().dtype(::tyloi::kFloat32));
+    auto weights = ::tyloi::cuda::empty(ids.sizes(), logits.options().dtype(tyloi::tensor::kFloat32));
     tyloi::cuda::moe_raw::sqrt_weights(logits.data_ptr(), ids.data_ptr<int32_t>(), weights.data_ptr<float>(), rows,
                                        experts, top_k, float(norm_floor), float(scale),
-                                       logits.scalar_type() == ::tyloi::kFloat16    ? tyloi::cuda::NumericType::f16
-                                       : logits.scalar_type() == ::tyloi::kBFloat16 ? tyloi::cuda::NumericType::bf16
-                                                                                    : tyloi::cuda::NumericType::f32,
+                                       logits.scalar_type() == tyloi::tensor::kFloat16 ? tyloi::cuda::NumericType::f16
+                                       : logits.scalar_type() == tyloi::tensor::kBFloat16
+                                           ? tyloi::cuda::NumericType::bf16
+                                           : tyloi::cuda::NumericType::f32,
                                        mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return weights;
 }
-::tyloi::DenseTensor moe_weighted_reduce_cuda(::tyloi::DenseTensor pair_output, ::tyloi::DenseTensor weights) {
+tyloi::tensor::DenseTensor moe_weighted_reduce_cuda(tyloi::tensor::DenseTensor pair_output,
+                                                    tyloi::tensor::DenseTensor weights) {
     const auto dtype = pair_output.scalar_type();
     if (!(pair_output.is_cuda() && pair_output.is_contiguous() &&
-          (dtype == ::tyloi::kFloat16 || dtype == ::tyloi::kBFloat16 || dtype == ::tyloi::kFloat32) &&
+          (dtype == tyloi::tensor::kFloat16 || dtype == tyloi::tensor::kBFloat16 || dtype == tyloi::tensor::kFloat32) &&
           pair_output.dim() == 3))
         throw std::runtime_error("pair_output must be contiguous CUDA f16/bf16/f32 [tokens, routes, width]");
-    if (!(weights.is_cuda() && weights.is_contiguous() && weights.scalar_type() == ::tyloi::kFloat32 &&
+    if (!(weights.is_cuda() && weights.is_contiguous() && weights.scalar_type() == tyloi::tensor::kFloat32 &&
           weights.dim() == 2))
         throw std::runtime_error("weights must be contiguous CUDA float32 [tokens, routes]");
     if (!(pair_output.size(0) == weights.size(0) && pair_output.size(1) == weights.size(1)))
@@ -153,35 +149,35 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     const int routes = static_cast<int>(pair_output.size(1));
     const int width = static_cast<int>(pair_output.size(2));
     auto output = ::tyloi::cuda::empty({tokens, width}, pair_output.options());
-    const auto type = dtype == ::tyloi::kFloat16    ? tyloi::cuda::NumericType::f16
-                      : dtype == ::tyloi::kBFloat16 ? tyloi::cuda::NumericType::bf16
-                                                    : tyloi::cuda::NumericType::f32;
+    const auto type = dtype == tyloi::tensor::kFloat16    ? tyloi::cuda::NumericType::f16
+                      : dtype == tyloi::tensor::kBFloat16 ? tyloi::cuda::NumericType::bf16
+                                                          : tyloi::cuda::NumericType::f32;
     tyloi::cuda::moe_raw::reduce(pair_output.data_ptr(), weights.data_ptr<float>(), output.data_ptr(), tokens, routes,
                                  width, type, mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output;
 }
 
-::tyloi::DenseTensor moe_swiglu_sigmoid_table_cuda() {
-    auto table =
-        ::tyloi::cuda::empty({2, 65536}, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat16));
+tyloi::tensor::DenseTensor moe_swiglu_sigmoid_table_cuda() {
+    auto table = ::tyloi::cuda::empty(
+        {2, 65536}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat16));
     tyloi::cuda::moe_raw::sigmoid_table(table.data_ptr(), mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return table;
 }
 
-::tyloi::DenseTensor moe_swiglu_rounded_cuda(::tyloi::DenseTensor gate, ::tyloi::DenseTensor up,
-                                             ::tyloi::DenseTensor sigmoid_table) {
+tyloi::tensor::DenseTensor moe_swiglu_rounded_cuda(tyloi::tensor::DenseTensor gate, tyloi::tensor::DenseTensor up,
+                                                   tyloi::tensor::DenseTensor sigmoid_table) {
     if (!(gate.is_cuda() && up.is_cuda() && gate.get_device() == up.get_device() && gate.is_contiguous() &&
-          up.is_contiguous() && gate.scalar_type() == ::tyloi::kFloat16 && up.scalar_type() == ::tyloi::kFloat16 &&
-          gate.dim() == 3 && gate.sizes() == up.sizes()))
+          up.is_contiguous() && gate.scalar_type() == tyloi::tensor::kFloat16 &&
+          up.scalar_type() == tyloi::tensor::kFloat16 && gate.dim() == 3 && gate.sizes() == up.sizes()))
         throw std::runtime_error(
             "rounded SwiGLU requires matching contiguous CUDA float16 [tokens,routes,width] projections");
     if (!(gate.size(0) > 0 && gate.size(1) > 0 && gate.size(2) > 0))
         throw std::runtime_error("rounded SwiGLU dimensions must be positive");
     if (!(sigmoid_table.is_cuda() && sigmoid_table.get_device() == gate.get_device() && sigmoid_table.is_contiguous() &&
-          sigmoid_table.scalar_type() == ::tyloi::kFloat16 && sigmoid_table.dim() == 2 && sigmoid_table.size(0) == 2 &&
-          sigmoid_table.size(1) == 65536))
+          sigmoid_table.scalar_type() == tyloi::tensor::kFloat16 && sigmoid_table.dim() == 2 &&
+          sigmoid_table.size(0) == 2 && sigmoid_table.size(1) == 65536))
         throw std::runtime_error(
             "rounded SwiGLU requires its canonical float/double sigmoid table on the projection device");
     auto output = ::tyloi::cuda::empty(gate.sizes(), gate.options());
@@ -191,8 +187,8 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     return output;
 }
 
-::tyloi::DenseTensor moe_swiglu_split_cuda(::tyloi::DenseTensor gate_up) {
-    if (!(gate_up.is_cuda() && gate_up.is_contiguous() && gate_up.scalar_type() == ::tyloi::kFloat16 &&
+tyloi::tensor::DenseTensor moe_swiglu_split_cuda(tyloi::tensor::DenseTensor gate_up) {
+    if (!(gate_up.is_cuda() && gate_up.is_contiguous() && gate_up.scalar_type() == tyloi::tensor::kFloat16 &&
           gate_up.dim() == 3))
         throw std::runtime_error("gate_up must be contiguous CUDA float16 [tokens, routes, 2 * width]");
     if (!(gate_up.size(2) > 0 && gate_up.size(2) % 2 == 0))
@@ -209,8 +205,8 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     return output;
 }
 
-::tyloi::DenseTensor moe_geglu_split_cuda(::tyloi::DenseTensor gate_up) {
-    if (!(gate_up.is_cuda() && gate_up.is_contiguous() && gate_up.scalar_type() == ::tyloi::kFloat16 &&
+tyloi::tensor::DenseTensor moe_geglu_split_cuda(tyloi::tensor::DenseTensor gate_up) {
+    if (!(gate_up.is_cuda() && gate_up.is_contiguous() && gate_up.scalar_type() == tyloi::tensor::kFloat16 &&
           gate_up.dim() >= 2))
         throw std::runtime_error("gate_up must be contiguous CUDA float16 [..., 2 * width]");
     if (!(gate_up.size(-1) > 0 && gate_up.size(-1) % 2 == 0))
@@ -228,15 +224,17 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     return output;
 }
 
-::tyloi::DenseTensor moe_apply_expert_scale_cuda(::tyloi::DenseTensor weights, ::tyloi::DenseTensor ids,
-                                                 ::tyloi::DenseTensor scales) {
-    if (!(weights.is_cuda() && weights.is_contiguous() && weights.scalar_type() == ::tyloi::kFloat32 &&
+tyloi::tensor::DenseTensor moe_apply_expert_scale_cuda(tyloi::tensor::DenseTensor weights,
+                                                       tyloi::tensor::DenseTensor ids,
+                                                       tyloi::tensor::DenseTensor scales) {
+    if (!(weights.is_cuda() && weights.is_contiguous() && weights.scalar_type() == tyloi::tensor::kFloat32 &&
           weights.dim() == 2))
         throw std::runtime_error("weights must be contiguous CUDA float32 [tokens, routes]");
-    if (!(ids.is_cuda() && ids.is_contiguous() && ids.scalar_type() == ::tyloi::kInt32 &&
+    if (!(ids.is_cuda() && ids.is_contiguous() && ids.scalar_type() == tyloi::tensor::kInt32 &&
           ids.sizes() == weights.sizes()))
         throw std::runtime_error("ids must be contiguous CUDA int32 with the same shape as weights");
-    if (!(scales.is_cuda() && scales.is_contiguous() && scales.scalar_type() == ::tyloi::kFloat32 && scales.dim() == 1))
+    if (!(scales.is_cuda() && scales.is_contiguous() && scales.scalar_type() == tyloi::tensor::kFloat32 &&
+          scales.dim() == 1))
         throw std::runtime_error("scales must be contiguous CUDA float32 [experts]");
     check_same_device(weights, ids, "ids");
     check_same_device(weights, scales, "scales");
@@ -249,15 +247,18 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     return weights;
 }
 
-::tyloi::DenseTensor moe_add_shared_gate_cuda(::tyloi::DenseTensor routed, ::tyloi::DenseTensor shared,
-                                              ::tyloi::DenseTensor gate_logits) {
-    if (!(routed.is_cuda() && routed.is_contiguous() && routed.scalar_type() == ::tyloi::kFloat16 && routed.dim() == 2))
+tyloi::tensor::DenseTensor moe_add_shared_gate_cuda(tyloi::tensor::DenseTensor routed,
+                                                    tyloi::tensor::DenseTensor shared,
+                                                    tyloi::tensor::DenseTensor gate_logits) {
+    if (!(routed.is_cuda() && routed.is_contiguous() && routed.scalar_type() == tyloi::tensor::kFloat16 &&
+          routed.dim() == 2))
         throw std::runtime_error("routed must be contiguous CUDA float16 [tokens, width]");
-    if (!(shared.is_cuda() && shared.is_contiguous() && shared.scalar_type() == ::tyloi::kFloat16 &&
+    if (!(shared.is_cuda() && shared.is_contiguous() && shared.scalar_type() == tyloi::tensor::kFloat16 &&
           shared.sizes() == routed.sizes()))
         throw std::runtime_error("shared must match routed as contiguous CUDA float16");
-    if (!(gate_logits.is_cuda() && gate_logits.is_contiguous() && gate_logits.scalar_type() == ::tyloi::kFloat32 &&
-          gate_logits.dim() == 2 && gate_logits.size(0) == routed.size(0) && gate_logits.size(1) == 1))
+    if (!(gate_logits.is_cuda() && gate_logits.is_contiguous() &&
+          gate_logits.scalar_type() == tyloi::tensor::kFloat32 && gate_logits.dim() == 2 &&
+          gate_logits.size(0) == routed.size(0) && gate_logits.size(1) == 1))
         throw std::runtime_error("gate_logits must be contiguous CUDA float32 [tokens, 1]");
     check_same_device(routed, shared, "shared");
     check_same_device(routed, gate_logits, "gate_logits");
@@ -270,20 +271,22 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     return output;
 }
 
-::tyloi::DenseTensor moe_weighted_reduce_shared_gate_cuda(::tyloi::DenseTensor pair_output,
-                                                          ::tyloi::DenseTensor weights, ::tyloi::DenseTensor shared,
-                                                          ::tyloi::DenseTensor gate_logits) {
-    if (!(pair_output.is_cuda() && pair_output.is_contiguous() && pair_output.scalar_type() == ::tyloi::kFloat16 &&
-          pair_output.dim() == 3))
+tyloi::tensor::DenseTensor moe_weighted_reduce_shared_gate_cuda(tyloi::tensor::DenseTensor pair_output,
+                                                                tyloi::tensor::DenseTensor weights,
+                                                                tyloi::tensor::DenseTensor shared,
+                                                                tyloi::tensor::DenseTensor gate_logits) {
+    if (!(pair_output.is_cuda() && pair_output.is_contiguous() &&
+          pair_output.scalar_type() == tyloi::tensor::kFloat16 && pair_output.dim() == 3))
         throw std::runtime_error("pair_output must be contiguous CUDA float16 [tokens, routes, width]");
-    if (!(weights.is_cuda() && weights.is_contiguous() && weights.scalar_type() == ::tyloi::kFloat32 &&
+    if (!(weights.is_cuda() && weights.is_contiguous() && weights.scalar_type() == tyloi::tensor::kFloat32 &&
           weights.dim() == 2 && pair_output.size(0) == weights.size(0) && pair_output.size(1) == weights.size(1)))
         throw std::runtime_error("weights must match pair_output as contiguous CUDA float32 [tokens, routes]");
-    if (!(shared.is_cuda() && shared.is_contiguous() && shared.scalar_type() == ::tyloi::kFloat16 &&
+    if (!(shared.is_cuda() && shared.is_contiguous() && shared.scalar_type() == tyloi::tensor::kFloat16 &&
           shared.dim() == 2 && shared.size(0) == pair_output.size(0) && shared.size(1) == pair_output.size(2)))
         throw std::runtime_error("shared must be contiguous CUDA float16 [tokens, width]");
-    if (!(gate_logits.is_cuda() && gate_logits.is_contiguous() && gate_logits.scalar_type() == ::tyloi::kFloat32 &&
-          gate_logits.dim() == 2 && gate_logits.size(0) == pair_output.size(0) && gate_logits.size(1) == 1))
+    if (!(gate_logits.is_cuda() && gate_logits.is_contiguous() &&
+          gate_logits.scalar_type() == tyloi::tensor::kFloat32 && gate_logits.dim() == 2 &&
+          gate_logits.size(0) == pair_output.size(0) && gate_logits.size(1) == 1))
         throw std::runtime_error("gate_logits must be contiguous CUDA float32 [tokens, 1]");
     check_same_device(pair_output, weights, "weights");
     check_same_device(pair_output, shared, "shared");
@@ -300,13 +303,14 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
 }
 
 namespace {
-void build_expert_map(const ::tyloi::DenseTensor& ids, int experts, int tile_m, ::tyloi::DenseTensor& counts,
-                      ::tyloi::DenseTensor& cursors, ::tyloi::DenseTensor& ids_dst, ::tyloi::DenseTensor& expert_bounds,
-                      ::tyloi::DenseTensor& tile_bounds, ::tyloi::DenseTensor& tile_experts, cudaStream_t stream,
-                      ::tyloi::DenseTensor* secondary_tile_bounds = nullptr,
-                      ::tyloi::DenseTensor* secondary_tile_experts = nullptr, int secondary_tile_m = 0,
-                      ::tyloi::DenseTensor* tertiary_tile_bounds = nullptr,
-                      ::tyloi::DenseTensor* tertiary_tile_experts = nullptr, int tertiary_tile_m = 0) {
+void build_expert_map(const tyloi::tensor::DenseTensor& ids, int experts, int tile_m,
+                      tyloi::tensor::DenseTensor& counts, tyloi::tensor::DenseTensor& cursors,
+                      tyloi::tensor::DenseTensor& ids_dst, tyloi::tensor::DenseTensor& expert_bounds,
+                      tyloi::tensor::DenseTensor& tile_bounds, tyloi::tensor::DenseTensor& tile_experts,
+                      cudaStream_t stream, tyloi::tensor::DenseTensor* secondary_tile_bounds = nullptr,
+                      tyloi::tensor::DenseTensor* secondary_tile_experts = nullptr, int secondary_tile_m = 0,
+                      tyloi::tensor::DenseTensor* tertiary_tile_bounds = nullptr,
+                      tyloi::tensor::DenseTensor* tertiary_tile_experts = nullptr, int tertiary_tile_m = 0) {
     const int pairs = static_cast<int>(ids.numel());
     const bool has_secondary = secondary_tile_bounds != nullptr;
     const bool has_tertiary = tertiary_tile_bounds != nullptr;
@@ -318,38 +322,41 @@ void build_expert_map(const ::tyloi::DenseTensor& ids, int experts, int tile_m, 
         throw std::runtime_error("tertiary tile bounds and experts must be provided together");
     if (!(!has_tertiary || tertiary_tile_m > 0))
         throw std::runtime_error("tertiary_tile_m must be positive");
-    if (!(counts.is_cuda() && counts.is_contiguous() && counts.scalar_type() == ::tyloi::kInt32 &&
+    if (!(counts.is_cuda() && counts.is_contiguous() && counts.scalar_type() == tyloi::tensor::kInt32 &&
           counts.numel() >= experts))
         throw std::runtime_error("counts workspace is too small");
-    if (!(cursors.is_cuda() && cursors.is_contiguous() && cursors.scalar_type() == ::tyloi::kInt32 &&
+    if (!(cursors.is_cuda() && cursors.is_contiguous() && cursors.scalar_type() == tyloi::tensor::kInt32 &&
           cursors.numel() >= experts))
         throw std::runtime_error("cursors workspace is too small");
-    if (!(ids_dst.is_cuda() && ids_dst.is_contiguous() && ids_dst.scalar_type() == ::tyloi::kInt32 &&
+    if (!(ids_dst.is_cuda() && ids_dst.is_contiguous() && ids_dst.scalar_type() == tyloi::tensor::kInt32 &&
           ids_dst.numel() >= pairs))
         throw std::runtime_error("ids_dst workspace is too small");
-    if (!(expert_bounds.is_cuda() && expert_bounds.is_contiguous() && expert_bounds.scalar_type() == ::tyloi::kInt32 &&
-          expert_bounds.numel() >= experts + 1))
+    if (!(expert_bounds.is_cuda() && expert_bounds.is_contiguous() &&
+          expert_bounds.scalar_type() == tyloi::tensor::kInt32 && expert_bounds.numel() >= experts + 1))
         throw std::runtime_error("expert_bounds workspace is too small");
-    if (!(tile_bounds.is_cuda() && tile_bounds.is_contiguous() && tile_bounds.scalar_type() == ::tyloi::kInt32 &&
+    if (!(tile_bounds.is_cuda() && tile_bounds.is_contiguous() && tile_bounds.scalar_type() == tyloi::tensor::kInt32 &&
           tile_bounds.numel() >= experts + 1))
         throw std::runtime_error("tile_bounds workspace is too small");
-    if (!(tile_experts.is_cuda() && tile_experts.is_contiguous() && tile_experts.scalar_type() == ::tyloi::kInt32 &&
-          tile_experts.numel() >= pairs))
+    if (!(tile_experts.is_cuda() && tile_experts.is_contiguous() &&
+          tile_experts.scalar_type() == tyloi::tensor::kInt32 && tile_experts.numel() >= pairs))
         throw std::runtime_error("tile_experts workspace is too small");
     if (has_secondary) {
         if (!(secondary_tile_bounds->is_cuda() && secondary_tile_bounds->is_contiguous() &&
-              secondary_tile_bounds->scalar_type() == ::tyloi::kInt32 && secondary_tile_bounds->numel() >= experts + 1))
+              secondary_tile_bounds->scalar_type() == tyloi::tensor::kInt32 &&
+              secondary_tile_bounds->numel() >= experts + 1))
             throw std::runtime_error("secondary tile_bounds workspace is too small");
         if (!(secondary_tile_experts->is_cuda() && secondary_tile_experts->is_contiguous() &&
-              secondary_tile_experts->scalar_type() == ::tyloi::kInt32 && secondary_tile_experts->numel() >= pairs))
+              secondary_tile_experts->scalar_type() == tyloi::tensor::kInt32 &&
+              secondary_tile_experts->numel() >= pairs))
             throw std::runtime_error("secondary tile_experts workspace is too small");
     }
     if (has_tertiary) {
         if (!(tertiary_tile_bounds->is_cuda() && tertiary_tile_bounds->is_contiguous() &&
-              tertiary_tile_bounds->scalar_type() == ::tyloi::kInt32 && tertiary_tile_bounds->numel() >= experts + 1))
+              tertiary_tile_bounds->scalar_type() == tyloi::tensor::kInt32 &&
+              tertiary_tile_bounds->numel() >= experts + 1))
             throw std::runtime_error("tertiary tile_bounds workspace is too small");
         if (!(tertiary_tile_experts->is_cuda() && tertiary_tile_experts->is_contiguous() &&
-              tertiary_tile_experts->scalar_type() == ::tyloi::kInt32 && tertiary_tile_experts->numel() >= pairs))
+              tertiary_tile_experts->scalar_type() == tyloi::tensor::kInt32 && tertiary_tile_experts->numel() >= pairs))
             throw std::runtime_error("tertiary tile_experts workspace is too small");
     }
     check_same_device(ids, counts, "counts");
@@ -392,9 +399,9 @@ void build_expert_map(const ::tyloi::DenseTensor& ids, int experts, int tile_m, 
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 } // namespace
-std::vector<::tyloi::DenseTensor> moe_build_expert_map_cuda(::tyloi::DenseTensor ids, int64_t n_experts,
-                                                            int64_t tile_m) {
-    if (!(ids.is_cuda() && ids.is_contiguous() && ids.scalar_type() == ::tyloi::kInt32 && ids.dim() == 2))
+std::vector<tyloi::tensor::DenseTensor> moe_build_expert_map_cuda(tyloi::tensor::DenseTensor ids, int64_t n_experts,
+                                                                  int64_t tile_m) {
+    if (!(ids.is_cuda() && ids.is_contiguous() && ids.scalar_type() == tyloi::tensor::kInt32 && ids.dim() == 2))
         throw std::runtime_error("ids must be contiguous CUDA int32 [tokens, routes]");
     if (!(n_experts > 0 && n_experts <= 4096))
         throw std::runtime_error("n_experts must be in [1, 4096]");
@@ -414,10 +421,10 @@ std::vector<::tyloi::DenseTensor> moe_build_expert_map_cuda(::tyloi::DenseTensor
                      tile_experts, stream);
     return {ids_dst, expert_bounds, tile_bounds, tile_experts, counts};
 }
-std::vector<::tyloi::DenseTensor> moe_build_expert_maps_cuda(::tyloi::DenseTensor ids, int64_t n_experts,
-                                                             int64_t tile_m, int64_t secondary_tile_m,
-                                                             int64_t tertiary_tile_m) {
-    if (!(ids.is_cuda() && ids.is_contiguous() && ids.scalar_type() == ::tyloi::kInt32 && ids.dim() == 2))
+std::vector<tyloi::tensor::DenseTensor> moe_build_expert_maps_cuda(tyloi::tensor::DenseTensor ids, int64_t n_experts,
+                                                                   int64_t tile_m, int64_t secondary_tile_m,
+                                                                   int64_t tertiary_tile_m) {
+    if (!(ids.is_cuda() && ids.is_contiguous() && ids.scalar_type() == tyloi::tensor::kInt32 && ids.dim() == 2))
         throw std::runtime_error("ids must be contiguous CUDA int32 [tokens, routes]");
     if (!(n_experts > 0 && n_experts <= 4096))
         throw std::runtime_error("n_experts must be in [1, 4096]");
@@ -437,8 +444,8 @@ std::vector<::tyloi::DenseTensor> moe_build_expert_maps_cuda(::tyloi::DenseTenso
     auto secondary_tile_bounds = ::tyloi::cuda::empty({experts + 1}, options);
     auto secondary_tile_experts = ::tyloi::cuda::empty({pairs}, options);
     const bool has_tertiary = tertiary_tile_m > 0;
-    ::tyloi::DenseTensor tertiary_tile_bounds;
-    ::tyloi::DenseTensor tertiary_tile_experts;
+    tyloi::tensor::DenseTensor tertiary_tile_bounds;
+    tyloi::tensor::DenseTensor tertiary_tile_experts;
     if (has_tertiary) {
         tertiary_tile_bounds = ::tyloi::cuda::empty({experts + 1}, options);
         tertiary_tile_experts = ::tyloi::cuda::empty({pairs}, options);
@@ -448,8 +455,8 @@ std::vector<::tyloi::DenseTensor> moe_build_expert_maps_cuda(::tyloi::DenseTenso
                      tile_experts, stream, &secondary_tile_bounds, &secondary_tile_experts,
                      static_cast<int>(secondary_tile_m), has_tertiary ? &tertiary_tile_bounds : nullptr,
                      has_tertiary ? &tertiary_tile_experts : nullptr, static_cast<int>(tertiary_tile_m));
-    std::vector<::tyloi::DenseTensor> result{ids_dst, expert_bounds,         tile_bounds,           tile_experts,
-                                             counts,  secondary_tile_bounds, secondary_tile_experts};
+    std::vector<tyloi::tensor::DenseTensor> result{ids_dst, expert_bounds,         tile_bounds,           tile_experts,
+                                                   counts,  secondary_tile_bounds, secondary_tile_experts};
     if (has_tertiary) {
         result.push_back(tertiary_tile_bounds);
         result.push_back(tertiary_tile_experts);

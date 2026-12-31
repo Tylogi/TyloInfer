@@ -5,7 +5,7 @@
 #include "engine/backends/metal/native/encoded.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 #endif
 #include "engine/backends/metal/native/kernel.h"
 #include "mlx_tensor.h"
@@ -13,12 +13,10 @@
 #include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 
 #include <algorithm>
 #include <cmath>
 #include <chrono>
-#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -56,8 +54,8 @@ int detail::dflash2_history_columns(int window, std::span<const int> positions) 
 std::optional<detail::DFlash2Tiles> detail::dflash2_tiles(std::span<const int> positions) {
     // A full ring and eight proposal tokens need at most 65 tiles.
     // The reduction visits up to three tiles per SIMD lane.
-    if (positions.empty() || positions.size() > 8 || mlx_metal_nax_disabled() || std::getenv("MLX_SDPA_BLOCKS") ||
-        !metal_supports_nax() || !metal_threadgroup_supported(128, 14 * 1024))
+    if (positions.empty() || positions.size() > 8 || !metal_supports_nax() ||
+        !metal_threadgroup_supported(128, 14 * 1024))
         return std::nullopt;
     const auto [first, last] = std::minmax_element(positions.begin(), positions.end());
     if (*first < 0)
@@ -517,7 +515,7 @@ if (thread_index_in_threadgroup == 0u) for (uint row = steps; row < stride; ++ro
 }
 
 struct Loader {
-    tyloi::Safetensors store;
+    tyloi::weights::Safetensors store;
     std::size_t bytes = 0;
     std::vector<array> allocations;
     std::string fingerprint;
@@ -525,7 +523,7 @@ struct Loader {
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
         std::ifstream config(directory / "config.json", std::ios::binary);
         const std::string bytes{std::istreambuf_iterator<char>{config}, std::istreambuf_iterator<char>{}};
-        fingerprint = tyloi::cache::block_hash_hex(tyloi::cache::sha256(bytes));
+        fingerprint = tyloi::io::sha256_hex(tyloi::io::sha256(bytes));
 #endif
     }
     array dense(const std::string& name, const Shape& shape, bool retain = true) {
@@ -538,7 +536,7 @@ struct Loader {
         store.read(record.location.shard, record.location.offset,
                    reinterpret_cast<std::byte*>(value.data<std::uint8_t>()), std::size_t(metadata.nbytes));
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-        fingerprint += tyloi::cache::block_hash_hex(tyloi::cache::sha256(value.data<std::uint8_t>(), metadata.nbytes));
+        fingerprint += tyloi::io::sha256_hex(tyloi::io::sha256(value.data<std::uint8_t>(), metadata.nbytes));
 #endif
         if (retain) {
             bytes += value.nbytes();
@@ -601,7 +599,7 @@ MlxDFlash2Config MlxDFlash2Config::load(const std::filesystem::path& directory) 
     std::ifstream input(directory / "config.json");
     if (!input)
         throw std::invalid_argument("DFlash2 config is unavailable");
-    const auto json = tyloi::Metadata::parse(std::string(std::istreambuf_iterator<char>(input), {}));
+    const auto json = tyloi::weights::Metadata::parse(std::string(std::istreambuf_iterator<char>(input), {}));
     const auto& d = json.at("dflash_config");
     MlxDFlash2Config c;
     c.hidden = json.at("hidden_size").get<decltype(c.hidden)>();
@@ -664,7 +662,7 @@ struct MlxDFlash2::Impl {
         bytes = loader.bytes;
         allocations = std::move(loader.allocations);
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-        prefix_key = "dflash2-ring:" + tyloi::cache::block_hash_hex(tyloi::cache::sha256(loader.fingerprint));
+        prefix_key = "dflash2-ring:" + tyloi::io::sha256_hex(tyloi::io::sha256(loader.fingerprint));
 #endif
     }
     void validate_context(const MlxDFlash2Context& context) const {
@@ -694,7 +692,7 @@ void MlxDFlash2::track_weights() const {
         tyloi::weights::observe_weight(tyloi::metal::tensor(value));
     }
     const auto record = [](const MlxLinear& linear) {
-        tyloi::weights::observe_weight(tyloi::Tensor{std::make_shared<tyloi::encoding::MetalTensor>(
+        tyloi::weights::observe_weight(tensor::Tensor{std::make_shared<tyloi::encoding::MetalTensor>(
             std::make_shared<MlxLinear>(linear), nullptr,
             std::vector<std::int64_t>{linear.output_size(), linear.input_size()})});
     };
@@ -874,7 +872,7 @@ MlxDFlash2::proposal_lattice(std::span<const MlxDFlash2Context* const> contexts,
     const bool direct_ring =
         batch >= 2 && batch <= 8 && c.block_size == 8 && c.window == 2048 &&
         ((c.query_heads == 32 && c.kv_heads == 8) || (batch == 2 && c.query_heads == 16 && c.kv_heads == 2)) &&
-        c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096) && !std::getenv("MLX_SDPA_BLOCKS") &&
+        c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096) &&
         std::all_of(contexts.begin(), contexts.end(), [&](const auto* context) {
             return context && (batch <= 4 ? context->position < c.window : context->position <= 512);
         });
@@ -1217,8 +1215,7 @@ void MlxDFlash2::prepare(const std::function<array(const array&)>& output_head, 
             preparation->add(proposal.confidence);
             if (tree_batch) {
                 if (c.block_size == 8 && c.window == 2048 && c.query_heads == 32 && c.kv_heads == 8 &&
-                    c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096) &&
-                    !std::getenv("MLX_SDPA_BLOCKS")) {
+                    c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096)) {
                     const auto ring = zeros({1, c.kv_heads, 2048, 128}, bfloat16);
                     const std::vector<array> past(8, ring);
                     const auto kv = zeros({8, c.kv_heads, 8, 128}, bfloat16);

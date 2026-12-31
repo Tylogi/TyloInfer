@@ -1,6 +1,5 @@
 #include "engine/models/minicpmo45/duplex.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/ops/sampling/sampler.h"
 #include "engine/backends/cuda/native/tensor/shape.h"
 #include "engine/state/kv/view.h"
@@ -19,9 +18,9 @@
 namespace tyloi::cuda::minicpmo45 {
 namespace {
 using tyloi::models::ForwardOptions;
-using Growth = std::vector<std::pair<Device, std::size_t>>;
+using Growth = std::vector<std::pair<tensor::Device, std::size_t>>;
 
-void add_growth(Growth& growth, Device device, std::size_t bytes) {
+void add_growth(Growth& growth, tensor::Device device, std::size_t bytes) {
     if (!bytes)
         return;
     auto it = std::find_if(growth.begin(), growth.end(), [device](const auto& v) { return v.first == device; });
@@ -34,7 +33,7 @@ void add_growth(Growth& growth, Device device, std::size_t bytes) {
     }
 }
 
-void validate(const text::Model& model, const MfqDuplexSessionParams& parameters) {
+void validate(const text::Model& model, const engine::DuplexSessionParams& parameters) {
     if (parameters.special_ids.size() != 15)
         throw std::invalid_argument("MiniCPM-o duplex requires 15 special token IDs");
     if ((!parameters.greedy && (!std::isfinite(parameters.temperature) || parameters.temperature <= 0.0)) ||
@@ -61,7 +60,7 @@ void validate(const text::Model& model, const MfqDuplexSessionParams& parameters
         throw std::invalid_argument("MiniCPM-o reference Mel geometry is invalid");
 }
 
-void validate(const MfqDuplexStepInput& input) {
+void validate(const engine::DuplexStepInput& input) {
     const bool has_audio = input.audio_frames > 0;
     if (has_audio && input.audio_features.size() != std::size_t(input.audio_frames) * 80)
         throw std::invalid_argument("MiniCPM-o duplex Mel geometry is invalid");
@@ -78,10 +77,10 @@ Duplex::Duplex(const text::Model& model) : model_(model) {
         throw std::invalid_argument("MiniCPM-o duplex components are unavailable");
 }
 
-Growth Duplex::growth(const MfqDuplexSessionParams& params, const ForwardOptions& mode) const {
+Growth Duplex::growth(const engine::DuplexSessionParams& params, const ForwardOptions& mode) const {
     validate(model_, params);
     Growth result;
-    const bool preallocate = cuda::options::kv_vram_preallocated();
+    const bool preallocate = model_.preallocate_kv;
     std::int64_t first = static_cast<std::int64_t>(params.system_prefix.size());
     if (!first && params.reference_audio_frames > 0)
         first = std::max<std::int64_t>(1, (std::int64_t(params.reference_audio_frames) + 1) / 10);
@@ -98,14 +97,14 @@ Growth Duplex::growth(const MfqDuplexSessionParams& params, const ForwardOptions
                                   : (attention.sliding ? attention.attention_window
                                                        : (mode.kv_capacity > 0 ? std::max(first, mode.kv_capacity)
                                                                                : attention.max_position_embeddings));
-        add_growth(result, Device(layer.cpu ? kCPU : kCUDA, layer.cpu ? 0 : layer.device),
+        add_growth(result, tensor::Device(layer.cpu ? tensor::kCPU : tensor::kCUDA, layer.cpu ? 0 : layer.device),
                    tyloi::state::kv_bytes(1, attention.kv_heads, capacity, attention.attention_head_dim,
-                                          attention.sliding, kBFloat16, attention.kv_quantization));
+                                          attention.sliding, tensor::kBFloat16, attention.kv_quantization));
     }
     return result;
 }
 
-Growth Duplex::growth(const MfqDuplexStepInput& input, const ForwardOptions& mode) const {
+Growth Duplex::growth(const engine::DuplexStepInput& input, const ForwardOptions& mode) const {
     validate(input);
     if (!session_)
         throw std::runtime_error("MiniCPM-o duplex session is not prepared");
@@ -120,9 +119,9 @@ Growth Duplex::growth(const MfqDuplexStepInput& input, const ForwardOptions& mod
         const auto capacity = attention.sliding ? attention.attention_window
                                                 : (mode.kv_capacity > 0 ? std::max(end, mode.kv_capacity)
                                                                         : attention.max_position_embeddings);
-        add_growth(result, Device(layer.cpu ? kCPU : kCUDA, layer.cpu ? 0 : layer.device),
+        add_growth(result, tensor::Device(layer.cpu ? tensor::kCPU : tensor::kCUDA, layer.cpu ? 0 : layer.device),
                    tyloi::state::kv_bytes(1, attention.kv_heads, capacity, attention.attention_head_dim,
-                                          attention.sliding, kBFloat16, attention.kv_quantization));
+                                          attention.sliding, tensor::kBFloat16, attention.kv_quantization));
     }
     if (input.audio_frames > 0) {
         if (input.audio_prefix_extra_frames < 0 || input.audio_suffix_extra_frames < 0)
@@ -147,9 +146,9 @@ Growth Duplex::growth(const MfqDuplexStepInput& input, const ForwardOptions& mod
                 cache && past ? cuda::native_ops_detail::promote(cache.scalar_type(), incoming_dtype) : incoming_dtype;
             const auto rows = static_cast<std::size_t>(past + tokens);
             const auto width = static_cast<std::size_t>(attention.heads * attention.head_dim);
-            if (width && rows > std::numeric_limits<std::size_t>::max() / width / scalar_size(dtype) / 2)
+            if (width && rows > std::numeric_limits<std::size_t>::max() / width / tensor::scalar_size(dtype) / 2)
                 throw std::overflow_error("MiniCPM audio cache growth overflow");
-            add_growth(result, model_.audio->conv2_weight.device(), rows * width * scalar_size(dtype) * 2);
+            add_growth(result, model_.audio->conv2_weight.device(), rows * width * tensor::scalar_size(dtype) * 2);
         }
     }
     if (!input.force_listen) {
@@ -161,15 +160,15 @@ Growth Duplex::growth(const MfqDuplexStepInput& input, const ForwardOptions& mod
                 continue;
             const auto capacity = mode.kv_capacity > 0 ? std::max(state.tts_state.position + tokens, mode.kv_capacity)
                                                        : attention.max_position_embeddings;
-            add_growth(result, Device(kCUDA, tts.device),
+            add_growth(result, tensor::Device(tensor::kCUDA, tts.device),
                        tyloi::state::kv_bytes(1, attention.kv_heads, capacity, attention.attention_head_dim, false,
-                                              kFloat16, attention.kv_quantization));
+                                              tensor::kFloat16, attention.kv_quantization));
         }
     }
     return result;
 }
 
-void Duplex::start(const MfqDuplexSessionParams& parameters, const ForwardOptions& mode) {
+void Duplex::start(const engine::DuplexSessionParams& parameters, const ForwardOptions& mode) {
     validate(model_, parameters);
     auto policy = Executor::current_ffn();
     policy.independent |= model_.info().separate_projections;
@@ -177,8 +176,8 @@ void Duplex::start(const MfqDuplexSessionParams& parameters, const ForwardOption
     MfqCudaGuard guard(model_.primary);
     cuda::manual_seed(static_cast<int64_t>(parameters.seed));
     mfq_cuda_manual_seed_all(parameters.seed);
-    auto ids =
-        MiniCPMO45DuplexSpecialIds::from_tensor(cuda::tensor(parameters.special_ids, TensorOptions().dtype(kInt64)));
+    auto ids = MiniCPMO45DuplexSpecialIds::from_tensor(
+        cuda::tensor(parameters.special_ids, tensor::TensorOptions().dtype(tensor::kInt64)));
     if (session_)
         mfq_cuda_synchronize();
     session_.reset();
@@ -197,7 +196,7 @@ void Duplex::start(const MfqDuplexSessionParams& parameters, const ForwardOption
     prepare();
     mfq_cuda_synchronize();
 }
-MfqDuplexStepResult Duplex::step(const MfqDuplexStepInput& input, const ForwardOptions& mode) {
+engine::DuplexStepResult Duplex::step(const engine::DuplexStepInput& input, const ForwardOptions& mode) {
     validate(input);
     StepInput value;
     value.audio_prefix_extra_frames = input.audio_prefix_extra_frames;
@@ -206,10 +205,10 @@ MfqDuplexStepResult Duplex::step(const MfqDuplexStepInput& input, const ForwardO
     value.force_listen = input.force_listen;
     value.force_speak = input.force_speak;
     if (input.audio_frames > 0)
-        value.audio_features =
-            cuda::tensor(input.audio_features, TensorOptions().dtype(kFloat32)).reshape({1, 80, input.audio_frames});
+        value.audio_features = cuda::tensor(input.audio_features, tensor::TensorOptions().dtype(tensor::kFloat32))
+                                   .reshape({1, 80, input.audio_frames});
     if (!input.text_tokens.empty())
-        value.text_ids = cuda::tensor(input.text_tokens, TensorOptions().dtype(kInt64))
+        value.text_ids = cuda::tensor(input.text_tokens, tensor::TensorOptions().dtype(tensor::kInt64))
                              .reshape({1, static_cast<int64_t>(input.text_tokens.size())});
     return step(std::move(value), mode).result;
 }
@@ -267,12 +266,13 @@ void Duplex::stop() {
     mfq_cuda_synchronize();
 }
 void Duplex::prepare() {
-    const auto ids = [](const std::vector<int64_t>& values) -> Tensor {
-        return values.empty() ? Tensor{} : Tensor(cuda::tensor(values, TensorOptions().dtype(kInt64)));
+    const auto ids = [](const std::vector<int64_t>& values) -> tensor::Tensor {
+        return values.empty() ? tensor::Tensor{}
+                              : tensor::Tensor(cuda::tensor(values, tensor::TensorOptions().dtype(tensor::kInt64)));
     };
-    Tensor reference;
+    tensor::Tensor reference;
     if (!parameters_->reference_audio_features.empty())
-        reference = cuda::tensor(parameters_->reference_audio_features, TensorOptions().dtype(kFloat32))
+        reference = cuda::tensor(parameters_->reference_audio_features, tensor::TensorOptions().dtype(tensor::kFloat32))
                         .reshape({1, 80, parameters_->reference_audio_frames});
     session_->prepare(ids(parameters_->system_prefix), reference, ids(parameters_->system_suffix));
 }

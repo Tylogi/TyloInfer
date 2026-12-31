@@ -6,11 +6,6 @@
 # excluded from the source lists until they gain MFMA or direct-path
 # implementations.
 
-if(NOT TARGET mfq-runtime-communication)
-    message(FATAL_ERROR
-        "The HIP runtime requires TYLOINFER_BUILD_RUNTIME_COMMUNICATION=ON")
-endif()
-
 enable_language(HIP)
 
 set(TYLOINFER_HIP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -24,9 +19,6 @@ find_package(hip REQUIRED CONFIG
 find_package(hipblas REQUIRED CONFIG
     HINTS "${ROCM_PATH}" "$ENV{ROCM_PATH}" /opt/rocm)
 find_package(Threads REQUIRED)
-
-    add_library(mfq-hip-storage INTERFACE)
-    add_library(mfq::hip-storage ALIAS mfq-hip-storage)
 
 add_library(mfq-hip-core STATIC
     ${TYLOINFER_HIP_ROOT}/src/mfq_cuda_context.hip
@@ -77,7 +69,6 @@ set(TYLOINFER_HIP_KERNEL_SOURCES
     ${TYLOINFER_HIP_KERNEL_ROOT}/tq_moe.hip
     ${TYLOINFER_HIP_KERNEL_ROOT}/tq_projection.hip
     ${TYLOINFER_HIP_KERNEL_ROOT}/tq_prefill.hip
-    ${TYLOINFER_HIP_KERNEL_ROOT}/tq_q8.hip
     ${TYLOINFER_HIP_KERNEL_ROOT}/tq_input_gate.hip
     ${TYLOINFER_HIP_KERNEL_ROOT}/acc.hip
     ${TYLOINFER_HIP_KERNEL_ROOT}/activation.hip
@@ -135,13 +126,6 @@ target_link_libraries(mfq-hip-native-kernels
     PUBLIC mfq-hip-core
     PRIVATE mfq-core mfq-ggml-device-headers
 )
-# nvq_matmul's heavily templated tile kernels take ~25 minutes at -O3 for
-# gfx942 with negligible runtime difference on the memory-bound decode path;
-# compile it at -O2 (the later flag wins over the config -O3).
-set_source_files_properties(
-    ${TYLOINFER_HIP_KERNEL_ROOT}/nvq_matmul.hip
-    PROPERTIES COMPILE_OPTIONS "-O2"
-)
 set_target_properties(mfq-hip-native-kernels PROPERTIES
     HIP_STANDARD 20
     HIP_STANDARD_REQUIRED ON
@@ -149,190 +133,7 @@ set_target_properties(mfq-hip-native-kernels PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
-find_package(OpenMP QUIET)
-
-function(mfq_configure_hip_backend_target target)
-        target_include_directories(${target} PRIVATE
-        ${TYLOINFER_REPOSITORY_ROOT}
-        ${PROJECT_SOURCE_DIR}
-        ${TYLOINFER_HIP_ROOT}
-        ${TYLOINFER_HIP_ROOT}/include
-        ${TYLOINFER_HIP_ROOT}/ops/common/include
-        ${TYLOINFER_HIP_ROOT}/ops/tq/include
-        ${TYLOINFER_HIP_ROOT}/ops/mfq/include
-        ${TYLOINFER_HIP_ROOT}/storage
-        ${TYLOINFER_HIP_KERNEL_ROOT}
-    )
-    target_link_libraries(${target} PRIVATE
-        mfq-core
-        mfq-cpu-ops
-        mfq-json
-        mfq-ggml-device-headers
-    )
-    target_compile_features(${target} PRIVATE cxx_std_20)
-    target_compile_definitions(${target} PRIVATE __HIP_PLATFORM_AMD__=1)
-    if(OpenMP_CXX_FOUND)
-        target_link_libraries(${target} PRIVATE OpenMP::OpenMP_CXX)
-    endif()
-endfunction()
-
-function(mfq_configure_hip_runtime_target target)
-    mfq_configure_hip_backend_target(${target})
-    target_include_directories(${target} PRIVATE
-        ${TYLOINFER_HIP_ROOT}/models
-        ${TYLOINFER_HIP_ROOT}/commands
-        ${TYLOINFER_HIP_ROOT}/engine
-    )
-    target_link_libraries(${target} PRIVATE mfq-models mfq-engine)
-endfunction()
-
-set(TYLOINFER_HIP_MODEL_SOURCES
-    ${TYLOINFER_HIP_ROOT}/models/deepseek_v4/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/nemotron_h/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/deepseek_v41/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/deepseek_v41/engram.cpp
-    ${TYLOINFER_HIP_ROOT}/models/deepseek_v41/prefill.cpp
-    ${TYLOINFER_HIP_ROOT}/models/deepseek_v41/vision.cpp
-    ${TYLOINFER_HIP_ROOT}/models/deepseek_v41/session.cpp
-    ${TYLOINFER_HIP_ROOT}/models/deepseek_v41/dspark.cpp
-    ${TYLOINFER_HIP_ROOT}/models/qwen4_exp/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/glm5_next/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/gemma4/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/glm_dsa/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/minicpmo45/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/minicpmo45/components.cpp
-    ${TYLOINFER_HIP_ROOT}/models/qwen35/ops.cpp
-    ${TYLOINFER_HIP_ROOT}/models/qwen35/batch_state.cpp
-)
-
-set(TYLOINFER_HIP_TRANSFORMER_SOURCES
-    ${TYLOINFER_HIP_ROOT}/core/causal_model.cpp
-    ${TYLOINFER_HIP_ROOT}/core/decode_graph.cpp
-    ${TYLOINFER_HIP_ROOT}/core/ffn.cpp
-    ${TYLOINFER_HIP_ROOT}/core/full_block.cpp
-    ${TYLOINFER_HIP_ROOT}/core/axial_patch_vision.cpp
-    ${TYLOINFER_HIP_ROOT}/core/kv_cache.cpp
-    ${TYLOINFER_HIP_ROOT}/core/rope.cpp
-)
-
-set(TYLOINFER_HIP_RUNTIME_OP_SOURCES
-    ${TYLOINFER_HIP_ROOT}/ops/common/cuda_execution.cpp
-    ${TYLOINFER_HIP_ROOT}/ops/common/format.cpp
-    ${TYLOINFER_HIP_ROOT}/ops/common/moe_routes.cpp
-    ${TYLOINFER_HIP_ROOT}/ops/common/gated_residual.cpp
-    ${TYLOINFER_HIP_ROOT}/ops/common/mx.cpp
-    ${TYLOINFER_HIP_ROOT}/ops/common/quant_linear.cpp
-    ${TYLOINFER_HIP_ROOT}/ops/tq/tq.cpp
-)
-
-add_library(mfq-hip-ops OBJECT ${TYLOINFER_HIP_RUNTIME_OP_SOURCES})
-mfq_configure_hip_backend_target(mfq-hip-ops)
-target_compile_definitions(mfq-hip-ops PRIVATE
-    TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-set_target_properties(mfq-hip-ops PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-set(TYLOINFER_HIP_LOADING_SOURCES
-    ${TYLOINFER_HIP_ROOT}/storage/load_options.cpp
-    ${TYLOINFER_HIP_ROOT}/storage/model_loader.cpp
-    ${TYLOINFER_HIP_ROOT}/runtime/graph_registry.cpp
-    ${TYLOINFER_HIP_ROOT}/runtime/mfq_cache_api.cpp
-    ${TYLOINFER_HIP_ROOT}/runtime/decode_window.cpp
-    ${TYLOINFER_HIP_ROOT}/storage/weight_loader.cpp
-    ${TYLOINFER_HIP_ROOT}/storage/transformer_loader.cpp
-)
-add_library(mfq-hip-loading OBJECT ${TYLOINFER_HIP_LOADING_SOURCES})
-mfq_configure_hip_runtime_target(mfq-hip-loading)
-target_compile_definitions(mfq-hip-loading PRIVATE
-    TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-set_target_properties(mfq-hip-loading PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-set(TYLOINFER_HIP_INSTANTIATION_SOURCES
-    ${TYLOINFER_HIP_ROOT}/engine/cuda_engine.cpp
-    ${TYLOINFER_HIP_ROOT}/engine/generation.cpp
-    ${TYLOINFER_HIP_ROOT}/storage/text_session_cache.cpp
-    ${TYLOINFER_HIP_ROOT}/storage/qwen4_paged_session.cpp
-    ${TYLOINFER_HIP_ROOT}/storage/deepseek_v41_paged_session.cpp
-    ${TYLOINFER_HIP_ROOT}/engine/mtp.cpp
-    ${TYLOINFER_HIP_ROOT}/engine/cuda_batching.cpp
-    ${TYLOINFER_HIP_ROOT}/commands/cli.cpp
-    ${TYLOINFER_HIP_ROOT}/commands/minicpmo45.cpp
-    ${TYLOINFER_HIP_MODEL_SOURCES}
-    ${TYLOINFER_HIP_TRANSFORMER_SOURCES}
-)
-add_library(mfq-hip-runtime STATIC
-    $<TARGET_OBJECTS:mfq-hip-ops>
-    $<TARGET_OBJECTS:mfq-hip-loading>
-    ${TYLOINFER_HIP_INSTANTIATION_SOURCES}
-)
-add_library(mfq::hip-runtime ALIAS mfq-hip-runtime)
-mfq_configure_hip_runtime_target(mfq-hip-runtime)
-target_link_libraries(mfq-hip-runtime PRIVATE
-    mfq-weight-source
-    hip::host
-    hipblas
-    mfq-hip-core
-    mfq-hip-native-kernels
-    mfq-hip-storage
-)
-target_compile_definitions(mfq-hip-runtime PRIVATE
-    TYLOINFER_NATIVE_CUDA_RUNTIME=1
-    NOMINMAX
-)
-set_target_properties(mfq-hip-runtime PROPERTIES
-    HIP_ARCHITECTURES "${TYLOINFER_HIP_ARCHITECTURES}"
-    POSITION_INDEPENDENT_CODE ON
-)
-
-
-
-add_executable(tyloi-engine
-    ${TYLOINFER_HIP_ROOT}/apps/runtime_main.cpp
-    ${TYLOINFER_HIP_ROOT}/commands/runtime.cpp
-    # Shared host hardware sampler for the one-shot --hardware-json query.
-    ${PROJECT_SOURCE_DIR}/host/hardware.cpp
-)
-target_link_libraries(tyloi-engine PRIVATE
-    mfq-hip-runtime mfq-runtime-communication hip::host mfq-json mfq-host-memory)
-if(WIN32)
-    target_link_libraries(tyloi-engine PRIVATE advapi32)
-endif()
-target_include_directories(tyloi-engine PRIVATE
-    ${TYLOINFER_HIP_ROOT}
-    ${TYLOINFER_HIP_ROOT}/include
-    ${TYLOINFER_HIP_ROOT}/engine
-    ${PROJECT_SOURCE_DIR}
-)
-# __HIP_PLATFORM_AMD__ lets host-only C++ sources include hip_runtime.h.
-target_compile_definitions(tyloi-engine PRIVATE TYLOINFER_CLI_HIP=1 __HIP_PLATFORM_AMD__=1)
-target_compile_features(tyloi-engine PRIVATE cxx_std_20)
-set_target_properties(tyloi-engine PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
-)
-
 if(BUILD_TESTING)
-    add_executable(mfq-hip-decode-test ${TYLOINFER_HIP_ROOT}/tests/decode_hotspots_test.cpp)
-    mfq_configure_hip_backend_target(mfq-hip-decode-test)
-    target_compile_definitions(mfq-hip-decode-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    target_compile_features(mfq-hip-decode-test PRIVATE cxx_std_20)
-    target_link_libraries(mfq-hip-decode-test PRIVATE
-        mfq-hip-runtime mfq-hip-native-kernels mfq-hip-core mfq-core)
-    add_test(NAME mfq-hip-decode-test COMMAND mfq-hip-decode-test)
-    set_tests_properties(mfq-hip-decode-test PROPERTIES SKIP_RETURN_CODE 77)
-
-    add_executable(mfq-hip-tq-test ${TYLOINFER_HIP_ROOT}/tests/tq_projection_test.cpp)
-    mfq_configure_hip_backend_target(mfq-hip-tq-test)
-    target_compile_definitions(mfq-hip-tq-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    target_compile_features(mfq-hip-tq-test PRIVATE cxx_std_20)
-    target_link_libraries(mfq-hip-tq-test PRIVATE
-        mfq-hip-runtime mfq-hip-native-kernels mfq-hip-core mfq-core)
-    set(TYLOINFER_HIP_TQ_FIXTURES
-        ${TYLOINFER_HIP_ROOT}/tests/fixtures/hip-tq-native-subgroup.bin
-        ${TYLOINFER_HIP_ROOT}/tests/fixtures/hip-tq-native-short-groups.bin
-        ${TYLOINFER_HIP_ROOT}/tests/fixtures/hip-tq-native-columns.bin)
-    add_test(NAME mfq-hip-tq-test COMMAND mfq-hip-tq-test ${TYLOINFER_HIP_TQ_FIXTURES})
-    set_tests_properties(mfq-hip-tq-test PROPERTIES
-        REQUIRED_FILES "${TYLOINFER_HIP_TQ_FIXTURES}" SKIP_RETURN_CODE 77)
-
     # The CUDA backend's test sources compile directly as HIP translation
     # units: hipcc accepts <<<>>> launches, and tests/cuda_compat maps the
     # cuda_* runtime API names onto hip.
@@ -345,7 +146,6 @@ if(BUILD_TESTING)
         ${TYLOINFER_HIP_ROOT}/ops/common/include
         ${TYLOINFER_HIP_ROOT}/ops/tq/include
         ${TYLOINFER_HIP_ROOT}/ops/mfq/include
-        ${TYLOINFER_HIP_ROOT}/storage
         ${TYLOINFER_HIP_KERNEL_ROOT}
     )
     function(mfq_add_hip_test target source)
@@ -369,8 +169,7 @@ if(BUILD_TESTING)
     target_link_libraries(mfq-hip-context-test PRIVATE mfq-hip-core)
     target_compile_options(mfq-hip-context-test PRIVATE -UNDEBUG)
     add_test(NAME mfq-hip-context-memory-limit-test COMMAND mfq-hip-context-test --memory-limit)
-    set_tests_properties(mfq-hip-context-memory-limit-test PROPERTIES
-        SKIP_RETURN_CODE 77 ENVIRONMENT "TYLOINFER_CUDA_VRAM_LIMIT_GIB=1")
+    set_tests_properties(mfq-hip-context-memory-limit-test PROPERTIES SKIP_RETURN_CODE 77)
 
     mfq_add_hip_test(mfq-hip-wave-test
         ${TYLOINFER_HIP_ROOT}/tests/mfq_hip_wave_test.hip)
@@ -395,43 +194,11 @@ if(BUILD_TESTING)
         ${TYLOINFER_HIP_ROOT}/tests/mfq_native_tensor_cuda_test.cu)
     target_link_libraries(mfq-hip-native-tensor-test PRIVATE mfq-hip-core)
 
-
     mfq_add_hip_test(mfq-hip-paged-kv-test
         ${TYLOINFER_HIP_ROOT}/tests/mfq_paged_kv_test.cu)
     target_link_libraries(mfq-hip-paged-kv-test PRIVATE
         mfq-hip-core mfq-hip-native-kernels)
-endif()
 
-set(TYLOINFER_SYSTEM_RUNTIME_DIR
-    "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}" CACHE PATH
-    "directory containing the host libstdc++ runtime")
-set_property(TARGET tyloi-engine PROPERTY
-    BUILD_RPATH "${TYLOINFER_SYSTEM_RUNTIME_DIR}")
-
-if(BUILD_TESTING)
-    # This bridge contains host code only. Match the runtime's C++ compiler
-    # for the model/template ABI; GPU work is supplied by the linked kernels.
-    set_source_files_properties(${TYLOINFER_HIP_ROOT}/tests/qwen38_flash_next_test.hip
-        PROPERTIES LANGUAGE CXX)
-    add_executable(mfq-hip-flash-next-test ${TYLOINFER_HIP_ROOT}/tests/qwen38_flash_next_test.hip
-        ${TYLOINFER_HIP_ROOT}/tests/quant_kv_check.cpp
-        ${TYLOINFER_HIP_ROOT}/tests/hot_kv_check.cpp
-        ${TYLOINFER_HIP_ROOT}/tests/qwen4_graph_reuse_check.cpp
-        ${TYLOINFER_HIP_ROOT}/tests/qwen4_session_check.cpp
-        ${TYLOINFER_HIP_ROOT}/tests/qwen4_predictor_graph_check.cpp)
-    target_compile_definitions(mfq-hip-flash-next-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    target_include_directories(mfq-hip-flash-next-test PRIVATE ${TYLOINFER_HIP_TEST_INCLUDES}
-        ${PROJECT_SOURCE_DIR} ${TYLOINFER_HIP_ROOT}/models ${TYLOINFER_HIP_ROOT}/runtime)
-    target_compile_features(mfq-hip-flash-next-test PRIVATE cxx_std_20)
-    set_target_properties(mfq-hip-flash-next-test PROPERTIES HIP_STANDARD 20
-        HIP_ARCHITECTURES "${TYLOINFER_HIP_ARCHITECTURES}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/hip-tests")
-    target_link_libraries(mfq-hip-flash-next-test PRIVATE mfq-hip-runtime mfq-hip-native-kernels
-        mfq-hip-core mfq-core mfq-json mfq-formats mfq-model-graph mfq-runtime-communication)
-    add_test(NAME mfq-hip-flash-next COMMAND mfq-hip-flash-next-test)
-    set_tests_properties(mfq-hip-flash-next PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
-endif()
-
-if(BUILD_TESTING)
     mfq_add_hip_test(mfq-hip-recurrent-mixer-test ${TYLOINFER_HIP_ROOT}/tests/recurrent_mixer_ops_test.hip)
     target_link_libraries(mfq-hip-recurrent-mixer-test PRIVATE mfq-hip-core mfq-hip-native-kernels)
 endif()

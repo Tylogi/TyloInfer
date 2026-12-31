@@ -25,7 +25,7 @@ class CohortPolicy {
     int maximum() const {
         return std::visit([](const auto& policy) { return policy.maximum(); }, policy_);
     }
-    int depth(int limit = kMaximumReportedDraftDepth) const {
+    int depth(int limit = memory::kMaximumReportedDraftDepth) const {
         if (const auto* policy = std::get_if<BatchDepthPolicy>(&policy_))
             return std::min(policy->depth(), std::max(0, limit));
         return std::get<v1::BatchDepthPolicy>(policy_).depth(limit);

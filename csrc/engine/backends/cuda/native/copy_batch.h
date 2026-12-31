@@ -1,9 +1,7 @@
 #pragma once
-#include "env.h"
 #include <cuda_runtime_api.h>
 #include <algorithm>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
@@ -40,12 +38,6 @@ class DmaCopyBatch {
         if (result != cudaSuccess)
             throw std::runtime_error(std::string("CUDA DMA batch: ") + cudaGetErrorString(result));
     }
-    static void trace(const char* stage, std::size_t count) {
-        const auto* enabled = tyloi::cuda::env_lookup("TYLOINFER_TRACE_MOE_DMA_GRAPH");
-        if (enabled && enabled[0] == '1')
-            std::fprintf(stderr, "dma_graph_stage=%s copies=%zu\n", stage, count);
-    }
-
   public:
     explicit DmaCopyBatch(cudaStream_t stream) : stream_(stream) {}
     ~DmaCopyBatch() {
@@ -67,15 +59,12 @@ class DmaCopyBatch {
         for (std::size_t count = 1; count <= maximum_count;
              count = count == maximum_count ? maximum_count + 1 : std::min(count * 2, maximum_count)) {
             auto fresh = std::make_unique<Entry>();
-            trace("create", count);
             checked(cudaGraphCreate(&fresh->graph, 0));
             fresh->nodes.resize(count);
             fresh->active = count;
-            trace("add_nodes", count);
             for (std::size_t i = 0; i < count; ++i)
                 checked(cudaGraphAddMemcpyNode1D(&fresh->nodes[i], fresh->graph, nullptr, 0, destination, source, 1,
                                                  cudaMemcpyHostToDevice));
-            trace("instantiate", count);
             checked(cudaGraphInstantiate(&fresh->execution, fresh->graph, 0));
             checked(cudaGraphUpload(fresh->execution, stream_));
             checked(cudaGraphLaunch(fresh->execution, stream_));
@@ -93,24 +82,20 @@ class DmaCopyBatch {
         auto found = std::find_if(cache_.begin(), cache_.end(),
                                   [&](const auto& entry) { return entry->nodes.size() >= copies.size(); });
         if (found == cache_.end()) {
-            trace("ordinary", copies.size());
             submitted_ = true;
             for (const auto& copy : copies)
                 checked(cudaMemcpyAsync(copy.destination, copy.source, copy.bytes, cudaMemcpyHostToDevice, stream_));
             return false;
         }
         auto* entry = found->get();
-        trace("update", copies.size());
         for (std::size_t i = 0; i < copies.size(); ++i)
             checked(cudaGraphExecMemcpyNodeSetParams1D(entry->execution, entry->nodes[i], copies[i].destination,
                                                        copies[i].source, copies[i].bytes, cudaMemcpyHostToDevice));
         for (std::size_t i = std::min(entry->active, copies.size()); i < std::max(entry->active, copies.size()); ++i)
             checked(cudaGraphNodeSetEnabled(entry->execution, entry->nodes[i], i < copies.size() ? 1u : 0u));
         entry->active = copies.size();
-        trace("launch", copies.size());
         submitted_ = true;
         checked(cudaGraphLaunch(entry->execution, stream_));
-        trace("submitted", copies.size());
         return true;
     }
 };

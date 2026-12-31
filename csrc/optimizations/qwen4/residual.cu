@@ -6,7 +6,6 @@
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/residual/residual_prepare.cuh"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
 
@@ -17,7 +16,7 @@ bool residual_prepare_input_cuda(const float* residual, const void* branch, bool
                                  cudaStream_t stream) {
     tyloi::cuda::gguf::residual_detail::launch_residual_input<true>(
         residual, branch, half_branch, injection, half_injection, norm, tokens, hidden, streams, eps, updated,
-        normalized, native_q8, stream, dependent_enabled());
+        normalized, native_q8, stream, true);
     return true;
 }
 namespace {
@@ -245,15 +244,6 @@ bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, 
         launch_dependent(kernel, dim3(unsigned((hidden - 1) / rows + 1), unsigned(tokens / M)),
                          dim3(32, M > 8 ? Streams : 2), 0, stream, static_cast<const std::uint8_t*>(weight), stride,
                          hidden, rank, static_cast<const block_q8_1*>(activation), normalized, output);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream,
-                                                M > 8 ? "qwen4_package_gr_fragment_tile"
-                                                : M <= 4 && rank == PrefetchRank
-                                                    ? "qwen4_package_gr_prepared_prefetched"
-                                                    : "qwen4_package_gr_mix",
-                                                reinterpret_cast<const void*>(kernel),
-                                                "M=" + std::to_string(tokens) + " streams=" + std::to_string(Streams) +
-                                                    " rank=" + std::to_string(rank));
     };
     const auto dispatch = [&]<int M>() {
         if (streams == 1)
@@ -309,9 +299,6 @@ bool residual_activate_mix_q8_half_cuda(const void* weight, std::uint64_t stride
                          static_cast<const __half*>(down), static_cast<const __half*>(injection),
                          static_cast<const __half*>(normalized), static_cast<__half*>(output),
                          static_cast<__half*>(gate));
-        if (cuda::dispatch_trace::enabled())
-            cuda::dispatch_trace::record(stream, "qwen4_package_gr_half_mix", reinterpret_cast<const void*>(kernel),
-                                         "M=" + std::to_string(M) + " streams=" + std::to_string(Streams));
         return true;
     };
     const auto dispatch = [&]<int M>() {
@@ -366,12 +353,6 @@ bool launch_activate_mix_q8(const void* weight, std::uint64_t stride, int hidden
         launch_dependent(kernel, unsigned((hidden - 1) / warps + 1), dim3(32, warps), std::size_t(bytes), stream,
                          static_cast<const std::uint8_t*>(weight), stride, hidden, rank, down, injection, normalized,
                          output, gate);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream,
-                M <= 4 && rank == PrefetchRank ? "qwen4_package_gr_mix_prefetched" : "qwen4_package_gr_activate_mix",
-                reinterpret_cast<const void*>(kernel),
-                "M=" + std::to_string(M) + " streams=" + std::to_string(Streams) + " rank=" + std::to_string(rank));
         return true;
     };
     const auto dispatch = [&]<int M>() {

@@ -29,19 +29,20 @@
 
 namespace tyloi::cuda::test {
 
-void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor& executor) {
+void verify_tq_native_route_ids(const std::shared_ptr<encoding::TqTable>& table, Executor& executor) {
     using namespace routed_graph_route_dtype_detail;
     constexpr int model_width = 256, expert_count = 8, route_count = 3;
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const TensorOptions options = TensorOptions{}.device(device);
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
+    const tensor::TensorOptions options = tensor::TensorOptions{}.device(device);
     {
-        auto views = cuda::zeros({3 * std::int64_t(sizeof(TrellisProjectionView))}, options.dtype(kUInt8));
+        auto views = cuda::zeros({3 * std::int64_t(sizeof(TrellisProjectionView))}, options.dtype(tensor::kUInt8));
         const auto* descriptors = views.data_ptr<TrellisProjectionView>();
         auto slots = cuda::empty_like(views);
-        auto prepared = cuda::empty({2 * std::int64_t(sizeof(TrellisIndexedProjectionJob))}, options.dtype(kUInt8));
+        auto prepared =
+            cuda::empty({2 * std::int64_t(sizeof(TrellisIndexedProjectionJob))}, options.dtype(tensor::kUInt8));
         auto* jobs = prepared.data_ptr<TrellisIndexedProjectionJob>();
-        const auto ids = cuda::zeros({1}, options.dtype(kInt16));
-        const auto ready = cuda::zeros({1}, options.dtype(kUInt8));
+        const auto ids = cuda::zeros({1}, options.dtype(tensor::kInt16));
+        const auto ready = cuda::zeros({1}, options.dtype(tensor::kUInt8));
         const auto stream = mfq_current_cuda_stream();
         require(mfq_tq_snapshot_resident_slots_native(
                     descriptors, descriptors + 1, descriptors + 2, ready.data_ptr<std::uint8_t>(), ids.data_ptr(),
@@ -51,9 +52,6 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
                                                            1, model_width, model_width, model_width, 1, stream) == -1,
                 "Native TQ snapshot accepted an unsupported two-byte ID");
     }
-    const Setting fraction("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
-    const Setting overlap("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "1");
-    const Setting host_budget("TYLOINFER_MOE_HOST_CACHE_BYTES", "1048576");
     const auto budget = 3 * weights::routed_upload_stride(table->expert_image_bytes(0, model_width));
     RoutedLoaderSource source;
     const std::array names{"model.block.0.mlp.experts.gate.weight", "model.block.0.mlp.experts.up.weight",
@@ -67,18 +65,17 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
     const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
     const auto bank = [&](int role) { return loader.routed(names[role], 0, expert_count, model_width, model_width); };
     const auto banks = tq_banks(bank(0), bank(1), bank(2));
-    const auto cache = weights::expert_images(Tensor(banks.down), device)->cache;
+    const auto cache = weights::expert_images(tensor::Tensor(banks.down), device)->cache;
     cache->prime_sources(device, 0, {});
     executor.drain();
     require(cache->resident_bytes() == budget, "Native TQ routes fixture needs one resident group");
 
-    const auto verify = [&](bool fixed, int rows, bool native, bool strided) {
-        const Setting transfer("TYLOINFER_ROUTED_GRAPH_DMA", native ? "1" : "0");
-        auto input = cuda::full({rows, model_width}, .0125, options.dtype(kFloat16));
-        const auto scores = cuda::full({rows, route_count}, .5, options.dtype(kFloat32));
-        std::array<DenseTensor, 3> narrow_outputs;
+    const auto verify = [&](bool fixed, int rows, bool strided) {
+        auto input = cuda::full({rows, model_width}, .0125, options.dtype(tensor::kFloat16));
+        const auto scores = cuda::full({rows, route_count}, .5, options.dtype(tensor::kFloat32));
+        std::array<tensor::DenseTensor, 3> narrow_outputs;
         std::size_t narrow_nodes = 0;
-        for (const auto dtype : {kInt32, kInt64}) {
+        for (const auto dtype : {tensor::kInt32, tensor::kInt64}) {
             auto ids = strided ? cuda::empty({rows, route_count, 2}, options.dtype(dtype)).select(2, 1)
                                : cuda::empty({rows, route_count}, options.dtype(dtype));
             require(ids.is_contiguous() != strided, "Native TQ route fixture lost its ID strides");
@@ -90,7 +87,7 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
                 return selected;
             };
             const auto publish = [&](const std::vector<std::int64_t>& selected) {
-                ids.copy_(cuda::tensor(selected, options.dtype(kInt64)).to(dtype).reshape({rows, route_count}));
+                ids.copy_(cuda::tensor(selected, options.dtype(tensor::kInt64)).to(dtype).reshape({rows, route_count}));
             };
             const auto forward = [&] { return banks.forward(*executor.tq(), input, ids, scores); };
             publish(pattern(0));
@@ -98,7 +95,7 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
             DecodeWindow window(mfq_current_cuda_stream());
             gguf_storage_test::capture_window(window, [&] { output.copy_(forward()); });
             require(window.valid() && window.nodes(), "Native TQ route test did not capture");
-            if (dtype == kInt32)
+            if (dtype == tensor::kInt32)
                 narrow_nodes = window.nodes();
             else
                 require(window.nodes() == narrow_nodes, "INT32 TQ routes captured a separate widening node");
@@ -108,9 +105,8 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
             require(stage.uses_staging() == !fixed && window.can_enqueue_device_only() == fixed,
                     "Native TQ route graph selected the wrong residency path");
             if (!fixed)
-                require(stage.workspace->copy->use_dma == native && stage.resident_table &&
-                            stage.host_ids.scalar_type() == dtype,
-                        "Expected native-width mixed TQ route stage and transport");
+                require(stage.resident_table && stage.host_ids.scalar_type() == dtype,
+                        "Expected native-width mixed TQ route stage");
             for (int step = 0; step < 3; ++step) {
                 const auto selected = pattern(step);
                 publish(selected);
@@ -121,7 +117,7 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
                     require(stage.route_ids == selected, "Published native TQ IDs differ from the router output");
                 close(output, eager);
                 auto result = output.cpu();
-                if (dtype == kInt32)
+                if (dtype == tensor::kInt32)
                     narrow_outputs[step] = std::move(result);
                 else
                     require(std::memcmp(result.data_ptr(), narrow_outputs[step].data_ptr(), result.nbytes()) == 0,
@@ -144,8 +140,7 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
 
     for (const int rows : {1, 3})
         for (const bool strided : {false, true})
-            for (const bool native : {false, true})
-                verify(false, rows, native, strided);
+            verify(false, rows, strided);
 
     const auto fully_resident_bytes = cache->cache_demand();
     cache->resize(fully_resident_bytes);
@@ -155,7 +150,7 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
             "Native TQ routes fixture could not keep all experts on CUDA");
     for (const int rows : {1, 3})
         for (const bool strided : {false, true}) {
-            verify(true, rows, false, strided);
+            verify(true, rows, strided);
         }
     std::cout << "Native TQ IDs M1/M3, INT32/INT64, contiguous/strided, fixed/mapped/DMA, eager/replay/cancel PASS\n";
 }

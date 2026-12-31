@@ -14,17 +14,17 @@ namespace {
 
 class ResidualModelSource final : public ModelSource {
     std::shared_ptr<const ModelSource> base_;
-    std::unordered_map<std::string, std::shared_ptr<const RowResidualFile>> residuals_;
+    std::unordered_map<std::string, std::shared_ptr<const weights::RowResidualFile>> residuals_;
     std::vector<std::filesystem::path> paths_;
 
   public:
     explicit ResidualModelSource(const std::filesystem::path& path) {
-        const auto document = source::parse_json(source::read_text(path), path);
+        const auto document = weights::parse_json(weights::read_text(path), path);
         if (document.value("format", std::string{}) != "tyloinfer-row-residual-v1")
             throw std::invalid_argument("unsupported residual model manifest");
         if (!document.contains("base") || !document.at("base").is_string())
             throw std::invalid_argument("row residual manifest has no base model");
-        const auto base = path.parent_path() / path_from_utf8(document.at("base").get<std::string>());
+        const auto base = path.parent_path() / io::path_from_utf8(document.at("base").get<std::string>());
         if (base.extension() == ".json")
             throw std::invalid_argument("residual manifests cannot reference another manifest");
         base_ = open_model_source(base);
@@ -38,13 +38,14 @@ class ResidualModelSource final : public ModelSource {
                 name = gguf_name(name);
             }
             const auto* tensor = base_->find_tensor(name);
-            if (!tensor || !tensor->shape || tensor->shape->size() < 2 || !tyloi::gguf::is_quantized(tensor->dtype)) {
+            if (!tensor || !tensor->shape || tensor->shape->size() < 2 ||
+                !encoding::ggml::is_quantized(tensor->dtype)) {
                 throw std::invalid_argument("residual target must be an existing GGUF weight tensor: " + item_name);
             }
             if (!item_value.is_string())
                 throw std::invalid_argument("residual target path must be a string: " + item_name);
-            const auto residual_path = path.parent_path() / path_from_utf8(item_value.get<std::string>());
-            auto residual = std::make_shared<RowResidualFile>(residual_path);
+            const auto residual_path = path.parent_path() / io::path_from_utf8(item_value.get<std::string>());
+            auto residual = std::make_shared<weights::RowResidualFile>(residual_path);
             std::uint64_t rows = 1;
             for (std::size_t index = 0; index + 1 < tensor->shape->size(); ++index) {
                 const auto extent = tensor->shape->at(index);
@@ -68,9 +69,11 @@ class ResidualModelSource final : public ModelSource {
     std::string_view architecture() const noexcept override { return base_->architecture(); }
     TensorLayout tensor_layout() const noexcept override { return base_->tensor_layout(); }
     const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return base_->metadata(); }
-    const HadamardTransforms* hadamard_transforms() const noexcept override { return base_->hadamard_transforms(); }
-    const std::vector<TensorMetadata>& tensors() const noexcept override { return base_->tensors(); }
-    const TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const weights::HadamardTransforms* hadamard_transforms() const noexcept override {
+        return base_->hadamard_transforms();
+    }
+    const std::vector<weights::TensorMetadata>& tensors() const noexcept override { return base_->tensors(); }
+    const weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         return base_->find_tensor(name);
     }
     void read_range_into(std::string_view name, std::uint64_t offset, std::byte* destination,
@@ -78,13 +81,13 @@ class ResidualModelSource final : public ModelSource {
         base_->read_range_into(name, offset, destination, size);
     }
     void drop_file_cache() const noexcept override { base_->drop_file_cache(); }
-    FileReadStats file_read_stats() const noexcept override { return base_->file_read_stats(); }
+    io::FileReadStats file_read_stats() const noexcept override { return base_->file_read_stats(); }
     bool supports_parallel_tensor_reads() const noexcept override { return base_->supports_parallel_tensor_reads(); }
-    std::optional<TensorFileRange> tensor_file_range(std::string_view name) const override {
+    std::optional<weights::TensorFileRange> tensor_file_range(std::string_view name) const override {
         return base_->tensor_file_range(name);
     }
-    std::optional<TensorFileRange> tensor_file_range_at(std::string_view name, std::uint64_t offset,
-                                                        std::size_t size) const override {
+    std::optional<weights::TensorFileRange> tensor_file_range_at(std::string_view name, std::uint64_t offset,
+                                                                 std::size_t size) const override {
         return base_->tensor_file_range_at(name, offset, size);
     }
     TensorReader tensor_reader(std::string_view name) const override { return base_->tensor_reader(name); }
@@ -101,7 +104,7 @@ class ResidualModelSource final : public ModelSource {
     bool has_asset(std::string_view name) const noexcept override { return base_->has_asset(name); }
     std::vector<std::byte> read_asset(std::string_view name) const override { return base_->read_asset(name); }
     std::optional<ModelGraph> model_graph() const override { return base_->model_graph(); }
-    std::shared_ptr<const RowResidualFile> row_residual(std::string_view name) const override {
+    std::shared_ptr<const weights::RowResidualFile> row_residual(std::string_view name) const override {
         const auto found = residuals_.find(std::string(name));
         return found == residuals_.end() ? nullptr : found->second;
     }

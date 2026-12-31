@@ -210,11 +210,6 @@ std::vector<tb::Tensor> gdn_decode_window_cuda(const tb::Tensor& qkv,const tb::T
  const auto launch=[&](auto q,auto g,auto o) {
   using Qkv=decltype(q);using Gate=decltype(g);using Output=decltype(o);
   const auto kernel=gdn_decode_window_kernel<Qkv,Gate,Output>;
-  static bool reported=false;
-  if(!reported && std::getenv("TYLOINFER_GDN_PROBE_RESOURCES")) {
-   hipFuncAttributes a;TYLOINFER_CUDA_CHECK(hipFuncGetAttributes(&a,reinterpret_cast<const void*>(kernel)));reported=true;
-   std::fprintf(stderr,"gdn_register_resources registers=%d local=%zu shared=%zu\n",a.numRegs,a.localSizeBytes,a.sharedSizeBytes);
-  }
   hipLaunchKernelGGL((gdn_decode_window_kernel<Qkv,Gate,Output>),dim3(nv),dim3(256),0,mfq_current_cuda_stream(),qkv.data_ptr<Qkv>(),gate.data_ptr<Gate>(),alpha.data_ptr<Gate>(),beta.data_ptr<Gate>(),
    conv.data_ptr<float>(),state.data_ptr<float>(),weights.data_ptr<float>(),bias.data_ptr<float>(),a_log.data_ptr<float>(),norm.data_ptr<float>(),
    output.data_ptr<Output>(),next_conv.data_ptr<float>(),nk,nv,tokens,weights.dim()==3?0:1,transposed,silu,float(conv_eps),norm_eps,

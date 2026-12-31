@@ -30,7 +30,7 @@ struct DecodeGraphs {
     struct Cell {
         explicit Cell(cudaStream_t stream) : window(stream) {}
 
-        Tensor ids, positions, lengths;
+        tensor::Tensor ids, positions, lengths;
         models::Decoded output;
         std::vector<Checkpoint> checkpoints;
         std::unique_ptr<cuda::RecordedGdnReplayBatch> replay;
@@ -44,7 +44,7 @@ struct DecodeGraphs {
     cuda::StreamHandle stream;
     const std::int64_t extent;
     std::shared_ptr<cuda::GraphPoolLease> pool;
-    std::vector<DenseTensor> replay_workspace;
+    std::vector<tensor::DenseTensor> replay_workspace;
     std::map<Key, std::unique_ptr<Cell>> cells;
     Cell* active = nullptr;
 };
@@ -65,7 +65,7 @@ std::int64_t capacity(const Model& model, const State& state) {
             if (!cache || attention.sliding || !cuda::supports_contiguous_kv_graph(*cache, model.device) ||
                 cache->batch != state.batch || cache->heads != attention.kv_heads ||
                 cache->head_dim != attention.attention_head_dim ||
-                cache->dtype != (attention.official_bf16 ? kBFloat16 : kFloat16) ||
+                cache->dtype != (attention.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16) ||
                 cache->quantization != attention.kv_quantization)
                 return 0;
             limit = std::min(limit, cache->physical_key.size(2));
@@ -106,7 +106,7 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
         state->decode_position_delta != 0 || metadata.num_experts || !device.is_cuda() ||
         forward.primary != device.index || forward.trace || !input.ids || input.ids.device() != device ||
         input.ids.dim() != 2 || input.ids.size(0) != 1 ||
-        (input.ids.scalar_type() != kInt32 && input.ids.scalar_type() != kInt64) || input.embeddings ||
+        (input.ids.scalar_type() != tensor::kInt32 && input.ids.scalar_type() != tensor::kInt64) || input.embeddings ||
         input.positions || input.cache_positions || input.lengths || input.image_mask || input.trace || input.suffix ||
         input.kv_length || input.attention_parts || (rope.sections && rope.sections.numel()) ||
         !mfq_cuda_graph_capture_supported())
@@ -139,19 +139,19 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
         const auto tensors = state->graph_state();
         for (const auto* tensor : tensors)
             bytes = engine::prefill_budget_add(bytes, tensor->nbytes());
-        std::vector<std::pair<Device, std::size_t>> growth{{device, bytes}};
+        std::vector<std::pair<tensor::Device, std::size_t>> growth{{device, bytes}};
         co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
         if (!graphs->pool)
             graphs->pool = cuda::GraphPoolLease::acquire(cuda::default_context(device.index), stream.stream());
         slot = std::make_unique<DecodeGraphs::Cell>(stream.stream());
-        const auto opts = TensorOptions().device(device).dtype(kInt64);
+        const auto opts = tensor::TensorOptions().device(device).dtype(tensor::kInt64);
         slot->ids = slot->window.buffer({1, tokens}, opts);
         slot->positions = slot->window.buffer({tokens}, opts);
         slot->lengths = slot->window.buffer({1}, opts);
     }
 
     auto& cell = *slot;
-    ops::copy_into(cell.ids, ops::cast(input.ids, kInt64));
+    ops::copy_into(cell.ids, ops::cast(input.ids, tensor::kInt64));
     ops::copy_into(cell.positions, ops::arange(start, end, device));
     ops::fill(cell.lengths, end);
 
@@ -164,8 +164,8 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
         packet.kv_length = extent;
         packet.attention_parts = ::decode_graph_attention_parts(extent, cuda::AttentionScratch::kMaxParts);
         struct Saved {
-            Tensor* live;
-            Tensor copy;
+            tensor::Tensor* live;
+            tensor::Tensor copy;
         };
         std::vector<Saved> saved;
         for (auto* tensor : state->graph_state())
@@ -192,7 +192,7 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
                         auto ids = ops::reshape(ops::sample_greedy(ops::contiguous(rows)), {tokens});
                         if (options.readout == models::DecodeOptions::Readout::verification) {
                             auto draft = ops::reshape(ops::slice(cell.ids, 1, 1, tokens), {tokens - 1});
-                            const std::array<Tensor, 2> packet{draft, ids};
+                            const std::array<tensor::Tensor, 2> packet{draft, ids};
                             ids = ops::cat(packet, 0);
                         }
                         cell.output.ids = std::move(ids);
@@ -253,7 +253,7 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
         }
         state->cache_pos = end;
         graphs->active = &cell;
-        result.raw = input.raw_hidden ? ops::clone(result.raw) : Tensor{};
+        result.raw = input.raw_hidden ? ops::clone(result.raw) : tensor::Tensor{};
         result.initialized = capture;
     } catch (...) {
         if (state->speculating())

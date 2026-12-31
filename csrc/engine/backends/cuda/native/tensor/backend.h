@@ -1,5 +1,4 @@
 #pragma once
-#include "env.h"
 #include "engine/tensor/tensor.h"
 
 #include <cublas_v2.h>
@@ -27,9 +26,9 @@
 
 using mfq_half = __half;
 using mfq_bfloat16 = __nv_bfloat16;
-inline constexpr auto mfq_float8_e4m3fn = ::tyloi::kFloat8E4M3FN;
-inline constexpr auto mfq_dispatch_half = ::tyloi::ScalarType::float16;
-inline constexpr auto mfq_dispatch_bfloat16 = ::tyloi::ScalarType::bfloat16;
+inline constexpr auto mfq_float8_e4m3fn = tyloi::tensor::kFloat8E4M3FN;
+inline constexpr auto mfq_dispatch_half = tyloi::tensor::ScalarType::float16;
+inline constexpr auto mfq_dispatch_bfloat16 = tyloi::tensor::ScalarType::bfloat16;
 
 inline cudaStream_t mfq_current_cuda_stream() { return ::tyloi::cuda::current_stream().stream(); }
 
@@ -67,15 +66,15 @@ template <typename... Values> [[noreturn]] inline void mfq_runtime_check_failed(
 #define TYLOINFER_DISPATCH_FLOATING_TYPES_AND_HALF(TYPE, NAME, ...)                                                    \
     ([&]() {                                                                                                           \
         switch (TYPE) {                                                                                                \
-        case ::tyloi::ScalarType::float64: {                                                                           \
+        case tyloi::tensor::ScalarType::float64: {                                                                     \
             using scalar_t = double;                                                                                   \
             return (__VA_ARGS__)();                                                                                    \
         }                                                                                                              \
-        case ::tyloi::ScalarType::float32: {                                                                           \
+        case tyloi::tensor::ScalarType::float32: {                                                                     \
             using scalar_t = float;                                                                                    \
             return (__VA_ARGS__)();                                                                                    \
         }                                                                                                              \
-        case ::tyloi::ScalarType::float16: {                                                                           \
+        case tyloi::tensor::ScalarType::float16: {                                                                     \
             using scalar_t = __half;                                                                                   \
             return (__VA_ARGS__)();                                                                                    \
         }                                                                                                              \
@@ -87,19 +86,19 @@ template <typename... Values> [[noreturn]] inline void mfq_runtime_check_failed(
 #define TYLOINFER_DISPATCH_FLOATING_TYPES_AND2(TYPE1, TYPE2, TYPE, NAME, ...)                                          \
     ([&]() {                                                                                                           \
         switch (TYPE) {                                                                                                \
-        case ::tyloi::ScalarType::float64: {                                                                           \
+        case tyloi::tensor::ScalarType::float64: {                                                                     \
             using scalar_t = double;                                                                                   \
             return (__VA_ARGS__)();                                                                                    \
         }                                                                                                              \
-        case ::tyloi::ScalarType::float32: {                                                                           \
+        case tyloi::tensor::ScalarType::float32: {                                                                     \
             using scalar_t = float;                                                                                    \
             return (__VA_ARGS__)();                                                                                    \
         }                                                                                                              \
-        case ::tyloi::ScalarType::float16: {                                                                           \
+        case tyloi::tensor::ScalarType::float16: {                                                                     \
             using scalar_t = __half;                                                                                   \
             return (__VA_ARGS__)();                                                                                    \
         }                                                                                                              \
-        case ::tyloi::ScalarType::bfloat16: {                                                                          \
+        case tyloi::tensor::ScalarType::bfloat16: {                                                                    \
             using scalar_t = __nv_bfloat16;                                                                            \
             return (__VA_ARGS__)();                                                                                    \
         }                                                                                                              \
@@ -111,7 +110,7 @@ template <typename... Values> [[noreturn]] inline void mfq_runtime_check_failed(
 class MfqCudaGuard final {
   public:
     explicit MfqCudaGuard(int device) : guard_(device) {}
-    explicit MfqCudaGuard(const ::tyloi::Device& device) : guard_(device.index) {}
+    explicit MfqCudaGuard(const tyloi::tensor::Device& device) : guard_(device.index) {}
 
   private:
     ::tyloi::cuda::DeviceGuard guard_;
@@ -145,11 +144,11 @@ inline bool mfq_cuda_graph_capture_supported() {
     return ::tyloi::cuda::default_context(mfq_current_cuda_device())->supports_async_allocations();
 }
 
-inline void mfq_cuda_record_stream(const ::tyloi::TensorImpl& tensor, const MfqCudaStream& stream) {
+inline void mfq_cuda_record_stream(const tyloi::tensor::TensorImpl& tensor, const MfqCudaStream& stream) {
     tensor.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
 }
 
-inline void mfq_cuda_record_stream(const ::tyloi::Tensor& tensor, const MfqCudaStream& stream) {
+inline void mfq_cuda_record_stream(const tyloi::tensor::Tensor& tensor, const MfqCudaStream& stream) {
     tensor.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
 }
 
@@ -191,7 +190,7 @@ inline void mfq_set_num_threads(int count) {
 
 template <typename Function>
 void mfq_parallel_for(std::int64_t begin, std::int64_t end, std::int64_t grain, Function&& function) {
-    ::tyloi::host_parallel_for(begin, end, grain, mfq_get_num_threads(), std::forward<Function>(function));
+    ::tyloi::memory::host_parallel_for(begin, end, grain, mfq_get_num_threads(), std::forward<Function>(function));
 }
 
 inline void mfq_disable_tf32_cublas() {
@@ -208,21 +207,23 @@ template <typename Value> using MfqOptional = std::optional<Value>;
 
 inline constexpr std::nullopt_t mfq_nullopt = std::nullopt;
 
-inline ::tyloi::DenseTensor mfq_linear(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight,
-                                       const std::optional<::tyloi::DenseTensor>& bias = std::nullopt) {
+inline tyloi::tensor::DenseTensor mfq_linear(const tyloi::tensor::DenseTensor& input,
+                                             const tyloi::tensor::DenseTensor& weight,
+                                             const std::optional<tyloi::tensor::DenseTensor>& bias = std::nullopt) {
     return ::tyloi::cuda::linear(input, weight, bias);
 }
 
-inline ::tyloi::DenseTensor mfq_linear(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight,
-                                       const ::tyloi::DenseTensor& bias) {
-    return mfq_linear(input, weight, std::optional<::tyloi::DenseTensor>(bias));
+inline tyloi::tensor::DenseTensor mfq_linear(const tyloi::tensor::DenseTensor& input,
+                                             const tyloi::tensor::DenseTensor& weight,
+                                             const tyloi::tensor::DenseTensor& bias) {
+    return mfq_linear(input, weight, std::optional<tyloi::tensor::DenseTensor>(bias));
 }
 
-inline ::tyloi::DenseTensor
-mfq_scaled_dot_product_attention(const ::tyloi::DenseTensor& query, const ::tyloi::DenseTensor& key,
-                                 const ::tyloi::DenseTensor& value, const std::optional<::tyloi::DenseTensor>& mask,
-                                 double dropout, bool causal, const std::optional<double>& scale,
-                                 bool enable_grouped_query_attention) {
+inline tyloi::tensor::DenseTensor
+mfq_scaled_dot_product_attention(const tyloi::tensor::DenseTensor& query, const tyloi::tensor::DenseTensor& key,
+                                 const tyloi::tensor::DenseTensor& value,
+                                 const std::optional<tyloi::tensor::DenseTensor>& mask, double dropout, bool causal,
+                                 const std::optional<double>& scale, bool enable_grouped_query_attention) {
     return ::tyloi::cuda::scaled_dot_product_attention(query, key, value, mask, dropout, causal, scale,
                                                        enable_grouped_query_attention);
 }

@@ -13,22 +13,23 @@ inline constexpr std::size_t kDenseRoutedGatherBudgetBytes = std::size_t(512) <<
 // `input` is [tokens,in] or [tokens,routes,in]; `ids` is [tokens,routes]. The
 // bank keeps its source precision. Each route gathers its whole expert matrix,
 // so tokens run in chunks whose gathered matrices fit `gather_budget_bytes`.
-::tyloi::DenseTensor dense_routed_projection(const ::tyloi::DenseTensor& bank, const ::tyloi::DenseTensor& input,
-                                             const ::tyloi::DenseTensor& ids,
-                                             std::size_t gather_budget_bytes = kDenseRoutedGatherBudgetBytes);
+tyloi::tensor::DenseTensor dense_routed_projection(const tyloi::tensor::DenseTensor& bank,
+                                                   const tyloi::tensor::DenseTensor& input,
+                                                   const tyloi::tensor::DenseTensor& ids,
+                                                   std::size_t gather_budget_bytes = kDenseRoutedGatherBudgetBytes);
 
 namespace tyloi::cuda {
 
 enum class SwiGluExpression { silu_product, sigmoid_product };
 
-::tyloi::DenseTensor expert_activation(tyloi::ops::MlpActivation activation, ::tyloi::DenseTensor gate,
-                                       ::tyloi::DenseTensor up, double limit,
-                                       SwiGluExpression expression = SwiGluExpression::silu_product);
+tensor::DenseTensor expert_activation(tyloi::ops::MlpActivation activation, tensor::DenseTensor gate,
+                                      tensor::DenseTensor up, double limit,
+                                      SwiGluExpression expression = SwiGluExpression::silu_product);
 
 // Read-only projection view; routing, cache leases and branch scheduling stay with the caller.
 struct Mlp {
     QuantLinearGroup gate_up;
-    const ::tyloi::Tensor& down;
+    const tensor::Tensor& down;
     tyloi::ops::MlpActivation activation;
     bool geglu;
     double swiglu_limit;
@@ -39,22 +40,22 @@ struct Mlp {
         bool silu_fusion = true;
     };
 
-    void check(const ::tyloi::DenseTensor& input, int primary) const;
+    void check(const tensor::DenseTensor& input, int primary) const;
     bool parallel() const;
-    ::tyloi::DenseTensor sharded(CudaProfiler& profiler, KlMmqState& mmq, TqExec& tq, Collectives& collectives,
-                                 int primary, bool peer_first, bool reduce_to_primary, bool fp16_reduce,
-                                 ::tyloi::DenseTensor input) const;
-    ::tyloi::DenseTensor forward(const Projector& project, CudaProfiler& profiler, const Options& options,
-                                 ::tyloi::DenseTensor input) const;
-    ::tyloi::DenseTensor bf16(const Projector& project, CudaProfiler& profiler, bool fused,
-                              ::tyloi::DenseTensor input) const;
-    ::tyloi::DenseTensor kld(const Projector& project, CudaProfiler& profiler, KlMmqState& mmq,
-                             ::tyloi::DenseTensor input) const;
-    bool can_fuse(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& residual) const;
-    std::optional<::tyloi::DenseTensor> project_residual(const Projector& project, CudaProfiler& profiler,
-                                                         const ::tyloi::DenseTensor& input,
-                                                         const ::tyloi::DenseTensor& residual) const;
-    ::tyloi::DenseTensor fused(CudaProfiler& profiler, ::tyloi::DenseTensor input, ::tyloi::DenseTensor residual) const;
+    tensor::DenseTensor sharded(CudaProfiler& profiler, KlMmqState& mmq, TqExec& tq, Collectives& collectives,
+                                int primary, bool peer_first, bool reduce_to_primary, bool fp16_reduce,
+                                tensor::DenseTensor input) const;
+    tensor::DenseTensor forward(const Projector& project, CudaProfiler& profiler, const Options& options,
+                                tensor::DenseTensor input) const;
+    tensor::DenseTensor bf16(const Projector& project, CudaProfiler& profiler, bool fused,
+                             tensor::DenseTensor input) const;
+    tensor::DenseTensor kld(const Projector& project, CudaProfiler& profiler, KlMmqState& mmq,
+                            tensor::DenseTensor input) const;
+    bool can_fuse(const tensor::DenseTensor& input, const tensor::DenseTensor& residual) const;
+    std::optional<tensor::DenseTensor> project_residual(const Projector& project, CudaProfiler& profiler,
+                                                        const tensor::DenseTensor& input,
+                                                        const tensor::DenseTensor& residual) const;
+    tensor::DenseTensor fused(CudaProfiler& profiler, tensor::DenseTensor input, tensor::DenseTensor residual) const;
 };
 
 } // namespace tyloi::cuda

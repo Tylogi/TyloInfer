@@ -27,15 +27,15 @@
 #include <string>
 #include <vector>
 
-std::vector<tyloi::DenseTensor> linear_conv_qkv_decode_f32_cuda(tyloi::DenseTensor state, tyloi::DenseTensor input,
-                                                                tyloi::DenseTensor weight, tyloi::DenseTensor bias,
-                                                                int64_t key_heads, int64_t value_heads,
-                                                                int64_t key_width, int64_t value_width, double epsilon);
+std::vector<tyloi::tensor::DenseTensor>
+linear_conv_qkv_decode_f32_cuda(tyloi::tensor::DenseTensor state, tyloi::tensor::DenseTensor input,
+                                tyloi::tensor::DenseTensor weight, tyloi::tensor::DenseTensor bias, int64_t key_heads,
+                                int64_t value_heads, int64_t key_width, int64_t value_width, double epsilon);
 
 namespace {
 
 namespace tb = tyloi::cuda;
-using DenseTensor = ::tyloi::DenseTensor;
+using DenseTensor = tyloi::tensor::DenseTensor;
 
 constexpr double kUnboundedLimit = std::numeric_limits<double>::infinity();
 
@@ -89,27 +89,27 @@ std::vector<float> pattern(std::size_t count, float amplitude, float salt) {
     return values;
 }
 
-DenseTensor upload(const std::vector<float>& values, std::initializer_list<std::int64_t> shape) {
-    return tb::tensor(values).reshape(shape).to(tyloi::kCUDA).contiguous();
+tyloi::tensor::DenseTensor upload(const std::vector<float>& values, std::initializer_list<std::int64_t> shape) {
+    return tb::tensor(values).reshape(shape).to(tyloi::tensor::kCUDA).contiguous();
 }
 
-std::vector<float> download(const DenseTensor& tensor) {
-    auto host = tensor.contiguous().to(tyloi::kFloat32).cpu();
+std::vector<float> download(const tyloi::tensor::DenseTensor& tensor) {
+    auto host = tensor.contiguous().to(tyloi::tensor::kFloat32).cpu();
     return std::vector<float>(host.data_ptr<float>(), host.data_ptr<float>() + host.numel());
 }
 
 // Round through the storage dtype so the reference sees exactly the values the
 // kernel reads: storage quantization belongs to the caller, not to the op.
 std::vector<float> round_to(const std::vector<float>& values, std::initializer_list<std::int64_t> shape,
-                            tyloi::ScalarType dtype) {
-    if (dtype == tyloi::kFloat32) {
+                            tyloi::tensor::ScalarType dtype) {
+    if (dtype == tyloi::tensor::kFloat32) {
         return values;
     }
     return download(upload(values, shape).to(dtype));
 }
 
-DenseTensor upload_as(const std::vector<float>& values, std::initializer_list<std::int64_t> shape,
-                      tyloi::ScalarType dtype) {
+tyloi::tensor::DenseTensor upload_as(const std::vector<float>& values, std::initializer_list<std::int64_t> shape,
+                                     tyloi::tensor::ScalarType dtype) {
     return upload(values, shape).to(dtype).contiguous();
 }
 
@@ -196,7 +196,7 @@ ScanReference reference_scan(const ScanData& data, const std::vector<double>& in
     return result;
 }
 
-ScanData make_scan_data(const ScanShape& shape, tyloi::ScalarType dtype, float x_scale, float dt_scale) {
+ScanData make_scan_data(const ScanShape& shape, tyloi::tensor::ScalarType dtype, float x_scale, float dt_scale) {
     require(shape.heads % shape.groups == 0, "test head/group mismatch");
     require(shape.state_width % 32 == 0, "test state width must be 32-aligned");
     ScanData data;
@@ -263,18 +263,18 @@ std::vector<float> gather_gate(const std::vector<double>& source, const ScanData
     return values;
 }
 
-DenseTensor upload_parameter(const std::vector<float>& values, int count) {
+tyloi::tensor::DenseTensor upload_parameter(const std::vector<float>& values, int count) {
     return upload(values, {(std::int64_t)count});
 }
 
 struct ScanTensors {
-    DenseTensor x;  // [B,T,H,P]
-    DenseTensor dt; // [B,T,H]
-    DenseTensor b;  // [B,T,G,N]
-    DenseTensor c;  // [B,T,G,N]
+    tyloi::tensor::DenseTensor x;  // [B,T,H,P]
+    tyloi::tensor::DenseTensor dt; // [B,T,H]
+    tyloi::tensor::DenseTensor b;  // [B,T,G,N]
+    tyloi::tensor::DenseTensor c;  // [B,T,G,N]
 };
 
-ScanTensors upload_scan(const ScanData& data, tyloi::ScalarType dtype) {
+ScanTensors upload_scan(const ScanData& data, tyloi::tensor::ScalarType dtype) {
     const ScanShape& shape = data.shape;
     return {upload_as(narrow(data.x), {shape.batches, shape.tokens, shape.heads, shape.columns}, dtype),
             upload_as(narrow(data.dt), {shape.batches, shape.tokens, shape.heads}, dtype),
@@ -283,9 +283,9 @@ ScanTensors upload_scan(const ScanData& data, tyloi::ScalarType dtype) {
 }
 
 struct ScanParameters {
-    DenseTensor dt_bias; // [H] f32
-    DenseTensor a_log;   // [H] f32
-    DenseTensor skip;    // [H] f32
+    tyloi::tensor::DenseTensor dt_bias; // [H] f32
+    tyloi::tensor::DenseTensor a_log;   // [H] f32
+    tyloi::tensor::DenseTensor skip;    // [H] f32
 };
 
 ScanParameters upload_parameters(const ScanData& data) {
@@ -315,7 +315,7 @@ template <class Value> std::vector<Value> step_major(const std::vector<Value>& v
 
 // Compare decode steps with the double reference, including the in-place state
 // evolution and the grouped (G < H) B/C broadcast.
-void check_decode(const ScanShape& shape, tyloi::ScalarType dtype, float x_scale, float dt_scale) {
+void check_decode(const ScanShape& shape, tyloi::tensor::ScalarType dtype, float x_scale, float dt_scale) {
     const ScanData data = make_scan_data(shape, dtype, x_scale, dt_scale);
     const std::vector<float> initial_values = make_state(shape, 0.5f);
     const ScanReference reference = reference_scan(data, widen(initial_values), 0.0, kUnboundedLimit);
@@ -336,7 +336,7 @@ void check_decode(const ScanShape& shape, tyloi::ScalarType dtype, float x_scale
                                                   parameters.skip, 0.0, kUnboundedLimit);
         require(y.sizes().vec() == std::vector<std::int64_t>({shape.batches, shape.heads, shape.columns}),
                 "decode y shape");
-        require(y.scalar_type() == tyloi::kFloat32, "decode y must be f32");
+        require(y.scalar_type() == tyloi::tensor::kFloat32, "decode y must be f32");
         const std::size_t step = (std::size_t)shape.batches * shape.heads * shape.columns;
         close_vector(download(y),
                      std::vector<double>(reference_steps.begin() + (std::size_t)token * step,
@@ -353,7 +353,7 @@ void check_decode(const ScanShape& shape, tyloi::ScalarType dtype, float x_scale
 
 // Prefill must equal the token-by-token recurrence for any T, with and without
 // an initial state, and must return the carried final state.
-void check_prefill(const ScanShape& shape, tyloi::ScalarType dtype, bool with_initial_state) {
+void check_prefill(const ScanShape& shape, tyloi::tensor::ScalarType dtype, bool with_initial_state) {
     const ScanData data = make_scan_data(shape, dtype, 0.9f, 0.7f);
     const std::vector<float> initial_values =
         with_initial_state
@@ -363,8 +363,8 @@ void check_prefill(const ScanShape& shape, tyloi::ScalarType dtype, bool with_in
 
     const ScanTensors inputs = upload_scan(data, dtype);
     const ScanParameters parameters = upload_parameters(data);
-    DenseTensor initial_state;
-    DenseTensor initial_copy;
+    tyloi::tensor::DenseTensor initial_state;
+    tyloi::tensor::DenseTensor initial_copy;
     if (with_initial_state) {
         initial_state = upload(initial_values, {(std::int64_t)shape.batches, (std::int64_t)shape.heads,
                                                 (std::int64_t)shape.columns, (std::int64_t)shape.state_width});
@@ -373,14 +373,14 @@ void check_prefill(const ScanShape& shape, tyloi::ScalarType dtype, bool with_in
     auto result = selective_state_scan_prefill_cuda(inputs.x, inputs.dt, parameters.dt_bias, parameters.a_log, inputs.b,
                                                     inputs.c, parameters.skip, initial_state, 0.0, kUnboundedLimit);
     require(result.size() == 2, "prefill must return y and final_state");
-    const DenseTensor& y = result[0];
-    const DenseTensor& final_state = result[1];
+    const tyloi::tensor::DenseTensor& y = result[0];
+    const tyloi::tensor::DenseTensor& final_state = result[1];
     require(y.sizes().vec() == std::vector<std::int64_t>({shape.batches, shape.tokens, shape.heads, shape.columns}),
             "prefill y shape");
     require(final_state.sizes().vec() ==
                 std::vector<std::int64_t>({shape.batches, shape.heads, shape.columns, shape.state_width}),
             "prefill final state shape");
-    require(y.scalar_type() == tyloi::kFloat32 && final_state.scalar_type() == tyloi::kFloat32,
+    require(y.scalar_type() == tyloi::tensor::kFloat32 && final_state.scalar_type() == tyloi::tensor::kFloat32,
             "prefill outputs must be f32");
     close_vector(download(y), reference.y, 1.0e-5f, 1.0e-4f, "prefill y");
     close_vector(download(final_state), reference.state, 1.0e-5f, 1.0e-4f, "prefill final state");
@@ -390,12 +390,13 @@ void check_prefill(const ScanShape& shape, tyloi::ScalarType dtype, bool with_in
     }
 
     // Same inputs through the decode entry point, token by token.
-    auto state = with_initial_state
-                     ? upload(initial_values, {(std::int64_t)shape.batches, (std::int64_t)shape.heads,
-                                               (std::int64_t)shape.columns, (std::int64_t)shape.state_width})
-                     : tb::zeros({(std::int64_t)shape.batches, (std::int64_t)shape.heads, (std::int64_t)shape.columns,
-                                  (std::int64_t)shape.state_width},
-                                 tyloi::TensorOptions().dtype(tyloi::kFloat32).device(tyloi::kCUDA));
+    auto state =
+        with_initial_state
+            ? upload(initial_values, {(std::int64_t)shape.batches, (std::int64_t)shape.heads,
+                                      (std::int64_t)shape.columns, (std::int64_t)shape.state_width})
+            : tb::zeros({(std::int64_t)shape.batches, (std::int64_t)shape.heads, (std::int64_t)shape.columns,
+                         (std::int64_t)shape.state_width},
+                        tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCUDA));
     std::vector<double> stepwise_y(reference.y.size(), 0.0);
     const std::size_t step = (std::size_t)shape.batches * shape.heads * shape.columns;
     for (int token = 0; token < shape.tokens; ++token) {
@@ -426,9 +427,9 @@ void check_dt_clamp() {
     shape.columns = 3;
     shape.state_width = 32;
     shape.groups = 2;
-    const ScanData data = make_scan_data(shape, tyloi::kFloat32, 1.1f, 6.0f);
+    const ScanData data = make_scan_data(shape, tyloi::tensor::kFloat32, 1.1f, 6.0f);
     const std::vector<float> initial_values = make_state(shape, 0.3f);
-    const ScanTensors inputs = upload_scan(data, tyloi::kFloat32);
+    const ScanTensors inputs = upload_scan(data, tyloi::tensor::kFloat32);
     const ScanParameters parameters = upload_parameters(data);
     auto initial_state = upload(initial_values, {shape.batches, shape.heads, shape.columns, shape.state_width});
 
@@ -499,7 +500,7 @@ std::vector<double> reference_norm_then_gate(const std::vector<double>& x, const
     return output;
 }
 
-void check_gated_norm(tyloi::ScalarType x_dtype, tyloi::ScalarType gate_dtype) {
+void check_gated_norm(tyloi::tensor::ScalarType x_dtype, tyloi::tensor::ScalarType gate_dtype) {
     const int rows = 5, width = 16, group = 4;
     const double eps = 1.0e-6;
     // A 10x amplitude gap between x and the gate is what makes a reversed gate
@@ -522,7 +523,7 @@ void check_gated_norm(tyloi::ScalarType x_dtype, tyloi::ScalarType gate_dtype) {
 
     const std::vector<double> expected =
         reference_gated_norm(widen(rounded_x), widen(rounded_gate), widen(weight_values), rows, width, group, eps);
-    const bool wide_output = x_dtype != tyloi::kFloat32;
+    const bool wide_output = x_dtype != tyloi::tensor::kFloat32;
     close_vector(download(y), expected, wide_output ? 5.0e-3f : 1.0e-5f, wide_output ? 1.0e-2f : 1.0e-4f, "gated norm");
 
     // Reversing the order (normalize first) must be a different function.
@@ -538,7 +539,7 @@ void check_gated_norm(tyloi::ScalarType x_dtype, tyloi::ScalarType gate_dtype) {
 // relu^2
 // ---------------------------------------------------------------------------
 
-void check_relu_squared(tyloi::ScalarType dtype) {
+void check_relu_squared(tyloi::tensor::ScalarType dtype) {
     const std::vector<float> values = {-8.0f, -3.5f, -1.0f, -0.25f, 0.0f, 0.125f, 1.0f, 2.5f, 7.75f, -12.5f, 4.0f};
     const std::int64_t count = (std::int64_t)values.size();
     const std::vector<float> rounded = round_to(values, {count}, dtype);
@@ -551,7 +552,7 @@ void check_relu_squared(tyloi::ScalarType dtype) {
         const double relu = std::max((double)rounded[index], 0.0);
         expected[index] = relu * relu;
     }
-    const bool wide_output = dtype != tyloi::kFloat32;
+    const bool wide_output = dtype != tyloi::tensor::kFloat32;
     close_vector(download(y), expected, wide_output ? 2.0e-2f : 1.0e-6f, wide_output ? 2.0e-2f : 1.0e-6f,
                  "relu_squared");
 }
@@ -560,25 +561,26 @@ void check_rms_input_conversion() {
     int cases = 0;
     for (int rows : {1, 3, 48})
         for (int width : {127, 768, 5120, 8193})
-            for (auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16})
+            for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16})
                 for (double offset : {0., 1.}) {
-                    auto host =
-                        tb::empty({rows, width}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
+                    auto host = tb::empty(
+                        {rows, width},
+                        tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
                     auto wh = tb::empty({width}, host.options());
                     for (int64_t i = 0; i < host.numel(); ++i)
                         host.data_ptr<float>()[i] = i % 17 == 0 ? 1e-7f : std::sin(float(i) * .173f) * 2.f;
                     for (int i = 0; i < width; ++i)
                         wh.data_ptr<float>()[i] = std::cos(float(i) * .31f) * .73f;
-                    auto x = host.to(tyloi::kCUDA, dtype), weight = wh.to(tyloi::kCUDA);
-                    auto expected = rms_norm_offset_cuda(x.to(tyloi::kFloat32), weight, 1e-5, offset).cpu();
+                    auto x = host.to(tyloi::tensor::kCUDA, dtype), weight = wh.to(tyloi::tensor::kCUDA);
+                    auto expected = rms_norm_offset_cuda(x.to(tyloi::tensor::kFloat32), weight, 1e-5, offset).cpu();
                     auto actual = rms_norm_offset_cuda(x, weight, 1e-5, offset).cpu();
-                    require(actual.scalar_type() == tyloi::kFloat32 && actual.sizes() == expected.sizes() &&
+                    require(actual.scalar_type() == tyloi::tensor::kFloat32 && actual.sizes() == expected.sizes() &&
                                 std::memcmp(actual.data_ptr(), expected.data_ptr(), actual.nbytes()) == 0,
                             "RMSNorm input fusion changed FP32 results");
-                    auto dispatched =
-                        tyloi::ops::rms_norm(tyloi::Tensor{x}, tyloi::Tensor{weight}, 1e-5, offset, tyloi::kFloat32)
-                            .dense()
-                            .cpu();
+                    auto dispatched = tyloi::ops::rms_norm(tyloi::tensor::Tensor{x}, tyloi::tensor::Tensor{weight},
+                                                           1e-5, offset, tyloi::tensor::kFloat32)
+                                          .dense()
+                                          .cpu();
                     require(dispatched.sizes() == expected.sizes() &&
                                 std::memcmp(dispatched.data_ptr(), expected.data_ptr(), dispatched.nbytes()) == 0,
                             "public RMSNorm dispatch changed FP32 results");
@@ -589,12 +591,14 @@ void check_rms_input_conversion() {
                     }
                     ++cases;
                 }
-    for (auto dtype : {tyloi::kFloat64, tyloi::kInt16}) {
+    for (auto dtype : {tyloi::tensor::kFloat64, tyloi::tensor::kInt16}) {
         auto x = upload(pattern(3 * 127, 3.f, 1.f), {3, 127}).to(dtype);
         auto weight = upload(pattern(127, .7f, .2f), {127});
-        auto expected = rms_norm_offset_cuda(x.to(tyloi::kFloat32), weight, 1e-5, 1.).cpu();
-        auto actual =
-            tyloi::ops::rms_norm(tyloi::Tensor{x}, tyloi::Tensor{weight}, 1e-5, 1., tyloi::kFloat32).dense().cpu();
+        auto expected = rms_norm_offset_cuda(x.to(tyloi::tensor::kFloat32), weight, 1e-5, 1.).cpu();
+        auto actual = tyloi::ops::rms_norm(tyloi::tensor::Tensor{x}, tyloi::tensor::Tensor{weight}, 1e-5, 1.,
+                                           tyloi::tensor::kFloat32)
+                          .dense()
+                          .cpu();
         require(std::memcmp(actual.data_ptr(), expected.data_ptr(), actual.nbytes()) == 0,
                 "public RMSNorm conversion fallback changed FP32 results");
     }
@@ -606,7 +610,9 @@ void check_residual_input_conversion() {
     for (int rows : {1, 3, 48})
         for (int width : {127, 768, 2048, 2049, 4096, 5120, 8192, 8193})
             for (double offset : {0., 1.}) {
-                auto host = tb::empty({rows, width}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
+                auto host = tb::empty(
+                    {rows, width},
+                    tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
                 auto other = tb::empty_like(host), wh = tb::empty({width}, host.options());
                 for (int64_t i = 0; i < host.numel(); ++i) {
                     host.data_ptr<float>()[i] = std::sin(float(i) * .173f) * 2.f;
@@ -616,17 +622,18 @@ void check_residual_input_conversion() {
                 }
                 for (int i = 0; i < width; ++i)
                     wh.data_ptr<float>()[i] = std::cos(float(i) * .27f) * .73f;
-                auto a = host.to(tyloi::kCUDA, tyloi::kFloat16), b = other.to(tyloi::kCUDA),
-                     weight = wh.to(tyloi::kCUDA);
-                auto expected = acc_rms_norm_f16_cuda(a, b.to(tyloi::kFloat16), weight, 1e-5, offset);
+                auto a = host.to(tyloi::tensor::kCUDA, tyloi::tensor::kFloat16), b = other.to(tyloi::tensor::kCUDA),
+                     weight = wh.to(tyloi::tensor::kCUDA);
+                auto expected = acc_rms_norm_f16_cuda(a, b.to(tyloi::tensor::kFloat16), weight, 1e-5, offset);
                 auto actual = acc_rms_norm_f16_cuda(a, b, weight, 1e-5, offset);
                 for (int output = 0; output < 2; ++output) {
                     auto e = expected[output].cpu(), v = actual[output].cpu();
-                    require(v.scalar_type() == tyloi::kFloat16 && v.sizes() == e.sizes() &&
+                    require(v.scalar_type() == tyloi::tensor::kFloat16 && v.sizes() == e.sizes() &&
                                 std::memcmp(v.data_ptr(), e.data_ptr(), v.nbytes()) == 0,
                             "residual RMSNorm input conversion changed rounding");
                 }
-                auto sums = actual[0].cpu().to(tyloi::kFloat32), norms = actual[1].cpu().to(tyloi::kFloat32);
+                auto sums = actual[0].cpu().to(tyloi::tensor::kFloat32),
+                     norms = actual[1].cpu().to(tyloi::tensor::kFloat32);
                 for (int row = 0; row < rows; ++row) {
                     double squared = 0.;
                     for (int i = 0; i < width; ++i) {
@@ -668,7 +675,7 @@ void check_f32_convolution_decode() {
                         auto q = conv.narrow(2, 0, nk * width).contiguous().reshape({batch, nk, 1, width});
                         auto k = conv.narrow(2, nk * width, nk * width).contiguous().reshape({batch, nk, 1, width});
                         auto v = conv.narrow(2, 2 * nk * width, nv * dv).contiguous().reshape({batch, nv, 1, dv});
-                        auto expected = std::vector<DenseTensor>{
+                        auto expected = std::vector<tyloi::tensor::DenseTensor>{
                             l2_norm_cuda(q.reshape({-1, width}), 1e-6).reshape_as(q),
                             l2_norm_cuda(k.reshape({-1, width}), 1e-6).reshape_as(k), v, expected_state};
                         auto actual =
@@ -684,7 +691,7 @@ void check_f32_convolution_decode() {
     std::cout << "Unified F32 convolution/QK normalization decode: " << cases << " exact cases PASS\n";
 }
 
-void check_packed_convolution_prefill(int batch, int tokens, int width, tyloi::ScalarType dtype, bool scaled) {
+void check_packed_convolution_prefill(int batch, int tokens, int width, tyloi::tensor::ScalarType dtype, bool scaled) {
     constexpr int nk = 2, nv = 6, taps = 4;
     const int channels = (2 * nk + nv) * width;
     const auto input_state = upload(pattern(batch * (taps - 1) * channels, .1f, 1.f), {batch, taps - 1, channels});
@@ -702,9 +709,9 @@ void check_packed_convolution_prefill(int batch, int tokens, int width, tyloi::S
     tyloi::ops::ScaledProjection product;
     auto reference_input = projected;
     if (scaled) {
-        auto values = projected.to(tyloi::kFloat16).contiguous().reshape({batch * tokens, channels});
-        auto restored = values.to(tyloi::kCPU, tyloi::kFloat32).contiguous();
-        const auto options = tyloi::TensorOptions{}.device(tyloi::kCPU).dtype(tyloi::kInt32);
+        auto values = projected.to(tyloi::tensor::kFloat16).contiguous().reshape({batch * tokens, channels});
+        auto restored = values.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
+        const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt32);
         auto rows = tb::empty({batch * tokens}, options);
         auto columns = tb::empty({channels}, options);
         auto* row_exponents = rows.data_ptr<int32_t>();
@@ -717,9 +724,9 @@ void check_packed_convolution_prefill(int batch, int tokens, int width, tyloi::S
         for (int r = 0; r < batch * tokens; ++r)
             for (int c = 0; c < channels; ++c)
                 data[r * channels + c] = std::ldexp(data[r * channels + c], row_exponents[r] + column_exponents[c]);
-        reference_input = restored.to(tyloi::kCUDA).reshape({batch, tokens, channels});
-        product = {tyloi::Tensor(values), tyloi::Tensor(rows.to(tyloi::kCUDA)),
-                   tyloi::Tensor(columns.to(tyloi::kCUDA))};
+        reference_input = restored.to(tyloi::tensor::kCUDA).reshape({batch, tokens, channels});
+        product = {tyloi::tensor::Tensor(values), tyloi::tensor::Tensor(rows.to(tyloi::tensor::kCUDA)),
+                   tyloi::tensor::Tensor(columns.to(tyloi::tensor::kCUDA))};
     }
 
     auto bias = tb::empty({0}, input_state.options());
@@ -727,12 +734,12 @@ void check_packed_convolution_prefill(int batch, int tokens, int width, tyloi::S
     const auto expected = linear_conv_qkv_prefill_cuda(
         input_state, reference_input.narrow(2, 0, qk_channels).contiguous(),
         reference_input.narrow(2, qk_channels, nv * width).contiguous(), weight, bias, nk, nv, width, width, 1e-6);
-    const auto gates = linear_gate_beta_cuda(alpha.to(tyloi::kFloat32).contiguous(),
-                                             beta.to(tyloi::kFloat32).contiguous(), dt, a_log, false);
-    tyloi::Tensor state(input_state.clone());
-    const auto actual =
-        tyloi::ops::linear_prefill(state, tyloi::Tensor(projected), product, tyloi::Tensor(alpha), tyloi::Tensor(beta),
-                                   tyloi::Tensor(weight), tyloi::Tensor(dt), tyloi::Tensor(a_log), nk, nv, width, 1e-6);
+    const auto gates = linear_gate_beta_cuda(alpha.to(tyloi::tensor::kFloat32).contiguous(),
+                                             beta.to(tyloi::tensor::kFloat32).contiguous(), dt, a_log, false);
+    tyloi::tensor::Tensor state(input_state.clone());
+    const auto actual = tyloi::ops::linear_prefill(
+        state, tyloi::tensor::Tensor(projected), product, tyloi::tensor::Tensor(alpha), tyloi::tensor::Tensor(beta),
+        tyloi::tensor::Tensor(weight), tyloi::tensor::Tensor(dt), tyloi::tensor::Tensor(a_log), nk, nv, width, 1e-6);
     require(actual.has_value(), "packed GDN convolution rejected supported prefill inputs");
     for (std::size_t i = 0; i < actual->qkv.size(); ++i)
         close_vector(download(actual->qkv[i].dense()), widen(download(expected[i])), 2e-6f, 2e-5f,
@@ -744,31 +751,33 @@ void check_packed_convolution_prefill(int batch, int tokens, int width, tyloi::S
 }
 
 void check_packed_gdn_prefill() {
-    check_packed_convolution_prefill(1, 17, 128, tyloi::kFloat16, false);
-    check_packed_convolution_prefill(2, 257, 129, tyloi::kFloat16, false);
-    check_packed_convolution_prefill(1, 513, 128, tyloi::kFloat32, false);
-    check_packed_convolution_prefill(2, 257, 129, tyloi::kFloat32, true);
+    check_packed_convolution_prefill(1, 17, 128, tyloi::tensor::kFloat16, false);
+    check_packed_convolution_prefill(2, 257, 129, tyloi::tensor::kFloat16, false);
+    check_packed_convolution_prefill(1, 513, 128, tyloi::tensor::kFloat32, false);
+    check_packed_convolution_prefill(2, 257, 129, tyloi::tensor::kFloat32, true);
     std::cout << "Packed GDN prefill convolution, scaling, gates and state PASS\n";
 }
 
 void check_independent_gdn_decode() {
-    using tyloi::Tensor;
     using tyloi::state::Recurrent;
+    using tyloi::tensor::Tensor;
     constexpr int nk = 2, nv = 4, width = 32, taps = 4;
     constexpr int channels = (2 * nk + nv) * width, value = nv * width;
-    const Tensor weight(upload(pattern(channels * taps, .2f, .7f), {channels, 1, taps}));
-    const Tensor bias(upload(pattern(nv, .2f, -.6f), {nv}));
-    const Tensor decay(upload(pattern(nv, .2f, .2f), {nv}));
-    const Tensor norm(upload(pattern(width, .2f, .1f), {width}));
-    const Tensor output_weight(upload(pattern(65 * value, .15f, .1f), {65, value}));
+    const tyloi::tensor::Tensor weight(upload(pattern(channels * taps, .2f, .7f), {channels, 1, taps}));
+    const tyloi::tensor::Tensor bias(upload(pattern(nv, .2f, -.6f), {nv}));
+    const tyloi::tensor::Tensor decay(upload(pattern(nv, .2f, .2f), {nv}));
+    const tyloi::tensor::Tensor norm(upload(pattern(width, .2f, .1f), {width}));
+    const tyloi::tensor::Tensor output_weight(upload(pattern(65 * value, .15f, .1f), {65, value}));
     std::array<Recurrent, 3> batched, single;
     for (std::size_t i = 0; i < batched.size(); ++i) {
         auto& state = batched[i].view();
-        state = {Tensor(upload(pattern((taps - 1) * channels, .2f, float(i)), {1, taps - 1, channels})),
-                 Tensor(upload(pattern(nv * width * width, .2f, float(i) + 1), {1, nv, width, width})), true};
+        state = {tyloi::tensor::Tensor(upload(pattern((taps - 1) * channels, .2f, float(i)), {1, taps - 1, channels})),
+                 tyloi::tensor::Tensor(upload(pattern(nv * width * width, .2f, float(i) + 1), {1, nv, width, width})),
+                 true};
         single[i].view() = Recurrent::clone(state);
     }
-    const auto decode = [&](const std::array<Tensor, 4>& inputs, Recurrent& state, const Tensor& addresses = {}) {
+    const auto decode = [&](const std::array<tyloi::tensor::Tensor, 4>& inputs, Recurrent& state,
+                            const tyloi::tensor::Tensor& addresses = {}) {
         auto view = state.decode_view();
         auto result = tyloi::ops::linear_decode(
             inputs[0], inputs[1], inputs[2], inputs[3], view.convolution, view.recurrent, view.decode_workspace, weight,
@@ -783,16 +792,17 @@ void check_independent_gdn_decode() {
             views.push_back(batched[lane].decode_view());
         const auto addresses = tyloi::ops::prepare_linear_decode_rows(views, nk, nv, width, taps);
         require(addresses.defined(), "CUDA GDN rejected independent recurrent states");
-        const std::array<Tensor, 4> inputs{Tensor(upload(pattern(count * channels, .3f, .4f), {count, 1, channels})),
-                                           Tensor(upload(pattern(count * value, .5f, .9f), {count, 1, value})),
-                                           Tensor(upload(pattern(count * nv, .2f, .2f), {count, 1, nv})),
-                                           Tensor(upload(pattern(count * nv, .2f, .7f), {count, 1, nv}))};
+        const std::array<tyloi::tensor::Tensor, 4> inputs{
+            tyloi::tensor::Tensor(upload(pattern(count * channels, .3f, .4f), {count, 1, channels})),
+            tyloi::tensor::Tensor(upload(pattern(count * value, .5f, .9f), {count, 1, value})),
+            tyloi::tensor::Tensor(upload(pattern(count * nv, .2f, .2f), {count, 1, nv})),
+            tyloi::tensor::Tensor(upload(pattern(count * nv, .2f, .7f), {count, 1, nv}))};
         const auto joined = decode(inputs, batched[lanes.front()], addresses);
         for (std::int64_t i = 0; i < count; ++i) {
             const auto lane = lanes[i];
-            std::array<Tensor, 4> row;
+            std::array<tyloi::tensor::Tensor, 4> row;
             for (std::size_t j = 0; j < row.size(); ++j)
-                row[j] = Tensor(inputs[j].dense().narrow(0, i, 1));
+                row[j] = tyloi::tensor::Tensor(inputs[j].dense().narrow(0, i, 1));
             const auto expected = decode(row, single[lane]);
             close_vector(download(joined.dense().narrow(0, i, 1)), widen(download(expected.dense())), 2e-5f, 2e-5f,
                          "independent GDN output");
@@ -826,7 +836,7 @@ int main() try {
     check_independent_gdn_decode();
     int cases = 0;
     // Decode: grouped B/C (G < H), several successive in-place steps.
-    for (auto dtype : {tyloi::kFloat32, tyloi::kBFloat16}) {
+    for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kBFloat16}) {
         ScanShape shape;
         shape.batches = 2;
         shape.tokens = 3;
@@ -856,15 +866,15 @@ int main() try {
         single.columns = 4;
         single.state_width = 32;
         single.groups = 2;
-        check_prefill(single, tyloi::kFloat32, with_initial);
+        check_prefill(single, tyloi::tensor::kFloat32, with_initial);
         ++cases;
         ScanShape long_form = single;
         long_form.tokens = 257;
-        check_prefill(long_form, tyloi::kFloat32, with_initial);
+        check_prefill(long_form, tyloi::tensor::kFloat32, with_initial);
         ++cases;
         ScanShape bf16_form = long_form;
         bf16_form.tokens = 65;
-        check_prefill(bf16_form, tyloi::kBFloat16, with_initial);
+        check_prefill(bf16_form, tyloi::tensor::kBFloat16, with_initial);
         ++cases;
     }
     {
@@ -877,20 +887,20 @@ int main() try {
         long_form.columns = 4;
         long_form.state_width = 32;
         long_form.groups = 2;
-        check_prefill(long_form, tyloi::kFloat32, true);
+        check_prefill(long_form, tyloi::tensor::kFloat32, true);
         ++cases;
     }
     check_dt_clamp();
     ++cases;
-    check_gated_norm(tyloi::kFloat32, tyloi::kFloat32);
+    check_gated_norm(tyloi::tensor::kFloat32, tyloi::tensor::kFloat32);
     ++cases;
-    check_gated_norm(tyloi::kFloat32, tyloi::kBFloat16);
+    check_gated_norm(tyloi::tensor::kFloat32, tyloi::tensor::kBFloat16);
     ++cases;
-    check_gated_norm(tyloi::kBFloat16, tyloi::kBFloat16);
+    check_gated_norm(tyloi::tensor::kBFloat16, tyloi::tensor::kBFloat16);
     ++cases;
-    check_gated_norm(tyloi::kFloat16, tyloi::kFloat16);
+    check_gated_norm(tyloi::tensor::kFloat16, tyloi::tensor::kFloat16);
     ++cases;
-    for (auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16}) {
+    for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16}) {
         check_relu_squared(dtype);
         ++cases;
     }

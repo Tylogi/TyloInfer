@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace tyloi {
+namespace tyloi::tensor {
 
 enum class ScalarType : std::uint8_t {
     boolean,
@@ -142,4 +142,4 @@ inline constexpr ScalarType kFloat8E4M3FN = ScalarType::float8_e4m3fn;
 inline constexpr DeviceType kCPU = DeviceType::cpu;
 inline constexpr DeviceType kCUDA = DeviceType::cuda;
 
-} // namespace tyloi
+} // namespace tyloi::tensor

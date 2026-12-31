@@ -58,38 +58,40 @@ void write_indexed_jobs(IndexedJobBuffers& buffers, std::span<const TrellisProje
                         std::int64_t input, std::int64_t hidden, std::int64_t output, bool wide, std::size_t max_rows,
                         std::span<const std::int64_t> hidden_offsets = {});
 
-void routed_projection(const std::vector<::tyloi::encoding::TqTensor>& weights, ::tyloi::DenseTensor source,
-                       ::tyloi::DenseTensor output);
+void routed_projection(const std::vector<::tyloi::encoding::TqTensor>& weights, tyloi::tensor::DenseTensor source,
+                       tyloi::tensor::DenseTensor output);
 
 // Prepared-image batch math for the common single-projection pipeline.
 // Returns false when the per-expert GEMM callback should handle long input.
 std::optional<std::size_t> routed_projection_scratch(std::int64_t request_rows, std::size_t expert_rows);
-bool routed_projection(const ::tyloi::TqBank& bank, std::span<const ::tyloi::DenseTensor> images,
+bool routed_projection(const ::tyloi::TqBank& bank, std::span<const tyloi::tensor::DenseTensor> images,
                        std::span<const std::int64_t> experts, const ::tyloi::weights::ExpertRows& rows,
-                       std::size_t first, const ::tyloi::DenseTensor& input, ::tyloi::DenseTensor output);
+                       std::size_t first, const tyloi::tensor::DenseTensor& input, tyloi::tensor::DenseTensor output);
 
-::tyloi::DenseTensor project_indexed_images(const ::tyloi::TqBank& bank, const ::tyloi::DenseTensor& addresses,
-                                            const ::tyloi::weights::ExpertRows& rows,
-                                            const ::tyloi::DenseTensor& input);
+tyloi::tensor::DenseTensor project_indexed_images(const ::tyloi::TqBank& bank,
+                                                  const tyloi::tensor::DenseTensor& addresses,
+                                                  const ::tyloi::weights::ExpertRows& rows,
+                                                  const tyloi::tensor::DenseTensor& input);
 
 void run_long_expert(const ::tyloi::encoding::TqTensor& gate, const ::tyloi::encoding::TqTensor& up,
                      const ::tyloi::encoding::TqTensor& down, const std::vector<std::int64_t>& slots,
-                     std::int64_t routes, const ::tyloi::DenseTensor& source, ::tyloi::DenseTensor output,
+                     std::int64_t routes, const tyloi::tensor::DenseTensor& source, tyloi::tensor::DenseTensor output,
                      tyloi::cuda::BlasResources* blas, float limit);
 
 struct LongExpertActivation {
-    ::tyloi::DenseTensor hidden, slots;
+    tyloi::tensor::DenseTensor hidden, slots;
 };
 LongExpertActivation long_gate_up(const ::tyloi::encoding::TqTensor& gate, const ::tyloi::encoding::TqTensor& up,
                                   const std::vector<std::int64_t>& slots, std::int64_t routes,
-                                  const ::tyloi::DenseTensor& source, tyloi::cuda::BlasResources* blas, float limit);
+                                  const tyloi::tensor::DenseTensor& source, tyloi::cuda::BlasResources* blas,
+                                  float limit);
 void long_down(const ::tyloi::encoding::TqTensor& down, const LongExpertActivation& activation,
-               ::tyloi::DenseTensor output, tyloi::cuda::BlasResources* blas);
+               tyloi::tensor::DenseTensor output, tyloi::cuda::BlasResources* blas);
 
 void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate, std::span<const ::tyloi::encoding::TqTensor> up,
                  std::span<const ::tyloi::encoding::TqTensor> down, const std::vector<std::vector<std::int64_t>>& slots,
-                 std::size_t begin, std::int64_t routes, const ::tyloi::DenseTensor& source,
-                 ::tyloi::DenseTensor activated, ::tyloi::DenseTensor pairs, float limit, bool wide,
+                 std::size_t begin, std::int64_t routes, const tyloi::tensor::DenseTensor& source,
+                 tyloi::tensor::DenseTensor activated, tyloi::tensor::DenseTensor pairs, float limit, bool wide,
                  std::span<const std::int64_t> hidden_offsets = {},
                  ::tyloi::ops::ExpertIndexedDown indexed_down = nullptr,
                  ::tyloi::ops::ExpertIndexedShort indexed_short = nullptr, TqGemmResources* staging = nullptr);

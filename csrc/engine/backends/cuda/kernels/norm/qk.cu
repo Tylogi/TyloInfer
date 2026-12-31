@@ -1,4 +1,3 @@
-#include "../kernel_dispatch_trace.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "../reduce.cuh"
 #include <stdexcept>
@@ -114,17 +113,18 @@ __global__ void qk_norm_rope_cache_kernel(const Projection* query, const Project
 }
 
 template <class CacheWrite>
-::tyloi::DenseTensor prepare_qk(::tyloi::DenseTensor query, ::tyloi::DenseTensor key, ::tyloi::DenseTensor value,
-                                ::tyloi::DenseTensor query_weight, ::tyloi::DenseTensor key_weight,
-                                ::tyloi::DenseTensor positions, ::tyloi::DenseTensor write_positions,
-                                ::tyloi::DenseTensor cosine, ::tyloi::DenseTensor sine, CacheWrite cache,
-                                const char* dispatch_name, int64_t rotary_dim, double eps, double weight_offset) {
+tyloi::tensor::DenseTensor prepare_qk(tyloi::tensor::DenseTensor query, tyloi::tensor::DenseTensor key,
+                                      tyloi::tensor::DenseTensor value, tyloi::tensor::DenseTensor query_weight,
+                                      tyloi::tensor::DenseTensor key_weight, tyloi::tensor::DenseTensor positions,
+                                      tyloi::tensor::DenseTensor write_positions, tyloi::tensor::DenseTensor cosine,
+                                      tyloi::tensor::DenseTensor sine, CacheWrite cache, const char* dispatch_name,
+                                      int64_t rotary_dim, double eps, double weight_offset) {
 
     const auto device = query.device();
-    const auto input = [&](const ::tyloi::DenseTensor& x) {
+    const auto input = [&](const tyloi::tensor::DenseTensor& x) {
         return x.is_cuda() && x.device() == device &&
-               (x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32) && x.dim() == 4 &&
-               x.size(0) > 0 && x.size(1) > 0 && x.size(2) > 0 && x.stride(3) == 1;
+               (x.scalar_type() == tyloi::tensor::kFloat16 || x.scalar_type() == tyloi::tensor::kFloat32) &&
+               x.dim() == 4 && x.size(0) > 0 && x.size(1) > 0 && x.size(2) > 0 && x.stride(3) == 1;
     };
     if (!(input(query) && input(key) && input(value) && query.size(0) == key.size(0) && query.size(2) == key.size(2) &&
           query.size(3) == key.size(3) && key.sizes() == value.sizes() && query.scalar_type() == key.scalar_type() &&
@@ -136,24 +136,27 @@ template <class CacheWrite>
           query.numel() / width <= INT_MAX - key.numel() / width && rotary_dim > 0 && rotary_dim <= width &&
           rotary_dim % 2 == 0 && std::isfinite(eps) && eps >= 0 && std::isfinite(weight_offset)))
         throw std::runtime_error("QK preparation geometry/epsilon differs");
-    const auto f32 = [&](const ::tyloi::DenseTensor& x) {
-        return x.is_cuda() && x.device() == device && x.scalar_type() == ::tyloi::kFloat32 && x.is_contiguous();
+    const auto f32 = [&](const tyloi::tensor::DenseTensor& x) {
+        return x.is_cuda() && x.device() == device && x.scalar_type() == tyloi::tensor::kFloat32 && x.is_contiguous();
     };
     if (!(f32(query_weight) && f32(key_weight) && query_weight.dim() == 1 && key_weight.dim() == 1 &&
           query_weight.numel() == width && key_weight.numel() == width && f32(cosine) && f32(sine) &&
           cosine.dim() == 2 && cosine.size(0) > 0 && cosine.size(0) <= INT_MAX && cosine.size(1) == rotary_dim / 2 &&
           sine.sizes() == cosine.sizes()))
         throw std::runtime_error("QK preparation norm/rotary storage differs");
-    const auto pos = [&](const ::tyloi::DenseTensor& x) {
-        return x.is_cuda() && x.device() == device && x.scalar_type() == ::tyloi::kInt64 && x.is_contiguous() &&
+    const auto pos = [&](const tyloi::tensor::DenseTensor& x) {
+        return x.is_cuda() && x.device() == device && x.scalar_type() == tyloi::tensor::kInt64 && x.is_contiguous() &&
                ((x.dim() == 1 && x.size(0) == query.size(2)) ||
                 (x.dim() == 2 && x.size(0) == query.size(0) && x.size(1) == query.size(2)));
     };
     if (!(pos(positions) && pos(write_positions)))
         throw std::runtime_error("QK preparation positions differ");
     MfqCudaGuard guard(device);
-    ::tyloi::DenseTensor output = ::tyloi::cuda::empty(query.sizes(), query.options().dtype(::tyloi::kFloat32));
-    const auto layout = [](const ::tyloi::DenseTensor& x) { return HeadLayout{x.stride(0), x.stride(1), x.stride(2)}; };
+    tyloi::tensor::DenseTensor output =
+        ::tyloi::cuda::empty(query.sizes(), query.options().dtype(tyloi::tensor::kFloat32));
+    const auto layout = [](const tyloi::tensor::DenseTensor& x) {
+        return HeadLayout{x.stride(0), x.stride(1), x.stride(2)};
+    };
     const auto rows = query.numel() / width + key.numel() / width;
     const auto stream = mfq_current_cuda_stream();
     const auto launch = [&]<class Projection>() {
@@ -167,13 +170,8 @@ template <class CacheWrite>
             int(rotary_dim / 2), int(cosine.size(0)), positions.dim() == 2 ? positions.stride(0) : 0,
             write_positions.dim() == 2 ? write_positions.stride(0) : 0, float(eps), float(weight_offset));
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, dispatch_name, reinterpret_cast<const void*>(kernel),
-                                                "tokens=" + std::to_string(query.size(2)) +
-                                                    " batch=" + std::to_string(query.size(0)) +
-                                                    " strided_heads=1 -> FP32 Q + FP16 KV");
     };
-    if (query.scalar_type() == ::tyloi::kFloat16)
+    if (query.scalar_type() == tyloi::tensor::kFloat16)
         launch.template operator()<__half>();
     else
         launch.template operator()<float>();
@@ -181,18 +179,18 @@ template <class CacheWrite>
 }
 } // namespace
 
-::tyloi::DenseTensor qk_norm_rope_cache_cuda(::tyloi::DenseTensor query, ::tyloi::DenseTensor key,
-                                             ::tyloi::DenseTensor value, ::tyloi::DenseTensor query_weight,
-                                             ::tyloi::DenseTensor key_weight, ::tyloi::DenseTensor positions,
-                                             ::tyloi::DenseTensor write_positions, ::tyloi::DenseTensor cosine,
-                                             ::tyloi::DenseTensor sine, ::tyloi::DenseTensor key_cache,
-                                             ::tyloi::DenseTensor value_cache, int64_t rotary_dim, double eps,
-                                             double weight_offset) {
+tyloi::tensor::DenseTensor
+qk_norm_rope_cache_cuda(tyloi::tensor::DenseTensor query, tyloi::tensor::DenseTensor key,
+                        tyloi::tensor::DenseTensor value, tyloi::tensor::DenseTensor query_weight,
+                        tyloi::tensor::DenseTensor key_weight, tyloi::tensor::DenseTensor positions,
+                        tyloi::tensor::DenseTensor write_positions, tyloi::tensor::DenseTensor cosine,
+                        tyloi::tensor::DenseTensor sine, tyloi::tensor::DenseTensor key_cache,
+                        tyloi::tensor::DenseTensor value_cache, int64_t rotary_dim, double eps, double weight_offset) {
 
     if (!(key.dim() == 4 && key_cache.is_cuda() && key_cache.device() == query.device() &&
-          key_cache.scalar_type() == ::tyloi::kFloat16 && key_cache.dim() == 4 && key_cache.is_contiguous() &&
+          key_cache.scalar_type() == tyloi::tensor::kFloat16 && key_cache.dim() == 4 && key_cache.is_contiguous() &&
           value_cache.is_cuda() && value_cache.device() == query.device() && value_cache.is_contiguous() &&
-          value_cache.scalar_type() == ::tyloi::kFloat16 && value_cache.sizes() == key_cache.sizes() &&
+          value_cache.scalar_type() == tyloi::tensor::kFloat16 && value_cache.sizes() == key_cache.sizes() &&
           key_cache.size(0) == key.size(0) && key_cache.size(1) == key.size(1) && key_cache.size(2) > 0 &&
           key_cache.size(3) == key.size(3)))
         throw std::runtime_error("QK preparation cache storage differs");
@@ -202,23 +200,22 @@ template <class CacheWrite>
                       "qk_norm_rope_cache", rotary_dim, eps, weight_offset);
 }
 
-::tyloi::DenseTensor qk_norm_rope_paged_cache_cuda(::tyloi::DenseTensor query, ::tyloi::DenseTensor key,
-                                                   ::tyloi::DenseTensor value, ::tyloi::DenseTensor query_weight,
-                                                   ::tyloi::DenseTensor key_weight, ::tyloi::DenseTensor positions,
-                                                   ::tyloi::DenseTensor write_positions, ::tyloi::DenseTensor cosine,
-                                                   ::tyloi::DenseTensor sine, ::tyloi::DenseTensor key_chunks,
-                                                   ::tyloi::DenseTensor value_chunks, ::tyloi::DenseTensor pages,
-                                                   int64_t page_size, int64_t pages_per_chunk, int64_t rotary_dim,
-                                                   double eps, double weight_offset) {
+tyloi::tensor::DenseTensor qk_norm_rope_paged_cache_cuda(
+    tyloi::tensor::DenseTensor query, tyloi::tensor::DenseTensor key, tyloi::tensor::DenseTensor value,
+    tyloi::tensor::DenseTensor query_weight, tyloi::tensor::DenseTensor key_weight,
+    tyloi::tensor::DenseTensor positions, tyloi::tensor::DenseTensor write_positions, tyloi::tensor::DenseTensor cosine,
+    tyloi::tensor::DenseTensor sine, tyloi::tensor::DenseTensor key_chunks, tyloi::tensor::DenseTensor value_chunks,
+    tyloi::tensor::DenseTensor pages, int64_t page_size, int64_t pages_per_chunk, int64_t rotary_dim, double eps,
+    double weight_offset) {
 
-    const auto pointers = [&](const ::tyloi::DenseTensor& x) {
-        return x.is_cuda() && x.device() == query.device() && x.is_contiguous() && x.scalar_type() == ::tyloi::kInt64 &&
-               x.dim() == 1 && x.numel() > 0 && x.numel() <= INT_MAX;
+    const auto pointers = [&](const tyloi::tensor::DenseTensor& x) {
+        return x.is_cuda() && x.device() == query.device() && x.is_contiguous() &&
+               x.scalar_type() == tyloi::tensor::kInt64 && x.dim() == 1 && x.numel() > 0 && x.numel() <= INT_MAX;
     };
     if (!(pointers(key_chunks) && pointers(value_chunks) && key_chunks.sizes() == value_chunks.sizes()))
         throw std::runtime_error("QK preparation paged chunk tables differ");
     if (!(key.dim() == 4 && pages.is_cuda() && pages.device() == query.device() && pages.is_contiguous() &&
-          pages.scalar_type() == ::tyloi::kInt32 && pages.dim() == 2 && pages.size(0) >= key.size(0) &&
+          pages.scalar_type() == tyloi::tensor::kInt32 && pages.dim() == 2 && pages.size(0) >= key.size(0) &&
           pages.size(1) > 0 && pages.size(1) <= INT_MAX && page_size > 0 && page_size <= INT_MAX &&
           pages_per_chunk > 0 && pages_per_chunk <= INT_MAX))
         throw std::runtime_error("QK preparation page geometry differs");

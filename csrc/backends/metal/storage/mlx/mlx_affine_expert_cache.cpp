@@ -14,16 +14,16 @@
 
 namespace tyloi::metal {
 namespace affine_cache_detail {
-const std::string& dtype(const tyloi::source::Source& source, const std::string& name) {
-    return tyloi::require_tensor(source, name).dtype;
+const std::string& dtype(const tyloi::weights::Source& source, const std::string& name) {
+    return tyloi::weights::require_tensor(source, name).dtype;
 }
-std::uint64_t extent(const tyloi::source::Source& source, const std::string& name) {
-    return tyloi::require_tensor(source, name).nbytes;
+std::uint64_t extent(const tyloi::weights::Source& source, const std::string& name) {
+    return tyloi::weights::require_tensor(source, name).nbytes;
 }
-std::vector<std::byte> read_prefix(const tyloi::source::Source& source, const std::string& name, std::size_t size) {
+std::vector<std::byte> read_prefix(const tyloi::weights::Source& source, const std::string& name, std::size_t size) {
     return source.read(name, 0, size);
 }
-void prepared(const tyloi::source::Source&, const std::string&) {}
+void prepared(const tyloi::weights::Source&, const std::string&) {}
 
 } // namespace affine_cache_detail
 using affine_cache_detail::describe;
@@ -83,7 +83,7 @@ MlxAffineExpertCache::Plan& MlxAffineExpertCache::Plan::operator=(Plan&&) noexce
 MlxAffineExpertCache::Plan::~Plan() = default;
 std::size_t MlxAffineExpertCache::Plan::minimum() const noexcept { return impl_->segments.minimum(); }
 std::size_t MlxAffineExpertCache::Plan::capacity() const noexcept { return impl_->segments.capacity(); }
-MlxAffineExpertCache::Plan MlxAffineExpertCache::plan(const tyloi::source::Source& source,
+MlxAffineExpertCache::Plan MlxAffineExpertCache::plan(const tyloi::weights::Source& source,
                                                       const std::vector<std::string>& prefixes) {
     auto description = describe(source, prefixes);
     auto segments = MlxExpertSegmentCache::plan(source, std::move(description.segments));
@@ -91,7 +91,7 @@ MlxAffineExpertCache::Plan MlxAffineExpertCache::plan(const tyloi::source::Sourc
 }
 MlxAffineExpertCache::MlxAffineExpertCache(Plan plan, std::size_t budget, int workers)
     : impl_(std::make_shared<Impl>(std::move(plan.impl_->layers), std::move(plan.impl_->segments), budget, workers)) {}
-MlxAffineExpertCache::MlxAffineExpertCache(const tyloi::source::Source& source,
+MlxAffineExpertCache::MlxAffineExpertCache(const tyloi::weights::Source& source,
                                            const std::vector<std::string>& prefixes, std::size_t budget, int workers)
     : MlxAffineExpertCache(plan(source, prefixes), budget, workers) {}
 void MlxAffineExpertCache::validate_layer(std::size_t index, int experts, int input, int intermediate) const {

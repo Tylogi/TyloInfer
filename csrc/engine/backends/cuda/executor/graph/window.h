@@ -1,18 +1,21 @@
 #pragma once
 #include "engine/backends/cuda/executor/graph/registry.h"
-#include "engine/backends/cuda/executor/graph/growth.h"
 #include "engine/backends/cuda/kernels/moe/published_words.h"
 #include "engine/tensor/tensor.h"
 #include "engine/executor.h"
 #include <span>
+#include <algorithm>
 #include <array>
 #include <cuda_runtime_api.h>
 #include <functional>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace tyloi {
@@ -23,6 +26,33 @@ struct RoutedUploadPacket;
 }
 
 namespace tyloi::cuda {
+inline void add_graph_growth(std::vector<std::pair<tensor::Device, std::size_t>>& growth, tensor::Device device,
+                             std::size_t bytes, std::size_t count = 1) {
+    if (count && bytes > std::numeric_limits<std::size_t>::max() / count)
+        throw std::overflow_error("Graph storage growth overflows");
+    bytes *= count;
+    if (!bytes)
+        return;
+    const auto found = std::ranges::find(growth, device, &std::pair<tensor::Device, std::size_t>::first);
+    if (found == growth.end())
+        growth.emplace_back(device, bytes);
+    else {
+        if (bytes > std::numeric_limits<std::size_t>::max() - found->second)
+            throw std::overflow_error("Graph storage growth overflows");
+        found->second += bytes;
+    }
+}
+
+// Pinned growth is a subset of CPU storage, keyed by its CUDA mapping device.
+inline void add_graph_pinned_growth(std::vector<std::pair<tensor::Device, std::size_t>>* growth, tensor::Device device,
+                                    std::size_t bytes, std::size_t count = 1) {
+    if (!growth)
+        return;
+    if (!device.is_cuda())
+        throw std::invalid_argument("Pinned Graph storage requires a CUDA device");
+    add_graph_growth(*growth, device, bytes, count);
+}
+
 class StreamHandle;
 class Context;
 class Graph;
@@ -37,7 +67,7 @@ void check_route_submission(cudaStream_t stream);
 class MappedHostExchange {
   public:
     static constexpr std::size_t request_word = 0, ready_word = 1;
-    explicit MappedHostExchange(const TensorOptions& options);
+    explicit MappedHostExchange(const tensor::TensorOptions& options);
     static bool supported(int device);
     void reset() noexcept;
     void request(cudaStream_t stream) const;
@@ -50,7 +80,7 @@ class MappedHostExchange {
     std::size_t bytes() const { return flags_.nbytes(); }
 
   private:
-    DenseTensor flags_;
+    tensor::DenseTensor flags_;
     std::uint32_t* mapped_;
 };
 
@@ -87,25 +117,26 @@ class DecodeWindow;
 // One pinned upload contains token IDs, model positions, and KV positions or lengths.
 class BatchDecodeInputs {
   public:
-    void allocate(DecodeWindow& window, Device device, std::int64_t rows, bool position_history = false);
+    void allocate(DecodeWindow& window, tensor::Device device, std::int64_t rows, bool position_history = false);
     void set(std::int64_t row, std::int64_t token, std::int64_t position, std::int64_t cache_position_or_length);
     bool writes_position_history() const noexcept;
-    DenseTensor append_positions(std::int64_t row, const DenseTensor& previous, const DenseTensor& positions,
-                                 DenseTensor& storage, std::int64_t maximum);
+    tensor::DenseTensor append_positions(std::int64_t row, const tensor::DenseTensor& previous,
+                                         const tensor::DenseTensor& positions, tensor::DenseTensor& storage,
+                                         std::int64_t maximum);
     void upload();
-    const Tensor& tensor() const noexcept { return device_; }
+    const tensor::Tensor& tensor() const noexcept { return device_; }
 
   private:
-    Tensor host_, device_;
+    tensor::Tensor host_, device_;
     DecodeWindow* window_ = nullptr;
 };
 
-std::int64_t position_history_growth(const DenseTensor& previous, const DenseTensor& positions,
-                                     const DenseTensor& storage, std::int64_t maximum);
-DenseTensor reserve_position_history(const DenseTensor& previous, const DenseTensor& positions, DenseTensor& storage,
-                                     std::int64_t maximum);
+std::int64_t position_history_growth(const tensor::DenseTensor& previous, const tensor::DenseTensor& positions,
+                                     const tensor::DenseTensor& storage, std::int64_t maximum);
+tensor::DenseTensor reserve_position_history(const tensor::DenseTensor& previous, const tensor::DenseTensor& positions,
+                                             tensor::DenseTensor& storage, std::int64_t maximum);
 
-Tensor batch_graph_readout(Tensor logits, bool greedy);
+tensor::Tensor batch_graph_readout(tensor::Tensor logits, bool greedy);
 
 // Resident and codec-free streamed KV share a model graph with host I/O tasks.
 // Reads requiring a foreground device codec retain explicit host boundaries;
@@ -151,7 +182,7 @@ class DecodeWindow {
         GraphPhase admission_phase() const noexcept;
         // Pin the transition to final recording only when its scratch is complete.
         bool prepare_recording();
-        std::vector<std::pair<Device, std::size_t>> growth() const;
+        std::vector<std::pair<tensor::Device, std::size_t>> growth() const;
         void resume(bool admitted = true);
         void release_warm_outputs();
         void complete();
@@ -159,40 +190,40 @@ class DecodeWindow {
       private:
         friend class DecodeWindow;
         explicit Capture(DecodeWindow& window);
-        void mark_cpu(int layer, const char* phase);
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };
     std::unique_ptr<Capture> begin_capture(DecodeStream* owner = nullptr, std::span<const std::int64_t> layout = {});
-    static std::vector<std::pair<Device, std::size_t>>
-    fixed_growth(Device device, bool layer_profile, bool compact_sampling, std::size_t signals,
-                 std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr);
+    static std::vector<std::pair<tensor::Device, std::size_t>>
+    fixed_growth(tensor::Device device, bool layer_profile, bool compact_sampling, std::size_t signals,
+                 std::vector<std::pair<tensor::Device, std::size_t>>* pinned_growth = nullptr);
     void prepare_pool();
     void share_pool(DecodeWindow& other);
-    void reserve_routed_upload(std::size_t bytes, Device device);
+    void reserve_routed_upload(std::size_t bytes, tensor::Device device);
     std::size_t routed_upload_growth(std::size_t bytes) const;
     std::shared_ptr<weights::RoutedUploadPacket> routed_upload();
-    Tensor buffer(const std::vector<int64_t>& shape, const TensorOptions& options, bool zero = false);
-    void retain(std::span<const Tensor> owners);
-    void retain(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners);
-    void retain_result(Tensor value);
+    tensor::Tensor buffer(const std::vector<int64_t>& shape, const tensor::TensorOptions& options, bool zero = false);
+    void retain(std::span<const tensor::Tensor> owners);
+    void retain(std::span<const tensor::DenseTensor* const> dense, std::span<const tensor::Tensor> owners);
+    void retain_result(tensor::Tensor value);
     std::uint64_t binding_generation() const noexcept;
-    bool matches(std::span<const Tensor> owners) const;
-    bool matches(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners) const;
+    bool matches(std::span<const tensor::Tensor> owners) const;
+    bool matches(std::span<const tensor::DenseTensor* const> dense, std::span<const tensor::Tensor> owners) const;
     void set_compact_sampling(bool enabled, const char* role, int rows);
     void prepare_verification_readout(std::int64_t rows);
-    static Tensor copy_completed_readout(const Tensor& host);
-    void record_verification_readout(const Tensor& logits);
+    static tensor::Tensor copy_completed_readout(const tensor::Tensor& host);
+    void record_verification_readout(const tensor::Tensor& logits);
     // The host packet is readable after run(); its owner must outlive replay.
-    void publish_readout(const Tensor& packets, const Tensor& host);
-    void publish_readout(const Tensor& packets, const Tensor& host, const Tensor& second, const Tensor& second_host);
-    Tensor sample(const Tensor& logits, const Tensor& greedy_host, const Tensor& compact_host, int rows);
+    void publish_readout(const tensor::Tensor& packets, const tensor::Tensor& host);
+    void publish_readout(const tensor::Tensor& packets, const tensor::Tensor& host, const tensor::Tensor& second,
+                         const tensor::Tensor& second_host);
+    tensor::Tensor sample(const tensor::Tensor& logits, const tensor::Tensor& greedy_host,
+                          const tensor::Tensor& compact_host, int rows);
     class Signal {
       public:
         ~Signal();
         void reset();
         void wait_route();
-        void begin_upload_timing();
         void wait_device();
         void publish_routes(const std::int32_t* ids, std::int32_t* mapped, int count, const void* half_input = nullptr,
                             float* mapped_input = nullptr, int input_count = 0, std::uint64_t* start_clock = nullptr);
@@ -297,13 +328,13 @@ class DecodeWindow {
     std::unique_ptr<Ownership> ownership_;
     void retire(bool discard_graphs, std::exception_ptr failure = {},
                 std::vector<std::shared_ptr<void>> leases = {}) noexcept;
-    std::vector<Tensor> buffers_;
+    std::vector<tensor::Tensor> buffers_;
     std::shared_ptr<Stream> transfer_;
     struct SignalPage;
     std::map<int, std::shared_ptr<SignalPage>> signal_pages_;
     struct Sampling;
     std::unique_ptr<Sampling> sampling_;
-    Tensor verification_control_, verification_host_;
+    tensor::Tensor verification_control_, verification_host_;
     std::int64_t verification_rows_ = 0;
     bool verification_enabled_ = false;
     struct LayerPoint;
@@ -330,7 +361,7 @@ class DecodeWindow {
     std::vector<Barrier> barriers_;
     bool recording_segments_ = false;
     bool failed_ = false;
-    Tensor batch_input_host_, batch_input_device_;
+    tensor::Tensor batch_input_host_, batch_input_device_;
     const std::int64_t* mapped_batch_input_ = nullptr;
     void upload_batch_input();
     bool batch_input_captured_ = false;

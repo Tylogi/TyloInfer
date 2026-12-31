@@ -18,11 +18,11 @@ void require_state(bool condition, const char* message) {
 MtpState::MtpState(const tyloi::models::Mtp& owner, std::vector<Layout> layout, int64_t hidden)
     : tyloi::models::MtpState(owner), layout_(std::move(layout)), kv_(layout_.size()), hidden_(hidden) {}
 
-std::vector<std::pair<Device, std::size_t>> MtpState::growth(int64_t batch, int64_t tokens, int64_t requested,
-                                                             bool resetting) const {
+std::vector<std::pair<tensor::Device, std::size_t>> MtpState::growth(int64_t batch, int64_t tokens, int64_t requested,
+                                                                     bool resetting) const {
     require_state(batch > 0 && tokens > 0, "invalid MTP state dimensions");
     const auto position = resetting ? 0 : position_;
-    std::vector<std::pair<Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     for (std::size_t i = 0; i < layout_.size(); ++i) {
         const auto& item = layout_[i];
         require_state(position <= item.capacity - tokens, "Qwen MTP history exceeds context capacity");
@@ -48,8 +48,8 @@ std::vector<std::pair<Device, std::size_t>> MtpState::growth(int64_t batch, int6
     return result;
 }
 
-std::vector<Tensor> MtpState::storage() const {
-    std::vector<Tensor> result;
+std::vector<tensor::Tensor> MtpState::storage() const {
+    std::vector<tensor::Tensor> result;
     for (const auto& cache : kv_)
         if (cache.defined()) {
             result.push_back(cache.physical_key);
@@ -110,7 +110,7 @@ std::vector<tyloi::state::KvView> MtpState::views() const {
     return result;
 }
 
-MtpSessionState MtpState::capture(int64_t target_position, const ::tyloi::Tensor& hidden, bool host) const {
+MtpSessionState MtpState::capture(int64_t target_position, const tensor::Tensor& hidden, bool host) const {
     const auto position = target_position - 1;
     if (position <= 0 || position > position_ || !hidden.defined() || hidden.is_encoded() || hidden.dim() != 3 ||
         hidden.size(0) != 1 || hidden.size(1) != 1 || hidden.size(2) != hidden_)
@@ -155,7 +155,7 @@ MtpState::Restore MtpState::prepare(const MtpSessionState& saved) const {
                 ? tyloi::state::kv_packed_width(int(layout.head_dim), layout.quantization.value_bits())
                 : layout.head_dim;
         const auto dtype = layout.quantization.enabled()
-                               ? (layout.device.is_metal() ? ::tyloi::ScalarType::uint32 : ::tyloi::kInt32)
+                               ? (layout.device.is_metal() ? tensor::ScalarType::uint32 : tensor::kInt32)
                                : layout.dtype;
         if (block.capacity > layout.capacity || block.ring || block.k.size(1) != layout.heads ||
             block.k.size(2) != saved.cache_pos || block.k.size(3) != key_width || block.v.size(3) != value_width ||
@@ -170,8 +170,8 @@ class SessionRestore final : public tyloi::models::Restore {
   public:
     SessionRestore(MtpState& state, const MtpSessionState& saved)
         : state_(state), saved_(saved), candidate_(state.prepare(saved_)) {}
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth() const override {
-        std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth() const override {
+        std::vector<std::pair<tensor::Device, std::size_t>> result;
         for (const auto& block : std::get<std::vector<KvSnapshot>>(saved_.payload)) {
             add_kv_restore_growth(result, block);
         }
@@ -196,9 +196,9 @@ class SessionRestore final : public tyloi::models::Restore {
                       ? ops::copy(saved_.last_target_hidden, *saved_.last_target_hidden_destination)
                       : saved_.last_target_hidden;
     }
-    Tensor target_hidden() const override { return hidden_; }
-    std::vector<::tyloi::Tensor> storage() const override {
-        std::vector<::tyloi::Tensor> result;
+    tensor::Tensor target_hidden() const override { return hidden_; }
+    std::vector<tensor::Tensor> storage() const override {
+        std::vector<tensor::Tensor> result;
         if (hidden_)
             result.push_back(hidden_);
         for (const auto& kv : candidate_.kv) {
@@ -215,7 +215,7 @@ class SessionRestore final : public tyloi::models::Restore {
     MtpState& state_;
     MtpSessionState saved_;
     MtpState::Restore candidate_;
-    Tensor hidden_;
+    tensor::Tensor hidden_;
 };
 } // namespace
 

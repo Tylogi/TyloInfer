@@ -3,9 +3,7 @@
 #include <hip/hip_bf16.h>
 #include "packed_nint.cuh"
 #include "packed_nvq.cuh"
-#include "mfe_ffn_launch.h"
 #include <algorithm>
-#include <cstdlib>
 #include "mfq_hip_compat.h"
 
 namespace mfq::cuda {
@@ -921,72 +919,32 @@ __global__ void __launch_bounds__(1024) mfe_ffn_down_reduce_kernel_quad(MfeFfnBa
         else static_cast<__half*>(b.output)[index]=__float2half(output);
     }
 }
-bool mfe_group_dot_enabled() {
-    const char* setting=std::getenv("TYLOINFER_MFE_GROUP_DOT");
-    return !setting || setting[0]!='0';
-}
-bool mfe_gpu_bundle_enabled() {
-    const char* setting=std::getenv("TYLOINFER_MFE_GPU_BUNDLE");
-    return !setting || setting[0]!='0';
-}
 template<bool Grouped>
 void launch_mfe_down_path(const MfeFfnBatch& b,int partition,hipStream_t stream) {
     if constexpr(Grouped)partition|=16;
     if(b.shared) {
-        if(mfe_gpu_bundle_enabled()) {
-            const auto warps=mfe_ffn_down_launch_warps(reinterpret_cast<const void*>(mfe_ffn_down_reduce_kernel_quad<true,Grouped>),
-                b.routes+(b.shared?1:0));
-            mfe_ffn_down_reduce_kernel_quad<true,Grouped><<<dim3((b.output_width+3)/4,b.tokens),dim3(32,warps),0,stream>>>(b,partition);
-        }else {
-            const auto warps=mfe_ffn_down_launch_warps(reinterpret_cast<const void*>(mfe_ffn_down_reduce_kernel_quad<false,Grouped>),
-                b.routes+(b.shared?1:0));
-            mfe_ffn_down_reduce_kernel_quad<false,Grouped><<<dim3((b.output_width+3)/4,b.tokens),dim3(32,warps),0,stream>>>(b,partition);
-        }
+        const auto warps = b.routes + (b.shared ? 1 : 0);
+        mfe_ffn_down_reduce_kernel_quad<true,Grouped><<<dim3((b.output_width+3)/4,b.tokens),dim3(32,warps),0,stream>>>(b,partition);
         return;
     }
-    if(mfe_gpu_bundle_enabled()) {
-        const auto warps=mfe_ffn_down_launch_warps(reinterpret_cast<const void*>(mfe_ffn_down_reduce_kernel<true,Grouped>),
-            b.routes+(b.shared?1:0));
-        mfe_ffn_down_reduce_kernel<true,Grouped><<<dim3((b.output_width+1)/2,b.tokens),dim3(32,warps),0,stream>>>(b,partition);
-    }else {
-        const auto warps=mfe_ffn_down_launch_warps(reinterpret_cast<const void*>(mfe_ffn_down_reduce_kernel<false,Grouped>),
-            b.routes+(b.shared?1:0));
-        mfe_ffn_down_reduce_kernel<false,Grouped><<<dim3((b.output_width+1)/2,b.tokens),dim3(32,warps),0,stream>>>(b,partition);
-    }
+    const auto warps = b.routes + (b.shared ? 1 : 0);
+    mfe_ffn_down_reduce_kernel<true,Grouped><<<dim3((b.output_width+1)/2,b.tokens),dim3(32,warps),0,stream>>>(b,partition);
 }
 template<bool Grouped>
 void launch_mfe_gate_up_path(const MfeFfnBatch& b,int partition,int width,hipStream_t stream) {
     if constexpr(Grouped)partition|=16;
-    const char* setting=std::getenv("TYLOINFER_MFE_PARALLEL_GU");
-    const bool parallel=!setting || setting[0]!='0';
-    if(parallel) {
-        const char* shared_first=std::getenv("TYLOINFER_MFE_SHARED_FIRST");
-        const char* early=std::getenv("TYLOINFER_MFE_EARLY_GU");
-        if(b.plan_ready && b.resident_plan_overlap && (!early || early[0]!='0'))partition|=8;
-        // Bit 2 changes CTA order; the lower bits retain the transfer partition.
-        if(b.shared && (!shared_first || shared_first[0]!='0'))partition|=4;
-        const bool bundle=mfe_gpu_bundle_enabled();
-        int warps=bundle?8:4;
-        if(const char* requested=std::getenv("TYLOINFER_MFE_GU_WARPS")) {
-            const int value=std::atoi(requested);
-            if(value==4 || value==8 || value==16)warps=value;
-        }
-        const dim3 grid((width+warps-1)/warps,b.tokens*(b.routes+(b.shared?1:0)));
-        if(bundle)
-            mfe_ffn_parallel_gate_up_kernel<2,Grouped><<<grid,dim3(32,warps),0,stream>>>(b,partition);
-        else
-            mfe_ffn_parallel_gate_up_kernel<1,Grouped><<<grid,dim3(32,warps),0,stream>>>(b,partition);
-    } else {
-        mfe_ffn_gate_up_kernel<Grouped><<<dim3((width+7)/8,b.tokens*(b.routes+(b.shared?1:0))),dim3(32,4),0,stream>>>(b,partition);
-    }
+    if(b.plan_ready && b.resident_plan_overlap)partition|=8;
+    // Bit 2 changes CTA order; the lower bits retain the transfer partition.
+    if(b.shared)partition|=4;
+    constexpr int warps = 8;
+    const dim3 grid((width+warps-1)/warps,b.tokens*(b.routes+(b.shared?1:0)));
+    mfe_ffn_parallel_gate_up_kernel<2,Grouped><<<grid,dim3(32,warps),0,stream>>>(b,partition);
 }
 void launch_mfe_down(const MfeFfnBatch& b,int partition,hipStream_t stream) {
-    if(mfe_group_dot_enabled())launch_mfe_down_path<true>(b,partition,stream);
-    else launch_mfe_down_path<false>(b,partition,stream);
+    launch_mfe_down_path<true>(b,partition,stream);
 }
 void launch_mfe_gate_up(const MfeFfnBatch& b,int partition,int width,hipStream_t stream) {
-    if(mfe_group_dot_enabled())launch_mfe_gate_up_path<true>(b,partition,width,stream);
-    else launch_mfe_gate_up_path<false>(b,partition,width,stream);
+    launch_mfe_gate_up_path<true>(b,partition,width,stream);
 }
 
 }
