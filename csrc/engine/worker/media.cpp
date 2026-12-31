@@ -5,7 +5,7 @@
 #include "runtime.h"
 #include "engine/engine.h"
 #include "engine/requests/media.h"
-#include "engine/requests/media/prepare.h"
+#include "engine/media/prepare.h"
 #include "engine/requests/request.h"
 #include "engine/requests/result.h"
 

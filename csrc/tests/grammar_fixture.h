@@ -2,7 +2,7 @@
 
 #include "gguf.h"
 #include "engine/requests/sampling.h"
-#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/text/tokenizer/tokenizer.h"
 
 #include <map>
 #include <memory>

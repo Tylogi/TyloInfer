@@ -1,8 +1,8 @@
 #include "prepare.h"
 #include "prompt.h"
 
-#include "engine/requests/pipeline/processor.h"
-#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/text/processor.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include "engine/weights/source/meta.h"
 
 #include <algorithm>

@@ -2,7 +2,7 @@
 #include "../generation/mtp/policy.h"
 #include "engine/generation/policy.h"
 #include "engine/models/prompt.h"
-#include "engine/requests/pipeline/processor.h"
+#include "engine/text/processor.h"
 #include "engine/error.h"
 
 #include <algorithm>

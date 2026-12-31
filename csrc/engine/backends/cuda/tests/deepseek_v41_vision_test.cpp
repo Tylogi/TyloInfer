@@ -4,7 +4,7 @@
 #include "engine/models/deepseek_v41/vision.h"
 #include "engine/models/deepseek_v41/state.h"
 #include "engine/generation/prefill/prefill.h"
-#include "engine/requests/pipeline/output.h"
+#include "engine/generation/output.h"
 #include "engine/weights/loader.h"
 #include <iostream>
 

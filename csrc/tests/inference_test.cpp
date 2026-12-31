@@ -1,10 +1,10 @@
 #include "tests/support/check.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/models/prepare.h"
-#include "engine/requests/pipeline/output.h"
-#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/generation/output.h"
+#include "engine/text/stream.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include "engine/generation/policy.h"
-#include "engine/requests/chat/templates.h"
 #include "tests/support/chat_fixture.h"
 #include <stdexcept>
 #include <utility>

@@ -16,7 +16,7 @@
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
 #include "engine/models/source/model_graph.h"
-#include "engine/requests/pipeline/processor.h"
+#include "engine/text/processor.h"
 #include "engine/state/session/sessions.h"
 #include "engine/residency.h"
 #include "engine/weights/memory.h"

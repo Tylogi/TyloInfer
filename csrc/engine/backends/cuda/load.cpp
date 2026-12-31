@@ -16,7 +16,7 @@
 #include "engine/models/source/decision.h"
 #include "engine/models/session/cache.h"
 #include "engine/models/input.h"
-#include "engine/requests/pipeline/processor.h"
+#include "engine/text/processor.h"
 #include "engine/state/session/sessions.h"
 
 #include "engine/backends/cuda/native/device.h"

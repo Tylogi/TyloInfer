@@ -33,8 +33,8 @@
 #include "engine/models/prepare.h"
 #include "engine/models/source/model.h"
 #include "engine/scheduler/request.h"
-#include "engine/requests/pipeline/processor.h"
-#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/text/processor.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include <stdexcept>
 #include <type_traits>
 

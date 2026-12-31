@@ -1,6 +1,6 @@
 #include "tokenizer_inspect.h"
 
-#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include "model.h"
 
 #include <cstring>

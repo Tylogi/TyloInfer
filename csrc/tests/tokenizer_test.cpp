@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "engine/requests/chat/format.h"
+#include "engine/text/chat/format.h"
 #include "gguf.h"
-#include "engine/requests/tokenizer/context.h"
-#include "engine/requests/grammar/gbnf.h"
-#include "engine/requests/tokenizer/unicode.h"
-#include "engine/requests/jinja/parser.h"
+#include "engine/text/tokenizer/context.h"
+#include "engine/text/grammar/gbnf.h"
+#include "engine/text/tokenizer/unicode.h"
+#include "engine/text/jinja/parser.h"
 
 #include <cmath>
 #include <cstdio>

@@ -1,6 +1,6 @@
 #include "model.h"
 
-#include "engine/requests/pipeline/processor.h"
+#include "engine/text/processor.h"
 #include "tokenizer_inspect.h"
 
 #include <cstdint>

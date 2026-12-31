@@ -1,7 +1,7 @@
 #include "chat_fixture.h"
 
-#include "engine/requests/chat/templates.h"
-#include "engine/requests/chat/syntax.h"
+#include "engine/text/chat/templates.h"
+#include "engine/text/chat/syntax.h"
 
 #include <utility>
 

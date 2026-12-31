@@ -1,6 +1,6 @@
 #include "engine/generation/mtp/batch_policy.h"
 #include "engine/generation/mtp/policy.h"
-#include "engine/requests/pipeline/output.h"
+#include "engine/generation/output.h"
 
 #include <array>
 #include <cmath>

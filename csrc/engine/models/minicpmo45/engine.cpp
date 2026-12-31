@@ -1,7 +1,7 @@
 #include "engine/models/minicpmo45/engine.h"
 #include "engine/models/minicpmo45/duplex.h"
 #include "engine/models/minicpmo45/text/model.h"
-#include "engine/requests/pipeline/processor.h"
+#include "engine/text/processor.h"
 #include "engine/state/session/sessions.h"
 
 #include <exception>

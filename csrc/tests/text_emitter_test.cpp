@@ -1,5 +1,5 @@
 #include "tests/support/check.h"
-#include "engine/requests/pipeline/output.h"
+#include "engine/text/stream.h"
 #include <string>
 
 using test_check::require;

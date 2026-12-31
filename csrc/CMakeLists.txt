@@ -174,10 +174,13 @@ add_subdirectory(engine/models/source)
 add_subdirectory(engine/backends/cpu)
 add_subdirectory(engine/state)
 add_subdirectory(engine/io)
+add_subdirectory(engine/util)
 add_subdirectory(engine/weights/source)
-# Engine request contracts, tokenizer/text runtime, and media preprocessing
+# Engine request contracts, text codecs, and media preprocessing
 # are pure CPU L0 libraries independent of transport and GPU backends.
 add_subdirectory(engine/requests)
+add_subdirectory(engine/text)
+add_subdirectory(engine/media)
 
 add_subdirectory(engine)
 add_subdirectory(engine/models)

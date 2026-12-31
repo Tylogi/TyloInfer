@@ -8,7 +8,7 @@
 #endif
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/engine.h"
-#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include "engine/scheduler/request.h"
 #include "engine/weights/source/formats.h"
 

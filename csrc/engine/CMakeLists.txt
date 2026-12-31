@@ -44,6 +44,7 @@ add_library(mfq-engine STATIC
     generation/decode.cpp
     generation/generation.cpp
     generation/decision.cpp
+    generation/output.cpp
     generation/policy.cpp
     generation/prefill/prefill.cpp
     generation/prefill/preparation.cpp
@@ -147,7 +148,7 @@ target_link_libraries(mfq-engine PUBLIC
 )
 set_target_properties(mfq-engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-target_link_libraries(mfq-engine PRIVATE mfq-text mfq-tokenizer mfq-io)
+target_link_libraries(mfq-engine PRIVATE mfq-text mfq-tokenizer mfq-util mfq-io)
 
 if(NOT TYLOINFER_BUILD_CUDA_ENGINE AND NOT TYLOINFER_BUILD_METAL_RUNTIME)
     target_sources(mfq-engine PRIVATE backends/cpu/executor/executor.cpp)

@@ -1,5 +1,5 @@
 #include "engine/models/prompt.h"
-#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/text/tokenizer/tokenizer.h"
 
 #include <algorithm>
 

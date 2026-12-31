@@ -37,7 +37,7 @@ export const includeRoots = [
 const modules = [
   /^engine\/worker\//,
   /^transport\/rpc\//,
-  /^engine\/requests\/(?:tokenizer|grammar|jinja|chat|pipeline|media)\//,
+  /^engine\/text\/(?:tokenizer|grammar|jinja|chat)\//,
   /^engine\/backends\/[^/]+\//,
   /^(?:engine|optimizations|backends)\/[^/]+\//,
   /^[^/]+\//,
@@ -60,7 +60,7 @@ const weightReaders = /^engine\/weights\/(?:source\/.*|moe\/profile)\.cpp$/;
 const jsonConsumers = [
   weightReaders,
   /^(?:host|transport|tests|tools)\/.*\.cpp$/,
-  /^engine\/(?!(?:tensor|ops|scheduler|plugins|weights)\/).*\.cpp$/,
+  /^engine\/(?!(?:tensor|ops|scheduler|plugins|weights|util|requests)\/).*\.cpp$/,
 ];
 const sdk = {
   cuda: /^(?:(?:cuda|cublas|cudnn|cufft|curand|cusparse|cusolver|nvrtc|nccl)[^/]*\.h|(?:mma|vector_types|math_constants)\.h|(?:cuda|cub|thrust)\/)/,
@@ -93,12 +93,10 @@ export const budgets = [
 export const firstPartyPattern =
   /^(?:engine|apps|host|transport|plugins|optimizations|tools|tests)\//;
 const publicRequests = /^engine\/requests\/(?:chat|media|sampling|request|result)\.h$/;
-const textPublic =
-  /^engine\/requests\/(?:pipeline\/(?:processor|output)\.h$|tokenizer\/tokenizer\.h$)/;
+const textPublic = /^engine\/text\/(?:(?:processor|stream)\.h$|tokenizer\/tokenizer\.h$)/;
 const textPrivate =
-  /^engine\/requests\/(?:(?:strings|log)\.h$|tokenizer\/(?!tokenizer\.h$)|grammar\/|jinja\/|chat\/)|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
-const text =
-  /^engine\/requests\/(?:(?:strings|log)\.h$|(?:tokenizer|grammar|jinja|chat|pipeline)\/)|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
+  /^engine\/text\/(?:tokenizer\/(?!tokenizer\.h$)|grammar\/|jinja\/|chat\/)|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
+const text = /^engine\/text\/|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
 const backend = /^(?:engine\/)?backends\/[^/]+\//;
 const kernels = /^engine\/backends\/[^/]+\/kernels\//;
 const weightDependencies =
@@ -137,7 +135,7 @@ const directions: Direction[] = [
   { from: /^engine\/(?!plugins\/)/, deny: /^plugins\// },
   { from: /^engine\/(?:models\/|residency\.h$)/, deny: backend },
   { from: kernels, deny: /^engine\/backends\/[^/]+\/executor\// },
-  { from: /^engine\/(?!requests\/)/, deny: textPrivate },
+  { from: /^engine\/(?!text\/)/, deny: textPrivate },
   {
     from: textPublic,
     allow: publicRequests,
@@ -147,6 +145,10 @@ const directions: Direction[] = [
     allow: /^engine\/(?:(?:tensor|memory|io)\/|(?:error|metrics)\.h$)/,
   },
   {
+    from: /^engine\/util\//,
+    allow: /^engine\/util\//,
+  },
+  {
     from: /^engine\/tensor\/(?:tensor|dense|views)\.cpp$/,
     allow: /^engine\/(?:tensor\/tensor|error)\.h$/,
   },
@@ -154,36 +156,37 @@ const directions: Direction[] = [
     from: /^engine\/tensor\/encoding\//,
     allow: /^engine\/tensor\/(?:types\.h$|tensor\.h$|encoding\/)/,
   },
-  { from: /^engine\/requests\//, deny: /^engine\/(?:models|weights|backends)\// },
+  { from: /^engine\/(?:requests|text|media)\//, deny: /^engine\/(?:models|weights|backends)\// },
   {
-    from: /^engine\/requests\/media\/.*\.(?:cpp|mm)$/,
-    allow: /^engine\/requests\/media\//,
+    from: /^engine\/media\/.*\.(?:cpp|mm)$/,
+    allow: /^engine\/(?:media\/|util\/)/,
   },
   {
-    from: /^engine\/requests\/media\/.*\.(?:h|hpp|cuh)$/,
-    allow: /^engine\/(?:requests\/media\.h|tensor\/types\.h)$/,
+    from: /^engine\/media\/.*\.(?:h|hpp|cuh)$/,
+    allow: /^engine\/(?:requests\/media\.h|tensor\/types\.h|util\/)$/,
   },
   {
-    from: /^engine\/requests\/tokenizer\//,
-    allow: /^engine\/(?:requests\/(?:tokenizer\/|(?:strings|log)\.h$)|tensor\/encoding\/ggml\/)/,
+    from: /^engine\/text\/tokenizer\//,
+    allow: /^engine\/(?:text\/tokenizer\/|util\/|tensor\/encoding\/ggml\/include\/)/,
   },
   {
-    from: /^engine\/requests\/jinja\//,
-    allow: /^engine\/requests\/(?:jinja\/|strings\.h$)/,
+    from: /^engine\/text\/jinja\//,
+    allow: /^engine\/(?:text\/jinja\/|util\/strings\.h$)/,
   },
   {
-    from: /^engine\/requests\/grammar\//,
-    allow: /^engine\/requests\/(?:grammar\/|tokenizer\/|(?:sampling|strings|log)\.h$)/,
-  },
-  {
-    from: /^engine\/requests\/chat\//,
+    from: /^engine\/text\/grammar\//,
     allow:
-      /^engine\/(?:requests\/(?:chat\/|jinja\/|grammar\/|tokenizer\/|(?:chat|sampling|request|result|strings|log)\.h$)|tensor\/encoding\/ggml\/)/,
+      /^engine\/(?:text\/(?:grammar\/|tokenizer\/)|requests\/sampling\.h$|util\/|tensor\/encoding\/ggml\/include\/)/,
   },
   {
-    from: /^engine\/requests\/pipeline\//,
+    from: /^engine\/text\/chat\//,
     allow:
-      /^engine\/requests\/(?:pipeline\/|chat\/templates\.h$|tokenizer\/tokenizer\.h$|(?:chat|media|sampling|request|result|strings)\.h$)/,
+      /^engine\/(?:text\/(?:chat\/|jinja\/|grammar\/|tokenizer\/)|requests\/(?:chat|sampling|request|result)\.h$|util\/|tensor\/encoding\/ggml\/include\/)/,
+  },
+  {
+    from: /^engine\/text\/[^/]+$/,
+    allow:
+      /^engine\/(?:text\/(?:[^/]+$|chat\/templates\.h$|tokenizer\/tokenizer\.h$)|requests\/(?:chat|media|sampling|request|result)\.h$|util\/)/,
   },
   { from: /^plugins\//, allow: /^plugins\// },
   { from: /^optimizations\//, allow: /^(?:plugins|optimizations)\// },
@@ -232,7 +235,7 @@ export function forbiddenEdge({ file, target, kind }: Edge): boolean {
   if (kind === 'local') return forbiddenLocal(file, target);
   if (kind === 'sdk') {
     if (file.startsWith('optimizations/')) return false;
-    if (sdk.media.test(target)) return !/^engine\/requests\/media\/.*\.mm$/.test(file);
+    if (sdk.media.test(target)) return !/^engine\/media\/.*\.mm$/.test(file);
     const device = sdk.cuda.test(target) ? 'cuda' : sdk.hip.test(target) ? 'hip' : 'metal';
     if (device === 'hip' && /^backends\/hip\/.*\.hip$/.test(file)) return false;
     return !file.startsWith('engine/backends/' + device + '/');
@@ -264,18 +267,16 @@ export const isolation: Isolation[] = [
   },
   { from: /^(?:engine|transport|host)\//, forbidden: ({ target }) => json.test(target) },
   {
-    from: /^engine\/(?!backends\/[^/]+\/|requests\/(?:tokenizer|grammar|jinja|chat)\/)/,
+    from: /^engine\/(?!backends\/[^/]+\/|text\/)/,
     forbidden: ({ kind, target }) => kind === 'sdk' || mlx.test(target) || target === 'fstream',
   },
   {
-    from: /^engine\/requests\/(?!(?:tokenizer|grammar|jinja|chat|pipeline)\/|(?:strings|log)\.h$)/,
+    from: /^engine\/requests\//,
     forbidden: ({ target }) => text.test(target),
   },
   {
     from: /^transport\//,
-    forbidden: ({ target }) =>
-      text.test(target) ||
-      /^engine\/(?:engine|requests\/pipeline\/(?:processor|output))\.h$/.test(target),
+    forbidden: ({ target }) => text.test(target) || /^engine\/engine\.h$/.test(target),
   },
   {
     from: /^engine\/tensor\/types\.h$/,

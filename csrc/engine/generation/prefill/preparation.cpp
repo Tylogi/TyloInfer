@@ -2,7 +2,7 @@
 #include "engine/generation/drain.h"
 
 #include "engine/executor.h"
-#include "engine/requests/pipeline/output.h"
+#include "engine/generation/output.h"
 #include "engine/residency.h"
 #include "engine/weights/layout/prefetch.h"
 

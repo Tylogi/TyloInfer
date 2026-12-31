@@ -1,10 +1,10 @@
 #include "engine/models/source/model.h"
-#include "engine/requests/pipeline/processor.h"
+#include "engine/text/processor.h"
 #include "engine/generation/policy.h"
 #include "engine/models/prompt.h"
 #include "engine/models/source/decision.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
-#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>

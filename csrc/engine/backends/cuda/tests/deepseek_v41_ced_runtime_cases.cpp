@@ -5,7 +5,7 @@
 #include "engine/generation/prefill/prefill.h"
 #include "engine/models/deepseek_v41/session_codec.h"
 #include "engine/models/session/cache.h"
-#include "engine/requests/pipeline/output.h"
+#include "engine/generation/output.h"
 #include "engine/requests/request.h"
 #include "engine/weights/layout/prefetch.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
