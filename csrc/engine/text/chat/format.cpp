@@ -1,17 +1,18 @@
 #include "format.h"
 
-#include "helpers.h"
 #include "autoparser.h"
+#include "helpers.h"
+#include "peg.h"
 #include "syntax.h"
+#include "engine/text/grammar/schema.h"
+#include "engine/text/jinja/caps.h"
+#include "engine/text/jinja/parser.h"
+#include "engine/text/jinja/runtime.h"
+#include "engine/text/jinja/value.h"
+#include "engine/text/tokenizer/tokenizer.h"
 #include "engine/util/log.h"
 #include "engine/util/strings.h"
 #include "ggml.h"
-#include "engine/text/grammar/schema.h"
-#include "engine/text/jinja/parser.h"
-#include "engine/text/jinja/value.h"
-#include "engine/text/jinja/runtime.h"
-#include "engine/text/jinja/caps.h"
-#include "peg.h"
 
 #include <nlohmann/json.hpp>
 
@@ -33,46 +34,12 @@
 #include <vector>
 
 using tyloi::engine::Continuation;
+using tyloi::engine::GrammarTriggerKind;
 using tyloi::engine::Message;
-
-namespace {
-
-std::vector<mfq_text_token> common_tokenize(const mfq_text_vocab* vocab, const std::string& text, bool add_special,
-                                            bool parse_special) {
-    int32_t count = mfq_text_tokenize(vocab, text.data(), static_cast<int32_t>(text.size()), nullptr, 0, add_special,
-                                      parse_special);
-    if (count == std::numeric_limits<int32_t>::min())
-        throw std::runtime_error("tokenization result exceeds int32_t");
-    if (count == 0)
-        return {};
-    if (count > 0)
-        throw std::runtime_error("invalid tokenizer sizing result");
-    std::vector<mfq_text_token> result(static_cast<size_t>(-count));
-    count = mfq_text_tokenize(vocab, text.data(), static_cast<int32_t>(text.size()), result.data(),
-                              static_cast<int32_t>(result.size()), add_special, parse_special);
-    if (count < 0)
-        throw std::runtime_error("tokenizer sizing changed unexpectedly");
-    result.resize(static_cast<size_t>(count));
-    return result;
-}
-
-std::string common_token_to_piece(const mfq_text_vocab* vocab, mfq_text_token token, bool special) {
-    char local[128];
-    int32_t count = mfq_text_token_to_piece(vocab, token, local, static_cast<int32_t>(sizeof(local)), 0, special);
-    if (count >= 0)
-        return std::string(local, local + count);
-    std::string result(static_cast<size_t>(-count), '\0');
-    count = mfq_text_token_to_piece(vocab, token, result.data(), static_cast<int32_t>(result.size()), 0, special);
-    if (count < 0)
-        throw std::runtime_error("token piece sizing changed unexpectedly");
-    result.resize(static_cast<size_t>(count));
-    return result;
-}
-
-} // namespace
 using tyloi::engine::MessageDiff;
 using tyloi::engine::ReasoningFormat;
 using tyloi::engine::TemplateInputs;
+using tyloi::engine::Tokenizer;
 using tyloi::engine::Tool;
 using tyloi::engine::ToolChoice;
 using json = nlohmann::ordered_json;
@@ -85,18 +52,6 @@ static std::string format_time(const std::chrono::system_clock::time_point& now,
     ss << std::put_time(&local_time, format.c_str());
     auto res = ss.str();
     return res;
-}
-
-static json safe_args_parse(const std::string& to_parse) {
-    std::string stripped = to_parse;
-    if (to_parse.at(0) == '"' && to_parse.at(to_parse.length() - 1) == '"') {
-        stripped = to_parse.substr(1, to_parse.length() - 1);
-    }
-    try {
-        return json::parse(stripped);
-    } catch (json::exception& e) {
-        return stripped;
-    }
 }
 
 static std::string string_diff(const std::string& last, const std::string& current) {
@@ -155,96 +110,6 @@ std::string render_content(const Message& message) {
 }
 
 } // namespace tyloi::engine
-
-common_chat_role common_chat_role_from_string(const std::string& role) {
-    if (role == "system") {
-        return COMMON_CHAT_ROLE_SYSTEM;
-    }
-    if (role == "assistant") {
-        return COMMON_CHAT_ROLE_ASSISTANT;
-    }
-    if (role == "user") {
-        return COMMON_CHAT_ROLE_USER;
-    }
-    if (role == "tool") {
-        return COMMON_CHAT_ROLE_TOOL;
-    }
-    return COMMON_CHAT_ROLE_UNKNOWN;
-}
-
-const char* common_chat_role_to_string(common_chat_role role) {
-    switch (role) {
-    case COMMON_CHAT_ROLE_SYSTEM:
-        return "system";
-    case COMMON_CHAT_ROLE_ASSISTANT:
-        return "assistant";
-    case COMMON_CHAT_ROLE_USER:
-        return "user";
-    case COMMON_CHAT_ROLE_TOOL:
-        return "tool";
-    case COMMON_CHAT_ROLE_UNKNOWN:
-        return "";
-    }
-    return "";
-}
-
-bool MessageSpans::is_user_start(int32_t pos) const {
-    for (auto it = spans.begin(); it != spans.end(); ++it) {
-        if (it->role == COMMON_CHAT_ROLE_USER && pos == (int32_t)it->pos) {
-            return true;
-        }
-    }
-    return false;
-}
-
-int32_t MessageSpans::last_user_message_pos() const {
-    for (auto it = spans.rbegin(); it != spans.rend(); ++it) {
-        if (it->role == COMMON_CHAT_ROLE_USER) {
-            return (int32_t)it->pos;
-        }
-    }
-    return -1;
-}
-
-void MessageDelimiters::tokenize(const mfq_text_vocab* vocab) {
-    for (auto& d : delimiters) {
-        d.tokens = common_tokenize(vocab, d.delimiter, false, true);
-    }
-}
-
-MessageSpans MessageDelimiters::split(const mfq_text_tokens& tokens, const std::map<size_t, size_t>& skips) const {
-    std::vector<std::pair<common_chat_role, size_t>> matches;
-
-    auto skip = skips.begin();
-    for (size_t i = 0; i < tokens.size();) {
-        if (skip != skips.end() && i == skip->first) {
-            i += skip->second;
-            ++skip;
-            continue;
-        }
-        for (const auto& d : delimiters) {
-            if (i + d.tokens.size() > tokens.size()) {
-                continue;
-            }
-            if (std::equal(d.tokens.begin(), d.tokens.end(), tokens.begin() + i)) {
-                matches.emplace_back(d.role, i);
-                break;
-            }
-        }
-        i++;
-    }
-
-    matches.emplace_back(COMMON_CHAT_ROLE_UNKNOWN, tokens.size());
-
-    MessageSpans spans;
-    for (size_t i = 0; i + 1 < matches.size(); i++) {
-        const auto& curr = matches[i];
-        const auto& next = matches[i + 1];
-        spans.add(curr.first, curr.second, next.second - curr.second);
-    }
-
-    return spans;
-}
 
 static json msg_to_json_oaicompat(const Message& msg, bool concat_typed_text = false) {
     const auto& self = msg;
@@ -408,28 +273,6 @@ common_chat_template::common_chat_template(const std::string& source, const std:
     caps = jinja::caps_get(prog);
 }
 
-struct common_chat_templates {
-    bool add_bos;
-    bool add_eos;
-    bool has_explicit_template; // Model had builtin template or template overridden was specified.
-    std::unique_ptr<common_chat_template> template_default; // always set (defaults to chatml)
-    std::unique_ptr<common_chat_template> template_tool_use;
-};
-
-bool common_chat_templates_support_enable_thinking(const common_chat_templates* chat_templates) {
-    TemplateInputs inputs;
-    Message msg;
-    msg.role = "user";
-    msg.content = "test";
-    inputs.messages = {msg};
-    inputs.enable_thinking = true;
-    inputs.add_generation_prompt = true;
-    inputs.reasoning_format = ReasoningFormat::DeepSeek;
-
-    auto params = common_chat_templates_apply(chat_templates, inputs);
-    return params.supports_thinking;
-}
-
 static json render_message_to_json(const std::vector<Message>& msgs, const jinja::caps& c) {
     if (!c.supports_string_content && !c.supports_typed_content) {
         LOG_WRN("%s: Neither string content nor typed content is supported by the template. This is unexpected and may "
@@ -497,65 +340,20 @@ static json tools_to_json_oaicompat(const std::vector<Tool>& tools) {
     "  {{- '<|im_start|>assistant\n' -}}\n"                                                                            \
     "{%- endif -%}"
 
-void common_chat_templates_free(struct common_chat_templates* tmpls) { delete tmpls; }
-
-bool common_chat_templates_was_explicit(const struct common_chat_templates* tmpls) {
-    return tmpls->has_explicit_template;
-}
-
 // LFM2 format detection: template uses <|tool_list_start|>[...]<|tool_list_end|> around the tool list
 // and <|tool_call_start|>[...]<|tool_call_end|> around each tool call
 static bool is_lfm2_template(const std::string& src) {
     return src.find("<|tool_list_start|>") != std::string::npos && src.find("<|tool_list_end|>") != std::string::npos;
 }
 
-common_chat_prompt_preset common_chat_get_asr_prompt(const common_chat_templates* chat_templates) {
-    common_chat_prompt_preset asr_preset;
-    asr_preset.system = "";
-    asr_preset.user = "Transcribe audio to text";
-
-    if (chat_templates && chat_templates->template_default &&
-        is_lfm2_template(chat_templates->template_default->source())) {
-        asr_preset.system = "Perform ASR.";
-        asr_preset.user = "";
-    }
-
-    return asr_preset;
-}
-
-std::string common_chat_templates_source(const struct common_chat_templates* tmpls, const std::string& variant) {
-    if (!variant.empty()) {
-        if (variant == "tool_use") {
-            if (tmpls->template_tool_use) {
-                return tmpls->template_tool_use->source();
-            }
-            return "";
-        }
-        LOG_DBG("%s: unknown template variant: %s\n", __func__, variant.c_str());
-    }
-    return tmpls->template_default->source();
-}
-
-common_chat_templates_ptr common_chat_templates_init(const struct mfq_text_context* context,
-                                                     const std::string& chat_template_override,
-                                                     const std::string& bos_token_override,
-                                                     const std::string& eos_token_override) {
+std::unique_ptr<common_chat_templates> common_chat_templates_init(const Tokenizer& tokenizer,
+                                                                  const std::string& chat_template_override) {
     std::string default_template_src;
     std::string template_tool_use_src;
 
-    bool has_explicit_template = !chat_template_override.empty();
     if (chat_template_override.empty()) {
-        GGML_ASSERT(context != nullptr);
-        const auto* str = mfq_text_get_chat_template(context, /* name */ nullptr);
-        if (str) {
-            default_template_src = str;
-            has_explicit_template = true;
-        }
-        str = mfq_text_get_chat_template(context, /* name */ "tool_use");
-        if (str) {
-            template_tool_use_src = str;
-            has_explicit_template = true;
-        }
+        default_template_src = tokenizer.chat_template();
+        template_tool_use_src = tokenizer.chat_template("tool_use");
     } else {
         default_template_src = chat_template_override;
     }
@@ -573,9 +371,9 @@ common_chat_templates_ptr common_chat_templates_init(const struct mfq_text_conte
         // search for the error message and patch it
         && default_template_src.find("in message.content or") != std::string::npos) {
         tyloi::util::replace_all(default_template_src,
-                           "{%- if \"<|channel|>analysis<|message|>\" in message.content or "
-                           "\"<|channel|>final<|message|>\" in message.content %}",
-                           "{%- if false %}");
+                                 "{%- if \"<|channel|>analysis<|message|>\" in message.content or "
+                                 "\"<|channel|>final<|message|>\" in message.content %}",
+                                 "{%- if false %}");
     }
 
     // TODO @aldehir : this is a temporary fix, pending Minja changes
@@ -584,46 +382,36 @@ common_chat_templates_ptr common_chat_templates_init(const struct mfq_text_conte
         // search for the error message and patch it
         && default_template_src.find("if (message['content'] is none or") != std::string::npos) {
         tyloi::util::replace_all(default_template_src,
-                           "{%- if (message['content'] is none or message['content'] == '' or "
-                           "message['content']|length == 0) and (message['tool_calls'] is not defined or "
-                           "message['tool_calls'] is none or message['tool_calls']|length == 0) %}",
-                           "{%- if false %}");
+                                 "{%- if (message['content'] is none or message['content'] == '' or "
+                                 "message['content']|length == 0) and (message['tool_calls'] is not defined or "
+                                 "message['tool_calls'] is none or message['tool_calls']|length == 0) %}",
+                                 "{%- if false %}");
     }
 
-    std::string token_bos = bos_token_override;
-    std::string token_eos = eos_token_override;
-    bool add_bos = false;
-    bool add_eos = false;
-    if (context) {
-        const auto* vocab = mfq_text_get_vocab(context);
-        const auto get_token = [&](mfq_text_token token, const char* name, const char* jinja_variable_name) {
-            if (token == TYLOINFER_TEXT_TOKEN_NULL) {
-                if (default_template_src.find(jinja_variable_name) != std::string::npos ||
-                    template_tool_use_src.find(jinja_variable_name) != std::string::npos) {
-                    LOG_WRN("common_chat_templates_init: warning: vocab does not have a %s token, jinja template won't "
-                            "work as intended.\n",
-                            name);
-                }
-                return std::string();
+    const auto get_token = [&](std::int32_t token, const char* name, const char* jinja_variable_name) {
+        if (token < 0) {
+            if (default_template_src.find(jinja_variable_name) != std::string::npos ||
+                template_tool_use_src.find(jinja_variable_name) != std::string::npos) {
+                LOG_WRN("common_chat_templates_init: warning: vocab does not have a %s token, jinja template won't "
+                        "work as intended.\n",
+                        name);
             }
-            return common_token_to_piece(vocab, token, true);
-        };
-        token_bos = get_token(mfq_text_vocab_bos(vocab), "BOS", "bos_token");
-        token_eos = get_token(mfq_text_vocab_eos(vocab), "EOS", "eos_token");
-        add_bos = mfq_text_vocab_get_add_bos(vocab);
-        add_eos = mfq_text_vocab_get_add_eos(vocab);
-    }
-    common_chat_templates_ptr tmpls(new common_chat_templates());
-    tmpls->has_explicit_template = has_explicit_template;
-    tmpls->add_bos = add_bos;
-    tmpls->add_eos = add_eos;
+            return std::string();
+        }
+        return tokenizer.piece(token, true);
+    };
+    const std::string token_bos = get_token(tokenizer.bos_token(), "BOS", "bos_token");
+    const std::string token_eos = get_token(tokenizer.eos_token(), "EOS", "eos_token");
+
+    auto tmpls = std::make_unique<common_chat_templates>();
+    tmpls->add_bos = tokenizer.add_bos();
+    tmpls->add_eos = tokenizer.add_eos();
     try {
         tmpls->template_default = std::make_unique<common_chat_template>(default_template_src, token_bos, token_eos);
     } catch (const std::exception& e) {
         LOG_ERR("%s: error: %s\n", __func__, e.what());
         LOG_ERR("%s: failed to initialize chat template\n", __func__);
-        LOG_ERR("%s: please consider disabling jinja via --no-jinja, or using another chat template\n", __func__);
-        throw e;
+        throw;
     }
     if (!template_tool_use_src.empty()) {
         try {
@@ -636,12 +424,10 @@ common_chat_templates_ptr common_chat_templates_init(const struct mfq_text_conte
     return tmpls;
 }
 
-const char* common_chat_format_name(common_chat_format format) {
+static const char* common_chat_format_name(common_chat_format format) {
     switch (format) {
     case COMMON_CHAT_FORMAT_CONTENT_ONLY:
         return "Content-only";
-    case COMMON_CHAT_FORMAT_PEG_SIMPLE:
-        return "peg-simple";
     case COMMON_CHAT_FORMAT_PEG_NATIVE:
         return "peg-native";
     case COMMON_CHAT_FORMAT_PEG_GEMMA4:
@@ -658,26 +444,6 @@ static void foreach_function(const json& tools, const std::function<void(const j
             continue;
         }
         fn(tool);
-    }
-}
-
-static void foreach_parameter(const json& function,
-                              const std::function<void(const std::string&, const json&, bool)>& fn) {
-    if (!function.contains("parameters") || !function.at("parameters").is_object()) {
-        return;
-    }
-    const auto& params = function.at("parameters");
-    if (!params.contains("properties") || !params.at("properties").is_object()) {
-        return;
-    }
-    const auto& props = params.at("properties");
-    std::set<std::string> required;
-    if (params.contains("required") && params.at("required").is_array()) {
-        params.at("required").get_to(required);
-    }
-    for (const auto& [name, prop] : props.items()) {
-        bool is_required = (required.find(name) != required.end());
-        fn(name, prop, is_required);
     }
 }
 
@@ -745,8 +511,7 @@ std::string common_chat_template_direct_apply(const common_chat_template& tmpl,
 }
 
 static std::string
-common_chat_template_generation_prompt_impl(const common_chat_template& tmpl,
-                                            const generation_params& inputs,
+common_chat_template_generation_prompt_impl(const common_chat_template& tmpl, const generation_params& inputs,
                                             const std::optional<json>& messages_override = std::nullopt,
                                             const std::optional<json>& tools_override = std::nullopt,
                                             const std::optional<json>& additional_context = std::nullopt) {
@@ -908,7 +673,7 @@ static common_chat_params common_chat_params_init_ministral_3(const common_chat_
             parser.build_grammar(builder, data.grammar_lazy);
         });
 
-        data.grammar_triggers = {{COMMON_GRAMMAR_TRIGGER_TYPE_WORD, "[TOOL_CALLS]"}};
+        data.grammar_triggers = {{GrammarTriggerKind::word, "[TOOL_CALLS]"}};
     }
 
     return data;
@@ -946,11 +711,6 @@ static common_chat_params common_chat_params_init_gpt_oss(const common_chat_temp
     data.prompt = prompt;
     data.generation_prompt =
         common_chat_template_generation_prompt_impl(tmpl, inputs, /* messages_override= */ adjusted_messages);
-    data.message_delimiters = {
-        {COMMON_CHAT_ROLE_ASSISTANT, "<|start|>assistant"}, {COMMON_CHAT_ROLE_USER, "<|start|>user"},
-        {COMMON_CHAT_ROLE_SYSTEM, "<|start|>developer"},    {COMMON_CHAT_ROLE_SYSTEM, "<|start|>system"},
-        {COMMON_CHAT_ROLE_TOOL, "<|start|>functions"},
-    };
 
     data.format = COMMON_CHAT_FORMAT_PEG_NATIVE;
     data.supports_thinking = true;
@@ -1069,11 +829,10 @@ static common_chat_params common_chat_params_init_gpt_oss(const common_chat_temp
         });
 
         data.grammar_triggers = {
-            {COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN, "^\\s+to$"},
-            {COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN, "^<\\|channel\\|>(?:commentary|analysis)\\s+to=functions$"},
-            {COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN, "<\\|start\\|>assistant(\\s+to)"},
-            {COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN,
-             "<\\|start\\|>assistant(<\\|channel\\|>(?:commentary|analysis)\\s+to)"}};
+            {GrammarTriggerKind::pattern, "^\\s+to$"},
+            {GrammarTriggerKind::pattern, "^<\\|channel\\|>(?:commentary|analysis)\\s+to=functions$"},
+            {GrammarTriggerKind::pattern, "<\\|start\\|>assistant(\\s+to)"},
+            {GrammarTriggerKind::pattern, "<\\|start\\|>assistant(<\\|channel\\|>(?:commentary|analysis)\\s+to)"}};
     }
 
     return data;
@@ -1093,11 +852,6 @@ static common_chat_params common_chat_params_init_gemma4(const common_chat_templ
         data.generation_prompt = "<|turn>model\n";
         data.prompt += data.generation_prompt;
     }
-
-    data.message_delimiters = {
-        {COMMON_CHAT_ROLE_USER, "<|turn>user"},
-        {COMMON_CHAT_ROLE_ASSISTANT, "<|turn>model"},
-    };
 
     data.format = COMMON_CHAT_FORMAT_PEG_GEMMA4;
     data.supports_thinking = true;
@@ -1229,7 +983,7 @@ static common_chat_params common_chat_params_init_gemma4(const common_chat_templ
         });
 
         data.grammar_triggers = {
-            {COMMON_GRAMMAR_TRIGGER_TYPE_WORD, "<|tool_call>"},
+            {GrammarTriggerKind::word, "<|tool_call>"},
         };
     }
 
@@ -1326,7 +1080,7 @@ static common_chat_params common_chat_params_init_functionary_v3_2(const common_
 
         // Grammar trigger for when the model starts outputting a tool call
         // (after the initial ">>>" in the generation prompt but recipient other than "all")
-        data.grammar_triggers = {{COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN, ">>>(?!all)"}};
+        data.grammar_triggers = {{GrammarTriggerKind::pattern, ">>>(?!all)"}};
     }
 
     return data;
@@ -1457,7 +1211,7 @@ static common_chat_params common_chat_params_init_kimi_k2(const common_chat_temp
             parser.build_grammar(builder, data.grammar_lazy);
         });
 
-        data.grammar_triggers = {{COMMON_GRAMMAR_TRIGGER_TYPE_WORD, "<|tool_call_begin|>"}};
+        data.grammar_triggers = {{GrammarTriggerKind::word, "<|tool_call_begin|>"}};
     }
 
     return data;
@@ -1468,8 +1222,7 @@ static common_chat_params common_chat_params_init_kimi_k2(const common_chat_temp
 // Always wrapped in <|tool_call_start|>[name(args)]<|tool_call_end|> with optional <think> reasoning.
 // tool_list_tokens preserves LFM2 system tool-list markers.
 static common_chat_params common_chat_params_init_lfm2(const common_chat_template& tmpl,
-                                                       const generation_params& inputs,
-                                                       bool tool_list_tokens) {
+                                                       const generation_params& inputs, bool tool_list_tokens) {
     common_chat_params data;
 
     const std::string TOOL_CALL_START = "<|tool_call_start|>";
@@ -1565,7 +1318,7 @@ static common_chat_params common_chat_params_init_lfm2(const common_chat_templat
             parser.build_grammar(builder, data.grammar_lazy);
         });
 
-        data.grammar_triggers = {{COMMON_GRAMMAR_TRIGGER_TYPE_WORD, TOOL_CALL_START}};
+        data.grammar_triggers = {{GrammarTriggerKind::word, TOOL_CALL_START}};
     }
 
     return data;
@@ -1645,7 +1398,7 @@ static common_chat_params common_chat_params_init_gigachat_v3(const common_chat_
             parser.build_grammar(builder, data.grammar_lazy);
         });
 
-        data.grammar_triggers = {{COMMON_GRAMMAR_TRIGGER_TYPE_WORD, tool_call_start_prefix}};
+        data.grammar_triggers = {{GrammarTriggerKind::word, tool_call_start_prefix}};
     }
     return data;
 }
@@ -1868,7 +1621,7 @@ static common_chat_params common_chat_params_init_deepseek_v3_2(const common_cha
         });
 
         data.grammar_triggers = {
-            {COMMON_GRAMMAR_TRIGGER_TYPE_WORD, FC_START},
+            {GrammarTriggerKind::word, FC_START},
         };
     }
 
@@ -1921,16 +1674,6 @@ static common_chat_params common_chat_params_init_cohere2moe(const common_chat_t
     data.preserved_tokens = {
         TURN_START, TURN_END, CHATBOT,      USER,       SYSTEM,       THINK_START, THINK_END,
         TEXT_START, TEXT_END, ACTION_START, ACTION_END, RESULT_START, RESULT_END,
-    };
-
-    // Declare per-role message delimiters. Tool results are rendered with the
-    // system token followed by <|START_TOOL_RESULT|>, so the "tool" delimiter must be listed before
-    // the plain "system" one (it is a strict superset, and the role split tries delimiters in order).
-    data.message_delimiters = {
-        {COMMON_CHAT_ROLE_ASSISTANT, GEN_PREFIX},
-        {COMMON_CHAT_ROLE_USER, TURN_START + USER},
-        {COMMON_CHAT_ROLE_TOOL, TURN_START + SYSTEM + RESULT_START},
-        {COMMON_CHAT_ROLE_SYSTEM, TURN_START + SYSTEM},
     };
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
@@ -2004,7 +1747,7 @@ static common_chat_params common_chat_params_init_cohere2moe(const common_chat_t
             parser.build_grammar(builder, data.grammar_lazy);
         });
 
-        data.grammar_triggers = {{COMMON_GRAMMAR_TRIGGER_TYPE_WORD, ACTION_START}};
+        data.grammar_triggers = {{GrammarTriggerKind::word, ACTION_START}};
     }
 
     return data;
@@ -2030,10 +1773,6 @@ static common_chat_params common_chat_params_init_inkling2(const common_chat_tem
     data.thinking_end_tag = message_end;
     data.preserved_tokens = {model, thinking, text, invoke, message_end, turn_end};
     data.additional_stops = {turn_end};
-    data.message_delimiters = {{COMMON_CHAT_ROLE_ASSISTANT, model},
-                               {COMMON_CHAT_ROLE_USER, "<|message_user|>"},
-                               {COMMON_CHAT_ROLE_SYSTEM, "<|message_system|>"},
-                               {COMMON_CHAT_ROLE_TOOL, "<|message_tool|>"}};
     data.grammar_lazy = allow_tools && !required;
 
     const auto parser = build_chat_peg_parser([&](common_chat_peg_builder& p) {
@@ -2060,7 +1799,7 @@ static common_chat_params common_chat_params_init_inkling2(const common_chat_tem
             const auto schema = function.value("parameters", json::object());
             const auto header = model + name + invoke;
             if (data.grammar_lazy) {
-                data.grammar_triggers.push_back({COMMON_GRAMMAR_TRIGGER_TYPE_WORD, header});
+                data.grammar_triggers.push_back({GrammarTriggerKind::word, header});
             }
             tools |= p.rule("tool-" + name, p.tool(p.tool_open(p.literal(header) + p.literal("{") + p.space() +
                                                                p.literal("\"name\"") + p.space() + p.literal(":")) +
@@ -2310,13 +2049,6 @@ static common_chat_params common_chat_params_init_minicpm5(const common_chat_tem
     data.thinking_start_tag = "<think>";
     data.thinking_end_tag = "</think>";
 
-    data.message_delimiters = {
-        {COMMON_CHAT_ROLE_ASSISTANT, "<|im_start|>assistant"},
-        {COMMON_CHAT_ROLE_TOOL, "<|im_start|>user\n<tool_response>"},
-        {COMMON_CHAT_ROLE_USER, "<|im_start|>user"},
-        {COMMON_CHAT_ROLE_SYSTEM, "<|im_start|>system"},
-    };
-
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
     auto has_response_format = inputs.json_schema.is_object() && !inputs.json_schema.empty();
     auto extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
@@ -2426,7 +2158,7 @@ static common_chat_params common_chat_params_init_minicpm5(const common_chat_tem
         });
 
         data.grammar_triggers = {
-            {COMMON_GRAMMAR_TRIGGER_TYPE_WORD, "<function"},
+            {GrammarTriggerKind::word, "<function"},
         };
     }
 
@@ -2444,8 +2176,9 @@ static json common_chat_extra_context() {
 }
 
 template <class Value>
-std::optional<common_chat_params> common_chat_try_specialized_template(
-    const common_chat_template& tmpl, const std::string& src, autoparser::generation_params<Value>& params) {
+std::optional<common_chat_params> common_chat_try_specialized_template(const common_chat_template& tmpl,
+                                                                       const std::string& src,
+                                                                       autoparser::generation_params<Value>& params) {
     if constexpr (!std::is_same_v<Value, json>) {
         throw std::invalid_argument("unsupported chat template value type");
     }
@@ -2747,16 +2480,6 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
         autoparser.analyze_template(tmpl);
         auto auto_params = autoparser::peg_generator::generate_parser(tmpl, params, autoparser);
 
-        MessageDelimiters delimiters;
-        if (!autoparser.assistant_start.empty()) {
-            delimiters.add(COMMON_CHAT_ROLE_ASSISTANT, autoparser.assistant_start);
-        }
-        if (!autoparser.user_start.empty()) {
-            delimiters.add(COMMON_CHAT_ROLE_USER, autoparser.user_start);
-        }
-
-        auto_params.message_delimiters = std::move(delimiters);
-
         auto_params.supports_thinking = autoparser.reasoning.mode != autoparser::reasoning_mode::NONE;
         if (auto_params.supports_thinking) {
             auto_params.thinking_start_tag = tyloi::util::trim(autoparser.reasoning.start);
@@ -2774,18 +2497,13 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     }
 }
 
-common_chat_params common_chat_templates_apply(const struct common_chat_templates* tmpls,
-                                               const TemplateInputs& inputs) {
+common_chat_params common_chat_templates_apply(const common_chat_templates* tmpls, const TemplateInputs& inputs) {
     GGML_ASSERT(tmpls != nullptr);
     return common_chat_templates_apply_jinja(tmpls, inputs);
 }
 
 Message common_chat_parse(const std::string& input, bool is_partial, const common_chat_parser_params& params) {
-    return common_chat_peg_parse(params.parser, input, is_partial, params);
-}
-
-Message common_chat_peg_parse(const common_peg_arena& src_parser, const std::string& input, bool is_partial,
-                              const common_chat_parser_params& params) {
+    const common_peg_arena& src_parser = params.parser;
     const common_peg_arena& parser =
         src_parser.empty()
             ? build_chat_peg_parser([](common_chat_peg_builder& p) { return p.content(p.rest()) + p.end(); })
@@ -2869,9 +2587,10 @@ std::map<std::string, bool> common_chat_templates_get_caps(const common_chat_tem
     return chat_templates->template_default->caps.to_map();
 }
 
-template std::string common_chat_template_direct_apply<json>(
-    const common_chat_template&, const autoparser::generation_params<json>&);
-template std::string common_chat_template_generation_prompt<json>(
-    const common_chat_template&, const autoparser::generation_params<json>&);
-template std::optional<common_chat_params> common_chat_try_specialized_template<json>(
-    const common_chat_template&, const std::string&, autoparser::generation_params<json>&);
+template std::string common_chat_template_direct_apply<json>(const common_chat_template&,
+                                                             const autoparser::generation_params<json>&);
+template std::string common_chat_template_generation_prompt<json>(const common_chat_template&,
+                                                                  const autoparser::generation_params<json>&);
+template std::optional<common_chat_params>
+common_chat_try_specialized_template<json>(const common_chat_template&, const std::string&,
+                                           autoparser::generation_params<json>&);

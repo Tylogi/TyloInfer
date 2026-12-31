@@ -2,14 +2,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
-struct mfq_text_context;
-struct mfq_text_vocab;
-
 namespace tyloi::engine {
+
+class Vocab;
 
 // GGUF tokenizer.ggml.token_type values.
 struct TokenType {
@@ -42,8 +43,8 @@ class Tokenizer {
     Tokenizer& operator=(const Tokenizer&) = delete;
 
     int32_t vocab_size() const;
-    std::string chat_template() const;
-    const mfq_text_context* context() const;
+    std::string chat_template(std::string_view variant = {}) const;
+    const Vocab& vocab() const;
     int32_t bos_token() const;
     int32_t eos_token() const;
     int32_t eot_token() const;
@@ -56,11 +57,9 @@ class Tokenizer {
     std::string piece(int64_t token, bool special = false) const;
 
   private:
-    void load_from_file(const std::string& path);
-    void finish_init();
-
-    mfq_text_context* context_ = nullptr;
-    const mfq_text_vocab* vocab_ = nullptr;
+    std::unique_ptr<Vocab> vocab_;
+    std::string chat_template_;
+    std::string tool_use_template_;
 };
 
 } // namespace tyloi::engine

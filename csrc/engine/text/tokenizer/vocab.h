@@ -1,183 +1,168 @@
 #pragma once
 
-#include "context.h"
-
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
-#include <memory>
 
-// pre-tokenization types
-enum mfq_text_vocab_pre_type {
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT = 0,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_META_3 = 1,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK_LLM = 2,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK_CODER = 3,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_FALCON = 4,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_MPT = 5,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_STARCODER = 6,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT2 = 7,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_REFACT = 8,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_COMMAND_R = 9,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_STABLELM2 = 10,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN2 = 11,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_OLMO = 12,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_DBRX = 13,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_SMAUG = 14,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_PORO = 15,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_CHATGLM3 = 16,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_CHATGLM4 = 17,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_VIKING = 18,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_JAIS = 19,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_TEKKEN = 20,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_SMOLLM = 21,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_CODESHELL = 22,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_BLOOM = 23,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT3_FINNISH = 24,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_EXAONE = 25,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_CHAMELEON = 26,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINERVA = 27,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK3_LLM = 28,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT4O = 29,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_SUPERBPE = 30,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_TRILLION = 31,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_BAILINGMOE = 32,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_META_4 = 33,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_PIXTRAL = 34,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_SEED_CODER = 35,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_HUNYUAN = 36,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_KIMI_K2 = 37,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_HUNYUAN_DENSE = 38,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_GROK_2 = 39,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_GRANITE_DOCLING = 40,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINIMAX_M2 = 41,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_AFMOE = 42,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_SOLAR_OPEN = 43,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_YOUTU = 44,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_EXAONE_MOE = 45,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN35 = 46,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_TINY_AYA = 47,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_JOYAI_LLM = 48,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_JAIS2 = 49,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_GEMMA4 = 50,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_SARVAM_MOE = 51,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINICPM5 = 52,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_WHITESPACE = 53,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_GRANITE_EMB_MULTI = 54,
-    TYLOINFER_TEXT_VOCAB_PRE_TYPE_MELLUM2 = 55,
+namespace tyloi::engine {
+
+using TokenId = std::int32_t;
+inline constexpr TokenId kNullToken = -1;
+
+enum class VocabType {
+    none = 0,
+    spm = 1,
+    bpe = 2,
+    wpm = 3,
+    ugm = 4,
+    rwkv = 5,
+    plamo2 = 6,
 };
 
-struct mfq_gguf_keys;
-struct mfq_gguf_loader;
+enum TokenAttr : std::uint32_t {
+    kTokenAttrUndefined = 0,
+    kTokenAttrUnknown = 1u << 0,
+    kTokenAttrUnused = 1u << 1,
+    kTokenAttrNormal = 1u << 2,
+    kTokenAttrControl = 1u << 3,
+    kTokenAttrUserDefined = 1u << 4,
+    kTokenAttrByte = 1u << 5,
+    kTokenAttrNormalized = 1u << 6,
+    kTokenAttrLstrip = 1u << 7,
+    kTokenAttrRstrip = 1u << 8,
+    kTokenAttrSingleWord = 1u << 9,
+};
 
-struct mfq_text_vocab {
-    struct token_data {
+enum class VocabPreType {
+    default_pre = 0,
+    meta_3 = 1,
+    deepseek_llm = 2,
+    deepseek_coder = 3,
+    falcon = 4,
+    mpt = 5,
+    starcoder = 6,
+    gpt2 = 7,
+    refact = 8,
+    command_r = 9,
+    stablelm2 = 10,
+    qwen2 = 11,
+    olmo = 12,
+    dbrx = 13,
+    smaug = 14,
+    poro = 15,
+    chatglm3 = 16,
+    chatglm4 = 17,
+    viking = 18,
+    jais = 19,
+    tekken = 20,
+    smollm = 21,
+    codeshell = 22,
+    bloom = 23,
+    gpt3_finnish = 24,
+    exaone = 25,
+    chameleon = 26,
+    minerva = 27,
+    deepseek3_llm = 28,
+    gpt4o = 29,
+    superbpe = 30,
+    trillion = 31,
+    bailingmoe = 32,
+    meta_4 = 33,
+    pixtral = 34,
+    seed_coder = 35,
+    hunyuan = 36,
+    kimi_k2 = 37,
+    hunyuan_dense = 38,
+    grok_2 = 39,
+    granite_docling = 40,
+    minimax_m2 = 41,
+    afmoe = 42,
+    solar_open = 43,
+    youtu = 44,
+    exaone_moe = 45,
+    qwen35 = 46,
+    tiny_aya = 47,
+    joyai_llm = 48,
+    jais2 = 49,
+    gemma4 = 50,
+    sarvam_moe = 51,
+    minicpm5 = 52,
+    whitespace = 53,
+    granite_emb_multi = 54,
+    mellum2 = 55,
+};
+
+struct GgufKeys;
+struct GgufLoader;
+
+class Vocab {
+  public:
+    struct TokenData {
         std::string text;
         float score;
-        mfq_text_token_attr attr;
+        std::uint32_t attr;
     };
 
-    struct normalizer_options {
+    struct NormalizerOptions {
         bool lowercase = true;
         bool strip_accents = true;
-        // TODO: clean_text, handle_chinese_chars
     };
 
-    mfq_text_vocab();
-    ~mfq_text_vocab();
+    Vocab();
+    ~Vocab();
 
-    void load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv);
+    Vocab(const Vocab&) = delete;
+    Vocab& operator=(const Vocab&) = delete;
 
-    std::string get_tokenizer_model() const;
-    std::string get_tokenizer_pre() const;
+    void load(GgufLoader& ml, const GgufKeys& kv);
 
-    enum mfq_text_vocab_type get_type() const;
-    enum mfq_text_vocab_pre_type get_pre_type() const;
+    VocabType get_type() const;
+    VocabPreType get_pre_type() const;
 
-    uint32_t n_tokens() const;
-    uint32_t n_token_types() const;
-
+    std::uint32_t n_tokens() const;
     std::string type_name() const;
 
-    bool is_normal(mfq_text_token id) const;
-    bool is_unknown(mfq_text_token id) const;
-    bool is_control(mfq_text_token id) const;
-    bool is_byte(mfq_text_token id) const;
-    bool is_user_defined(mfq_text_token id) const;
-    bool is_unused(mfq_text_token id) const;
-    bool is_eog(mfq_text_token id) const;
+    bool is_normal(TokenId id) const;
+    bool is_unknown(TokenId id) const;
+    bool is_control(TokenId id) const;
+    bool is_byte(TokenId id) const;
+    bool is_user_defined(TokenId id) const;
+    bool is_unused(TokenId id) const;
+    bool is_eog(TokenId id) const;
 
-    uint8_t token_to_byte(mfq_text_token id) const;
-    mfq_text_token byte_to_token(uint8_t ch) const;
+    std::uint8_t token_to_byte(TokenId id) const;
+    TokenId byte_to_token(std::uint8_t ch) const;
+    TokenId text_to_token(const std::string& text) const;
+    const TokenData& get_token_data(TokenId id) const;
+    std::uint32_t token_get_attr(TokenId id) const;
 
-    mfq_text_token text_to_token(const std::string& text) const;
-
-    const token_data& get_token_data(mfq_text_token id) const;
-
-    const char* token_get_text(mfq_text_token id) const;
-    float token_get_score(mfq_text_token id) const;
-    mfq_text_token_attr token_get_attr(mfq_text_token id) const;
-
-    mfq_text_token token_bos() const;
-    mfq_text_token token_eos() const;
-    mfq_text_token token_eot() const;
-    mfq_text_token token_eom() const;
-    mfq_text_token token_unk() const;
-    mfq_text_token token_sep() const;
-    mfq_text_token token_nl() const;
-    mfq_text_token token_pad() const;
-    mfq_text_token token_mask() const;
-
-    mfq_text_token token_prefix() const;
-    mfq_text_token token_middle() const;
-    mfq_text_token token_suffix() const;
-
-    mfq_text_token token_fim_pre() const;
-    mfq_text_token token_fim_suf() const;
-    mfq_text_token token_fim_mid() const;
-    mfq_text_token token_fim_pad() const;
-    mfq_text_token token_fim_rep() const;
-    mfq_text_token token_fim_sep() const;
+    TokenId token_bos() const;
+    TokenId token_eos() const;
+    TokenId token_eot() const;
+    TokenId token_unk() const;
+    TokenId token_pad() const;
 
     bool get_add_space_prefix() const;
     bool get_add_bos() const;
     bool get_add_eos() const;
-    bool get_add_sep() const;
     bool get_ignore_merges() const;
-    bool get_clean_spaces() const;
     bool get_remove_extra_whitespaces() const;
     bool get_escape_whitespaces() const;
     bool get_treat_whitespace_as_suffix() const;
-    const normalizer_options& get_normalizer_opts() const;
-
-    const std::vector<mfq_text_token>& get_suppress_tokens() const;
+    const NormalizerOptions& get_normalizer_opts() const;
 
     int max_token_len() const;
-
     int find_bpe_rank(const std::string& token_left, const std::string& token_right) const;
-    std::vector<std::string> get_bpe_merges() const;
-
     std::vector<char> get_precompiled_charsmap() const;
 
-    int32_t tokenize(const char* text, int32_t text_len, mfq_text_token* tokens, int32_t n_tokens_max, bool add_special,
-                     bool parse_special) const;
-
-    std::vector<mfq_text_token> tokenize(const std::string& raw_text, bool add_special,
-                                         bool parse_special = false) const;
-
-    // does not write null-terminator to buf
-    int32_t token_to_piece(mfq_text_token token, char* buf, int32_t length, int32_t lstrip, bool special) const;
-
-    // use cached data
-    const std::string& token_to_piece(mfq_text_token token) const;
-
-    int32_t detokenize(const mfq_text_token* tokens, int32_t n_tokens, char* text, int32_t text_len_max,
-                       bool remove_special, bool unparse_special) const;
-
-    std::string detokenize(const std::vector<mfq_text_token>& tokens, bool special) const;
-
-    void print_info() const;
+    std::vector<TokenId> tokenize(const std::string& raw_text, bool add_special, bool parse_special = false) const;
+    std::string token_to_piece(TokenId token, bool special) const;
+    const std::string& cached_piece(TokenId token) const;
 
   private:
-    struct impl;
-    std::unique_ptr<impl> pimpl;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
+
+} // namespace tyloi::engine

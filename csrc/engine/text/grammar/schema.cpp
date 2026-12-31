@@ -1174,14 +1174,7 @@ template <class Value> bool common_schema_info::resolves_to_string(const Value& 
     return check(schema);
 }
 
-template <class Value> std::string json_schema_to_grammar(const Value& schema, bool force_gbnf) {
-#ifdef TYLOINFER_TEXT_USE_LLGUIDANCE
-    if (!force_gbnf) {
-        return "%llguidance {}\nstart: %json " + schema.dump();
-    }
-#else
-    (void)force_gbnf;
-#endif // TYLOINFER_TEXT_USE_LLGUIDANCE
+template <class Value> std::string json_schema_to_grammar(const Value& schema, bool /*force_gbnf*/) {
     return build_grammar([&](const common_grammar_builder& callbacks) {
         auto copy = schema;
         callbacks.resolve_refs(copy);

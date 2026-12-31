@@ -1,6 +1,6 @@
 #pragma once
 
-// GGUF metadata adapter used by MFQ's integrated tokenizer.
+// GGUF metadata adapter for the integrated tokenizer.
 // Portions derived from ggml-org/llama.cpp.
 // SPDX-License-Identifier: MIT
 
@@ -10,125 +10,128 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
-enum mfq_gguf_key {
-    TYLOINFER_GGUF_KEY_GENERAL_ARCHITECTURE,
-    TYLOINFER_GGUF_KEY_GENERAL_NAME,
-    TYLOINFER_GGUF_KEY_VOCAB_SIZE,
-    TYLOINFER_GGUF_KEY_TOKENIZER_MODEL,
-    TYLOINFER_GGUF_KEY_TOKENIZER_PRE,
-    TYLOINFER_GGUF_KEY_TOKENIZER_LIST,
-    TYLOINFER_GGUF_KEY_TOKENIZER_TOKEN_TYPE,
-    TYLOINFER_GGUF_KEY_TOKENIZER_TOKEN_TYPE_COUNT,
-    TYLOINFER_GGUF_KEY_TOKENIZER_SCORES,
-    TYLOINFER_GGUF_KEY_TOKENIZER_MERGES,
-    TYLOINFER_GGUF_KEY_TOKENIZER_BOS_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_EOS_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_EOG_IDS,
-    TYLOINFER_GGUF_KEY_TOKENIZER_EOT_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_EOM_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_UNK_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_SEP_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_PAD_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_MASK_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_ADD_BOS,
-    TYLOINFER_GGUF_KEY_TOKENIZER_ADD_EOS,
-    TYLOINFER_GGUF_KEY_TOKENIZER_ADD_SEP,
-    TYLOINFER_GGUF_KEY_TOKENIZER_ADD_PREFIX,
-    TYLOINFER_GGUF_KEY_TOKENIZER_REMOVE_EXTRA_WS,
-    TYLOINFER_GGUF_KEY_TOKENIZER_PRECOMPILED_CHARSMAP,
-    TYLOINFER_GGUF_KEY_TOKENIZER_NORMALIZER_LOWERCASE,
-    TYLOINFER_GGUF_KEY_TOKENIZER_NORMALIZER_STRIP_ACCENTS,
-    TYLOINFER_GGUF_KEY_TOKENIZER_FIM_PRE_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_FIM_SUF_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_FIM_MID_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_FIM_PAD_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_FIM_REP_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_FIM_SEP_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_SUPPRESS_TOKENS,
-    TYLOINFER_GGUF_KEY_TOKENIZER_PREFIX_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_SUFFIX_ID,
-    TYLOINFER_GGUF_KEY_TOKENIZER_MIDDLE_ID,
+namespace tyloi::engine {
+
+enum class GgufKey {
+    general_architecture,
+    general_name,
+    vocab_size,
+    tokenizer_model,
+    tokenizer_pre,
+    tokenizer_list,
+    tokenizer_token_type,
+    tokenizer_token_type_count,
+    tokenizer_scores,
+    tokenizer_merges,
+    tokenizer_bos_id,
+    tokenizer_eos_id,
+    tokenizer_eog_ids,
+    tokenizer_eot_id,
+    tokenizer_eom_id,
+    tokenizer_unk_id,
+    tokenizer_sep_id,
+    tokenizer_pad_id,
+    tokenizer_mask_id,
+    tokenizer_add_bos,
+    tokenizer_add_eos,
+    tokenizer_add_sep,
+    tokenizer_add_prefix,
+    tokenizer_remove_extra_ws,
+    tokenizer_precompiled_charsmap,
+    tokenizer_normalizer_lowercase,
+    tokenizer_normalizer_strip_accents,
+    tokenizer_fim_pre_id,
+    tokenizer_fim_suf_id,
+    tokenizer_fim_mid_id,
+    tokenizer_fim_pad_id,
+    tokenizer_fim_rep_id,
+    tokenizer_fim_sep_id,
+    tokenizer_suppress_tokens,
+    tokenizer_prefix_id,
+    tokenizer_suffix_id,
+    tokenizer_middle_id,
 };
 
-struct mfq_gguf_keys {
-    explicit mfq_gguf_keys(std::string architecture = {}) : architecture(std::move(architecture)) {}
+struct GgufKeys {
+    explicit GgufKeys(std::string architecture = {}) : architecture(std::move(architecture)) {}
 
-    std::string operator()(mfq_gguf_key key) const {
+    std::string operator()(GgufKey key) const {
         switch (key) {
-        case TYLOINFER_GGUF_KEY_GENERAL_ARCHITECTURE:
+        case GgufKey::general_architecture:
             return "general.architecture";
-        case TYLOINFER_GGUF_KEY_GENERAL_NAME:
+        case GgufKey::general_name:
             return "general.name";
-        case TYLOINFER_GGUF_KEY_VOCAB_SIZE:
+        case GgufKey::vocab_size:
             return (architecture.empty() ? "unknown" : architecture) + ".vocab_size";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_MODEL:
+        case GgufKey::tokenizer_model:
             return "tokenizer.ggml.model";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_PRE:
+        case GgufKey::tokenizer_pre:
             return "tokenizer.ggml.pre";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_LIST:
+        case GgufKey::tokenizer_list:
             return "tokenizer.ggml.tokens";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_TOKEN_TYPE:
+        case GgufKey::tokenizer_token_type:
             return "tokenizer.ggml.token_type";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_TOKEN_TYPE_COUNT:
+        case GgufKey::tokenizer_token_type_count:
             return "tokenizer.ggml.token_type_count";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_SCORES:
+        case GgufKey::tokenizer_scores:
             return "tokenizer.ggml.scores";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_MERGES:
+        case GgufKey::tokenizer_merges:
             return "tokenizer.ggml.merges";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_BOS_ID:
+        case GgufKey::tokenizer_bos_id:
             return "tokenizer.ggml.bos_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_EOS_ID:
+        case GgufKey::tokenizer_eos_id:
             return "tokenizer.ggml.eos_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_EOG_IDS:
+        case GgufKey::tokenizer_eog_ids:
             return "tokenizer.ggml.eog_token_ids";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_EOT_ID:
+        case GgufKey::tokenizer_eot_id:
             return "tokenizer.ggml.eot_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_EOM_ID:
+        case GgufKey::tokenizer_eom_id:
             return "tokenizer.ggml.eom_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_UNK_ID:
+        case GgufKey::tokenizer_unk_id:
             return "tokenizer.ggml.unknown_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_SEP_ID:
+        case GgufKey::tokenizer_sep_id:
             return "tokenizer.ggml.seperator_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_PAD_ID:
+        case GgufKey::tokenizer_pad_id:
             return "tokenizer.ggml.padding_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_MASK_ID:
+        case GgufKey::tokenizer_mask_id:
             return "tokenizer.ggml.mask_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_ADD_BOS:
+        case GgufKey::tokenizer_add_bos:
             return "tokenizer.ggml.add_bos_token";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_ADD_EOS:
+        case GgufKey::tokenizer_add_eos:
             return "tokenizer.ggml.add_eos_token";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_ADD_SEP:
+        case GgufKey::tokenizer_add_sep:
             return "tokenizer.ggml.add_sep_token";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_ADD_PREFIX:
+        case GgufKey::tokenizer_add_prefix:
             return "tokenizer.ggml.add_space_prefix";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_REMOVE_EXTRA_WS:
+        case GgufKey::tokenizer_remove_extra_ws:
             return "tokenizer.ggml.remove_extra_whitespaces";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_PRECOMPILED_CHARSMAP:
+        case GgufKey::tokenizer_precompiled_charsmap:
             return "tokenizer.ggml.precompiled_charsmap";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_NORMALIZER_LOWERCASE:
+        case GgufKey::tokenizer_normalizer_lowercase:
             return "tokenizer.ggml.normalizer.lowercase";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_NORMALIZER_STRIP_ACCENTS:
+        case GgufKey::tokenizer_normalizer_strip_accents:
             return "tokenizer.ggml.normalizer.strip_accents";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_FIM_PRE_ID:
+        case GgufKey::tokenizer_fim_pre_id:
             return "tokenizer.ggml.fim_pre_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_FIM_SUF_ID:
+        case GgufKey::tokenizer_fim_suf_id:
             return "tokenizer.ggml.fim_suf_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_FIM_MID_ID:
+        case GgufKey::tokenizer_fim_mid_id:
             return "tokenizer.ggml.fim_mid_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_FIM_PAD_ID:
+        case GgufKey::tokenizer_fim_pad_id:
             return "tokenizer.ggml.fim_pad_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_FIM_REP_ID:
+        case GgufKey::tokenizer_fim_rep_id:
             return "tokenizer.ggml.fim_rep_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_FIM_SEP_ID:
+        case GgufKey::tokenizer_fim_sep_id:
             return "tokenizer.ggml.fim_sep_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_SUPPRESS_TOKENS:
+        case GgufKey::tokenizer_suppress_tokens:
             return "tokenizer.ggml.suppress_tokens";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_PREFIX_ID:
+        case GgufKey::tokenizer_prefix_id:
             return "tokenizer.ggml.prefix_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_SUFFIX_ID:
+        case GgufKey::tokenizer_suffix_id:
             return "tokenizer.ggml.suffix_token_id";
-        case TYLOINFER_GGUF_KEY_TOKENIZER_MIDDLE_ID:
+        case GgufKey::tokenizer_middle_id:
             return "tokenizer.ggml.middle_token_id";
         }
         throw std::runtime_error("unknown tokenizer metadata key");
@@ -137,8 +140,8 @@ struct mfq_gguf_keys {
     std::string architecture;
 };
 
-struct mfq_gguf_loader {
-    mfq_gguf_loader(gguf_context* metadata, mfq_gguf_keys keys) : metadata(metadata), keys(std::move(keys)) {}
+struct GgufLoader {
+    GgufLoader(gguf_context* metadata, GgufKeys keys) : metadata(metadata), keys(std::move(keys)) {}
 
     template <typename T> bool get_key(const std::string& key, T& result, bool required = true) const {
         const int index = gguf_find_key(metadata, key.c_str());
@@ -169,10 +172,12 @@ struct mfq_gguf_loader {
         return true;
     }
 
-    template <typename T> bool get_key(mfq_gguf_key key, T& result, bool required = true) const {
+    template <typename T> bool get_key(GgufKey key, T& result, bool required = true) const {
         return get_key(keys(key), result, required);
     }
 
     gguf_context* metadata;
-    mfq_gguf_keys keys;
+    GgufKeys keys;
 };
+
+} // namespace tyloi::engine

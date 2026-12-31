@@ -1,5 +1,7 @@
 #include "vocab.h"
 
+#include "tokenizer.h"
+
 #include "ggml.h"
 #include "gguf.h"
 #include "engine/util/log.h"
@@ -21,6 +23,8 @@
 #include <queue>
 #include <set>
 #include <unordered_map>
+
+namespace tyloi::engine {
 
 //
 // helpers
@@ -65,19 +69,19 @@ struct naive_trie {
     }
     std::map<char, struct naive_trie> children;
     bool has_value;
-    mfq_text_token value;
+    TokenId value;
 };
 
 //
 // tokenizers
 //
 
-struct mfq_text_tokenizer {
-    mfq_text_tokenizer() {}
-    virtual ~mfq_text_tokenizer() = default;
+struct TokenizerBase {
+    TokenizerBase() {}
+    virtual ~TokenizerBase() = default;
 };
 
-struct mfq_text_symbol {
+struct TokenSymbol {
     using index = int;
     index prev;
     index next;
@@ -85,7 +89,7 @@ struct mfq_text_symbol {
     size_t n;
 };
 
-static_assert(std::is_trivially_copyable<mfq_text_symbol>::value, "mfq_text_symbol is not trivially copyable");
+static_assert(std::is_trivially_copyable<TokenSymbol>::value, "TokenSymbol is not trivially copyable");
 
 //
 // SPM tokenizer
@@ -93,33 +97,33 @@ static_assert(std::is_trivially_copyable<mfq_text_symbol>::value, "mfq_text_symb
 // https://github.com/ggml-org/llama.cpp/commit/074bea2eb1f1349a0118239c4152914aecaa1be4
 //
 
-struct mfq_text_bigram_spm {
+struct BigramSpm {
     struct comparator {
-        bool operator()(mfq_text_bigram_spm& l, mfq_text_bigram_spm& r) {
+        bool operator()(BigramSpm& l, BigramSpm& r) {
             return (l.score < r.score) || (l.score == r.score && l.left > r.left);
         }
     };
-    using queue_storage = std::vector<mfq_text_bigram_spm>;
-    using queue = std::priority_queue<mfq_text_bigram_spm, queue_storage, comparator>;
-    mfq_text_symbol::index left;
-    mfq_text_symbol::index right;
+    using queue_storage = std::vector<BigramSpm>;
+    using queue = std::priority_queue<BigramSpm, queue_storage, comparator>;
+    TokenSymbol::index left;
+    TokenSymbol::index right;
     float score;
     size_t size;
 };
 
-struct mfq_text_tokenizer_spm : mfq_text_tokenizer {
-    mfq_text_tokenizer_spm(const mfq_text_vocab& /*vocab*/) {}
+struct SpmTokenizer : TokenizerBase {
+    SpmTokenizer(const Vocab& /*vocab*/) {}
 };
 
-struct mfq_text_tokenizer_spm_session {
-    mfq_text_tokenizer_spm_session(const mfq_text_vocab& vocab) : vocab(vocab) {}
+struct SpmSession {
+    SpmSession(const Vocab& vocab) : vocab(vocab) {}
 
-    void tokenize(const std::string& text, std::vector<mfq_text_token>& output) {
+    void tokenize(const std::string& text, std::vector<TokenId>& output) {
         // split string into utf8 chars
         int index = 0;
         size_t offs = 0;
         while (offs < text.size()) {
-            mfq_text_symbol sym;
+            TokenSymbol sym;
             size_t len = unicode_len_utf8(text[offs]);
             sym.text = text.c_str() + offs;
             sym.n = std::min(len, text.size() - offs);
@@ -152,7 +156,7 @@ struct mfq_text_tokenizer_spm_session {
             left_sym.n += right_sym.n;
             right_sym.n = 0;
 
-            // TYLOINFER_TEXT_LOG_INFO("left = '%*s' size = %zu\n", (int) left_sym.n, left_sym.text, bigram.size);
+            // LOG_INF("left = '%*s' size = %zu\n", (int) left_sym.n, left_sym.text, bigram.size);
 
             // remove the right sym from the chain
             left_sym.next = right_sym.next;
@@ -172,12 +176,12 @@ struct mfq_text_tokenizer_spm_session {
     }
 
   private:
-    void resegment(mfq_text_symbol& symbol, std::vector<mfq_text_token>& output) {
+    void resegment(TokenSymbol& symbol, std::vector<TokenId>& output) {
         auto text = std::string(symbol.text, symbol.n);
         auto token = vocab.text_to_token(text);
 
         // Do we need to support is_unused?
-        if (token != TYLOINFER_TEXT_TOKEN_NULL) {
+        if (token != kNullToken) {
             output.push_back(token);
             return;
         }
@@ -188,7 +192,7 @@ struct mfq_text_tokenizer_spm_session {
             // output any symbols that did not form tokens as bytes.
             output.reserve(output.size() + symbol.n);
             for (int j = 0; j < (int)symbol.n; ++j) {
-                mfq_text_token id = vocab.byte_to_token(symbol.text[j]);
+                TokenId id = vocab.byte_to_token(symbol.text[j]);
                 output.push_back(id);
             }
             return;
@@ -205,7 +209,7 @@ struct mfq_text_tokenizer_spm_session {
         const std::string text = std::string(symbols[left].text, symbols[left].n + symbols[right].n);
         auto token = vocab.text_to_token(text);
 
-        if (token == TYLOINFER_TEXT_TOKEN_NULL) {
+        if (token == kNullToken) {
             return;
         }
 
@@ -215,7 +219,7 @@ struct mfq_text_tokenizer_spm_session {
 
         const auto& tok_data = vocab.get_token_data(token);
 
-        mfq_text_bigram_spm bigram;
+        BigramSpm bigram;
         bigram.left = left;
         bigram.right = right;
         bigram.score = tok_data.score;
@@ -227,12 +231,12 @@ struct mfq_text_tokenizer_spm_session {
         rev_merge[text] = std::make_pair(left, right);
     }
 
-    const mfq_text_vocab& vocab;
+    const Vocab& vocab;
     // currently unused
-    // const mfq_text_tokenizer_spm * spm_tokenizer;
+    // const SpmTokenizer * spm_tokenizer;
 
-    std::vector<mfq_text_symbol> symbols;
-    mfq_text_bigram_spm::queue work_queue;
+    std::vector<TokenSymbol> symbols;
+    BigramSpm::queue work_queue;
     std::map<std::string, std::pair<int, int>> rev_merge;
 };
 
@@ -245,7 +249,7 @@ struct mfq_text_tokenizer_spm_session {
 // TODO: there are a lot of common parts between spm and bpe tokenizers, should be refactored and reused
 
 template <typename T, typename Container = std::vector<T>, typename Compare = std::less<typename Container::value_type>>
-class mfq_text_priority_queue : public std::priority_queue<T, Container, Compare> {
+class PriorityQueue : public std::priority_queue<T, Container, Compare> {
   public:
     using std::priority_queue<T, Container, Compare>::priority_queue;
 
@@ -259,27 +263,27 @@ class mfq_text_priority_queue : public std::priority_queue<T, Container, Compare
     void pop() = delete;
 };
 
-struct mfq_text_bigram_bpe {
+struct BigramBpe {
     struct comparator {
-        bool operator()(const mfq_text_bigram_bpe& l, const mfq_text_bigram_bpe& r) const {
+        bool operator()(const BigramBpe& l, const BigramBpe& r) const {
             return l.rank > r.rank || (l.rank == r.rank && l.left > r.left);
         }
     };
 
-    using queue_storage = std::vector<mfq_text_bigram_bpe>;
-    using queue = mfq_text_priority_queue<mfq_text_bigram_bpe, queue_storage, comparator>;
-    mfq_text_symbol::index left;
-    mfq_text_symbol::index right;
+    using queue_storage = std::vector<BigramBpe>;
+    using queue = PriorityQueue<BigramBpe, queue_storage, comparator>;
+    TokenSymbol::index left;
+    TokenSymbol::index right;
     std::string text;
     int rank;
     size_t size;
 };
 
-struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
-    mfq_text_tokenizer_bpe(const mfq_text_vocab& vocab) {
-        GGML_ASSERT(vocab.get_type() == TYLOINFER_TEXT_VOCAB_TYPE_BPE);
+struct BpeTokenizer : TokenizerBase {
+    BpeTokenizer(const Vocab& vocab) {
+        GGML_ASSERT(vocab.get_type() == VocabType::bpe);
         switch (vocab.get_pre_type()) {
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_META_3:
+        case VocabPreType::meta_3:
             regex_exprs = {
                 // original regex from tokenizer.json
                 //"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}|
@@ -290,7 +294,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_JAIS2:
+        case VocabPreType::jais2:
             regex_exprs = {
                 // original regex from tokenizer.json
                 //"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}|
@@ -302,15 +306,15 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "\\S)|\\s{32}(?!\\S)|\\s{16}(?!\\S)|\\s{8}(?!\\S)|\\s{4}(?!\\S)|\\s{1,2}(?!\\S)|\\s{1}",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_DBRX:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_SMAUG:
+        case VocabPreType::dbrx:
+        case VocabPreType::smaug:
             regex_exprs = {
                 // same as llama3
                 "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| "
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK_LLM:
+        case VocabPreType::deepseek_llm:
             regex_exprs = {
                 "[\r\n]",
                 "\\s?[A-Za-zµÀ-ÖØ-öø-ƺƼ-ƿǄ-ʓʕ-ʯͰ-ͳͶͷͻ-ͽͿΆΈ-ΊΌΎ-ΡΣ-ϵϷ-ҁҊ-ԯԱ-ՖႠ-ჅᎠ-Ᏽᏸ-ᏽᲐ-ᲺᲽ-Ჿᴀ-ᴫᵫ-ᵷᵹ-ᶚḀ-ἕἘ-Ἕἠ-ὅὈ-Ὅὐ-"
@@ -322,9 +326,9 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "\\p{N}+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK3_LLM:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_HUNYUAN_DENSE:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_JOYAI_LLM:
+        case VocabPreType::deepseek3_llm:
+        case VocabPreType::hunyuan_dense:
+        case VocabPreType::joyai_llm:
             regex_exprs = {
                 "\\p{N}{1,3}",
                 "[一-龥぀-ゟ゠-ヿ]+",
@@ -332,7 +336,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_YOUTU:
+        case VocabPreType::youtu:
             regex_exprs = {
                 "[가-힣ㄱ-ㆎ]+|[！…“”‘’—：；，、-〿︰-﹏]+|[ㄅ-ㄯ]+|[一-龥぀-ゟ゠-ヿ]+",
                 "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?:'[sS]|'["
@@ -341,45 +345,45 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK_CODER:
+        case VocabPreType::deepseek_coder:
             regex_exprs = {
                 "[\r\n]", "\\s?\\p{L}+", "\\s?\\p{P}+", "[一-龥ࠀ-一가-퟿]+", "\\p{N}",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_FALCON:
+        case VocabPreType::falcon:
             regex_exprs = {
                 "[\\p{P}\\$\\+<=>\\^~\\|`]+",
                 "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)",
                 "[0-9][0-9][0-9]",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_STARCODER:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_REFACT:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_COMMAND_R:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_SMOLLM:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_CODESHELL:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_EXAONE:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINERVA:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_MELLUM2:
+        case VocabPreType::starcoder:
+        case VocabPreType::refact:
+        case VocabPreType::command_r:
+        case VocabPreType::smollm:
+        case VocabPreType::codeshell:
+        case VocabPreType::exaone:
+        case VocabPreType::minerva:
+        case VocabPreType::mellum2:
             regex_exprs = {
                 "\\p{N}",
                 "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT2:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_MPT:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_OLMO:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_JAIS:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_TRILLION:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_GRANITE_DOCLING:
+        case VocabPreType::gpt2:
+        case VocabPreType::mpt:
+        case VocabPreType::olmo:
+        case VocabPreType::jais:
+        case VocabPreType::trillion:
+        case VocabPreType::granite_docling:
             regex_exprs = {
                 "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_STABLELM2:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN2:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_HUNYUAN:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_SOLAR_OPEN:
+        case VocabPreType::stablelm2:
+        case VocabPreType::qwen2:
+        case VocabPreType::hunyuan:
+        case VocabPreType::solar_open:
             regex_exprs = {
                 // original regex from tokenizer.json
                 // "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}|
@@ -388,7 +392,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN35:
+        case VocabPreType::qwen35:
             regex_exprs = {
                 // original regex from tokenizer.json
                 // "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}|
@@ -397,26 +401,26 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_PORO:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_BLOOM:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT3_FINNISH:
+        case VocabPreType::poro:
+        case VocabPreType::bloom:
+        case VocabPreType::gpt3_finnish:
             regex_exprs = {
                 " ?[^(\\s|.,!?…。，、।۔،)]+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_CHATGLM4:
+        case VocabPreType::chatglm4:
             regex_exprs = {
                 "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| "
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_VIKING:
+        case VocabPreType::viking:
             regex_exprs = {
                 " ?[^(\\s|.,!?…。，、।۔،)]+",
                 "\\p{N}",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_TEKKEN:
+        case VocabPreType::tekken:
             // original regex from tokenizer.json
             // "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*|\\p{N}|
             // ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
@@ -426,7 +430,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_CHAMELEON:
+        case VocabPreType::chameleon:
             // Note: in theory, the special token (sentinel and image token) regex_exprs below
             // are unnecessary, as they are split in `tokenizer_st_partition` anyway.
             // However, since the upstream pre-tokenizer uses them, they are also
@@ -440,8 +444,8 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT4O:
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINIMAX_M2:
+        case VocabPreType::gpt4o:
+        case VocabPreType::minimax_m2:
             regex_exprs = {
                 // original regex from tokenizer.json
                 // "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\\p{N}{1,3}|
@@ -452,7 +456,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_GRANITE_EMB_MULTI:
+        case VocabPreType::granite_emb_multi:
             // Same lookaheads as GPT4O but with \p{M} added so combining marks
             // (diacritics) attach to their base letters. Avoids excessive
             // backtracking on scripts that use them heavily (Bengali, Hindi,
@@ -464,7 +468,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_TINY_AYA:
+        case VocabPreType::tiny_aya:
             regex_exprs = {
                 // original regex from tokenizer.json: "\\d{1,3}(?=(?:\\d{3})*\\b)"
                 "\\d{1,3}(?=(?:\\d{3})*\\b)",
@@ -477,20 +481,20 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_KIMI_K2:
+        case VocabPreType::kimi_k2:
             regex_exprs = {
                 // K2 trigger pattern - this will activate the custom K2 handler in unicode.cpp
                 // The custom handler implements all K2 patterns with proper Han character exclusion
                 "\\p{Han}+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_SUPERBPE:
+        case VocabPreType::superbpe:
             regex_exprs = {
                 "\\p{N}+",
                 "(?=(\\d{3})+(?!\\d))",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_BAILINGMOE:
+        case VocabPreType::bailingmoe:
             regex_exprs = {
                 // original regex from tokenizer.json
                 // "'(?i:[sdmt]|ll|ve|re)|[^\\r\\n\\p{L}\\p{N}]?+\\p{L}+|\\p{N}|
@@ -501,7 +505,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_SEED_CODER:
+        case VocabPreType::seed_coder:
             regex_exprs = {
                 // original regex from tokenizer.json
                 // "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1}|
@@ -510,7 +514,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}\\r\\n]+|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_GROK_2:
+        case VocabPreType::grok_2:
             regex_exprs = {
                 // original regex from tokenizer.json
                 // "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}|
@@ -519,7 +523,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_AFMOE:
+        case VocabPreType::afmoe:
             regex_exprs = {
                 // Digit handling - uses custom implementation in unicode.cpp
                 // Groups digits with leading 1-2 based on total length modulo 3
@@ -534,7 +538,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[\\p{P}\\p{S}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_EXAONE_MOE:
+        case VocabPreType::exaone_moe:
             regex_exprs = {
                 // original regex from tokenizer.json
                 // "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?(?:\\p{L}\\p{M}*(?: \\p{L}\\p{M}*)*)+|\\p{N}|
@@ -543,7 +547,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "\\p{L}\\p{M}*)*)+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]?|\\s*[\\r\\n]|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_GEMMA4:
+        case VocabPreType::gemma4:
             // Gemma4 uses SPM-style BPE: spaces are replaced with ▁ by the
             // normalizer, then BPE merges run on the whole text without
             // word-level pre-splitting. We only need to split on newlines
@@ -553,7 +557,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
             };
             byte_encode = false; // uses raw UTF-8, not GPT-2 byte encoding
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_SARVAM_MOE:
+        case VocabPreType::sarvam_moe:
             // Sarvam uses SPM-style BPE (same shape as Gemma4): spaces replaced with U+2581
             // by the normalizer, BPE merges over the whole text on raw UTF-8.
             regex_exprs = {
@@ -561,7 +565,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
             };
             byte_encode = false;
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINICPM5:
+        case VocabPreType::minicpm5:
             regex_exprs = {
                 // original regex from tokenizer.json (openbmb/MiniCPM5-1B)
                 "\\p{N}{1,3}",
@@ -571,7 +575,7 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
                 "?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
             };
             break;
-        case TYLOINFER_TEXT_VOCAB_PRE_TYPE_WHITESPACE:
+        case VocabPreType::whitespace:
             // whitespace pre-tokenizer (jinaai/jina-embeddings-v2-base-zh)
             regex_exprs = {
                 "\\S+",
@@ -594,50 +598,47 @@ struct mfq_text_tokenizer_bpe : mfq_text_tokenizer {
     bool byte_encode = true; // GPT-2 byte encoding; false for SPM-style BPE (raw UTF-8)
 };
 
-struct mfq_text_tokenizer_bpe_session {
-    mfq_text_tokenizer_bpe_session(const mfq_text_vocab& vocab, const mfq_text_tokenizer_bpe& tokenizer)
-        : vocab(vocab), tokenizer(tokenizer) {}
+struct BpeSession {
+    BpeSession(const Vocab& vocab, const BpeTokenizer& tokenizer) : vocab(vocab), tokenizer(tokenizer) {}
 
-    virtual ~mfq_text_tokenizer_bpe_session() = default;
+    virtual ~BpeSession() = default;
 
-    static void append(const mfq_text_token token_id, std::vector<mfq_text_token>& output) {
-        output.push_back(token_id);
-    }
+    static void append(const TokenId token_id, std::vector<TokenId>& output) { output.push_back(token_id); }
 
-    bool append_bos(std::vector<mfq_text_token>& output) const {
+    bool append_bos(std::vector<TokenId>& output) const {
         if (vocab.get_add_bos()) {
-            GGML_ASSERT(vocab.token_bos() != TYLOINFER_TEXT_TOKEN_NULL);
+            GGML_ASSERT(vocab.token_bos() != kNullToken);
             output.push_back(vocab.token_bos());
             return true;
         }
         return false;
     }
 
-    bool append_eos(std::vector<mfq_text_token>& output) const {
+    bool append_eos(std::vector<TokenId>& output) const {
         if (vocab.get_add_eos()) {
-            GGML_ASSERT(vocab.token_eos() != TYLOINFER_TEXT_TOKEN_NULL);
+            GGML_ASSERT(vocab.token_eos() != kNullToken);
             output.push_back(vocab.token_eos());
             return true;
         }
         return false;
     }
 
-    void check_double_bos_eos(const std::vector<mfq_text_token>& output) const {
+    void check_double_bos_eos(const std::vector<TokenId>& output) const {
         if (vocab.get_add_bos() && output.size() >= 2 && output[1] == vocab.token_bos()) {
-            TYLOINFER_TEXT_LOG_WARN("%s: Added a BOS token to the prompt as specified by the model but the prompt "
-                                    "also starts with a BOS token. So now the final prompt starts with 2 BOS tokens. "
-                                    "Are you sure this is what you want?\n",
-                                    __FUNCTION__);
+            LOG_WRN("%s: Added a BOS token to the prompt as specified by the model but the prompt "
+                    "also starts with a BOS token. So now the final prompt starts with 2 BOS tokens. "
+                    "Are you sure this is what you want?\n",
+                    __FUNCTION__);
         }
         if (vocab.get_add_eos() && output.size() >= 2 && *(output.end() - 2) == vocab.token_eos()) {
-            TYLOINFER_TEXT_LOG_WARN("%s: Added a EOS token to the prompt as specified by the model but the prompt "
-                                    "also ends with a EOS token. So now the final prompt ends with 2 EOS tokens. "
-                                    "Are you sure this is what you want?\n",
-                                    __FUNCTION__);
+            LOG_WRN("%s: Added a EOS token to the prompt as specified by the model but the prompt "
+                    "also ends with a EOS token. So now the final prompt ends with 2 EOS tokens. "
+                    "Are you sure this is what you want?\n",
+                    __FUNCTION__);
         }
     }
 
-    virtual void tokenize(const std::string& text, std::vector<mfq_text_token>& output) {
+    virtual void tokenize(const std::string& text, std::vector<TokenId>& output) {
         int final_prev_index = -1;
         const auto word_collection = unicode_regex_split(text, tokenizer.regex_exprs, tokenizer.byte_encode);
 
@@ -645,28 +646,27 @@ struct mfq_text_tokenizer_bpe_session {
         auto tok_pre = vocab.get_pre_type();
 
         for (const auto& word : word_collection) {
-            work_queue = mfq_text_bigram_bpe::queue();
+            work_queue = BigramBpe::queue();
             symbols.clear();
 
             int index = 0;
             size_t offset = 0;
 
             // if (vocab.tokenizer_ignore_merges && vocab.token_to_id.find(word) != vocab.token_to_id.end()) {
-            if (vocab.get_ignore_merges() && vocab.text_to_token(word) != TYLOINFER_TEXT_TOKEN_NULL) {
-                symbols.emplace_back(mfq_text_symbol{-1, -1, word.c_str(), word.size()});
+            if (vocab.get_ignore_merges() && vocab.text_to_token(word) != kNullToken) {
+                symbols.emplace_back(TokenSymbol{-1, -1, word.c_str(), word.size()});
                 offset = word.size();
-            } else if (tok_pre == TYLOINFER_TEXT_VOCAB_PRE_TYPE_GEMMA4 &&
-                       word.find_first_not_of('\n') == std::string::npos) {
+            } else if (tok_pre == VocabPreType::gemma4 && word.find_first_not_of('\n') == std::string::npos) {
                 // fix for gemma 4, ref: https://github.com/ggml-org/llama.cpp/pull/21343
                 auto tok = vocab.text_to_token(word);
-                if (tok != TYLOINFER_TEXT_TOKEN_NULL) {
-                    symbols.emplace_back(mfq_text_symbol{-1, -1, word.c_str(), word.size()});
+                if (tok != kNullToken) {
+                    symbols.emplace_back(TokenSymbol{-1, -1, word.c_str(), word.size()});
                     offset = word.size();
                 }
             }
 
             while (offset < word.size()) {
-                mfq_text_symbol sym;
+                TokenSymbol sym;
                 size_t char_len = std::min(word.size() - offset, (size_t)unicode_len_utf8(word[offset]));
                 sym.text = word.c_str() + offset;
                 sym.n = char_len;
@@ -736,9 +736,9 @@ struct mfq_text_tokenizer_bpe_session {
                 const std::string str = std::string(symbol.text, symbol.n);
                 const auto token = vocab.text_to_token(str);
 
-                if (token == TYLOINFER_TEXT_TOKEN_NULL) {
+                if (token == kNullToken) {
                     for (auto j = str.begin(); j != str.end(); ++j) {
-                        mfq_text_token token_multibyte = TYLOINFER_TEXT_TOKEN_NULL;
+                        TokenId token_multibyte = kNullToken;
                         if (tokenizer.byte_encode) {
                             std::string byte_str(1, *j);
                             token_multibyte = vocab.text_to_token(byte_str);
@@ -749,7 +749,7 @@ struct mfq_text_tokenizer_bpe_session {
                             const char buf[7] = {'<', '0', 'x', hex[ch >> 4], hex[ch & 15], '>', 0};
                             token_multibyte = vocab.text_to_token(buf);
                         }
-                        if (token_multibyte != TYLOINFER_TEXT_TOKEN_NULL) {
+                        if (token_multibyte != kNullToken) {
                             output.push_back(token_multibyte);
                         }
                     }
@@ -776,7 +776,7 @@ struct mfq_text_tokenizer_bpe_session {
             return;
         }
 
-        mfq_text_bigram_bpe bigram;
+        BigramBpe bigram;
 
         bigram.left = left;
         bigram.right = right;
@@ -787,26 +787,26 @@ struct mfq_text_tokenizer_bpe_session {
         work_queue.push(bigram);
     }
 
-    const mfq_text_vocab& vocab;
-    const mfq_text_tokenizer_bpe& tokenizer;
+    const Vocab& vocab;
+    const BpeTokenizer& tokenizer;
 
-    std::vector<mfq_text_symbol> symbols;
-    std::vector<mfq_text_symbol> symbols_final;
-    mfq_text_bigram_bpe::queue work_queue;
+    std::vector<TokenSymbol> symbols;
+    std::vector<TokenSymbol> symbols_final;
+    BigramBpe::queue work_queue;
 };
 
 //
 // WPM tokenizer
 //
 
-struct mfq_text_tokenizer_wpm : mfq_text_tokenizer {
-    mfq_text_tokenizer_wpm(const mfq_text_vocab& /*vocab*/) {}
+struct WpmTokenizer : TokenizerBase {
+    WpmTokenizer(const Vocab& /*vocab*/) {}
 };
 
-struct mfq_text_tokenizer_wpm_session {
-    mfq_text_tokenizer_wpm_session(const mfq_text_vocab& vocab) : vocab(vocab) {}
+struct WpmSession {
+    WpmSession(const Vocab& vocab) : vocab(vocab) {}
 
-    void tokenize(const std::string& text, std::vector<mfq_text_token>& output) {
+    void tokenize(const std::string& text, std::vector<TokenId>& output) {
         // normalize and split by whitespace
         std::vector<std::string> words = preprocess(text, vocab.get_normalizer_opts());
         // bos token prepended already
@@ -831,7 +831,7 @@ struct mfq_text_tokenizer_wpm_session {
                 bool match = false;
                 for (int j = std::min(n, i + vocab.max_token_len() + 1); j > i; j--) {
                     auto id = vocab.text_to_token(word1.substr(i, j - i));
-                    if (id != TYLOINFER_TEXT_TOKEN_NULL) {
+                    if (id != kNullToken) {
                         output.push_back(id);
                         match = true;
                         i = j - 1;
@@ -854,7 +854,7 @@ struct mfq_text_tokenizer_wpm_session {
 
     // TODO: reduce string copies by using cpts_offs array
     static std::vector<std::string> preprocess(const std::string& text,
-                                               const mfq_text_vocab::normalizer_options& normalizer_opts) {
+                                               const Vocab::NormalizerOptions& normalizer_opts) {
         std::vector<uint32_t> cpts = unicode_cpts_from_utf8(text);
         if (normalizer_opts.strip_accents) {
             cpts = unicode_cpts_normalize_nfd(cpts);
@@ -910,17 +910,17 @@ struct mfq_text_tokenizer_wpm_session {
     }
 
   private:
-    const mfq_text_vocab& vocab;
+    const Vocab& vocab;
     // currently unused
-    // const mfq_text_tokenizer_wpm * wpm_tokenizer;
+    // const WpmTokenizer * wpm_tokenizer;
 };
 
 //
 // UGM tokenizer
 //
 
-struct mfq_text_tokenizer_ugm : mfq_text_tokenizer {
-    mfq_text_tokenizer_ugm(const mfq_text_vocab& vocab, const std::vector<char>& precompiled_charsmap) {
+struct UgmTokenizer : TokenizerBase {
+    UgmTokenizer(const Vocab& vocab, const std::vector<char>& precompiled_charsmap) {
         if (precompiled_charsmap.size() > 0) {
             size_t charsmap_offset = 0;
 
@@ -984,9 +984,8 @@ struct mfq_text_tokenizer_ugm : mfq_text_tokenizer {
     struct naive_trie token_matcher;
 };
 
-struct mfq_text_tokenizer_ugm_session {
-    mfq_text_tokenizer_ugm_session(const mfq_text_vocab& vocab, const mfq_text_tokenizer_ugm& tokenizer)
-        : vocab(vocab), tokenizer(tokenizer) {}
+struct UgmSession {
+    UgmSession(const Vocab& vocab, const UgmTokenizer& tokenizer) : vocab(vocab), tokenizer(tokenizer) {}
 
     /* This implementation is based on SentencePiece optimized Viterbi algorithm for
      * unigram language models. The general idea is to:
@@ -1001,7 +1000,7 @@ struct mfq_text_tokenizer_ugm_session {
      * After processing the whole sequence we backtrack from the end to get
      * the best tokenization.
      */
-    void tokenize(const std::string& text, std::vector<mfq_text_token>& output) {
+    void tokenize(const std::string& text, std::vector<TokenId>& output) {
         // get current size of output (for reversal later)
         size_t output_size = output.size();
 
@@ -1036,7 +1035,7 @@ struct mfq_text_tokenizer_ugm_session {
                     if (prefix_offset - input_offset == n_utf8_code_units) {
                         single_codepoint_token_found = true;
                     }
-                    mfq_text_token token_id = node->value;
+                    TokenId token_id = node->value;
                     const auto& token_data = vocab.get_token_data(token_id);
 
                     // we set the user-defined token scores to 0 to make them more likely to be selected
@@ -1186,7 +1185,7 @@ struct mfq_text_tokenizer_ugm_session {
 
     // this structure stores the best tokenization so far at input_offset
     struct best_tokenization {
-        mfq_text_token token_id;
+        TokenId token_id;
         size_t input_offset;
         double score_sum;
     };
@@ -1261,15 +1260,15 @@ struct mfq_text_tokenizer_ugm_session {
         }
     }
 
-    const mfq_text_vocab& vocab;
-    const mfq_text_tokenizer_ugm& tokenizer;
+    const Vocab& vocab;
+    const UgmTokenizer& tokenizer;
 };
 
 //
 // RWKV tokenizer
 //
 
-static std::vector<uint8_t> mfq_text_unescape_rwkv_token(const std::string& escaped) {
+static std::vector<uint8_t> unescape_rwkv_token(const std::string& escaped) {
     std::vector<uint8_t> output;
     output.reserve(escaped.size());
 
@@ -1323,15 +1322,15 @@ static std::vector<uint8_t> mfq_text_unescape_rwkv_token(const std::string& esca
     return output;
 }
 
-struct mfq_text_tokenizer_rwkv : mfq_text_tokenizer {
-    mfq_text_tokenizer_rwkv(const mfq_text_vocab& vocab) {
+struct RwkvTokenizer : TokenizerBase {
+    RwkvTokenizer(const Vocab& vocab) {
         // RWKV supports arbitrary byte tokens, but the vocab struct only supports string tokens.
         // For now, we decode the vocab here into the lookup we'll use for tokenization.
 
         // build trie
         for (uint32_t id = 0; id < vocab.n_tokens(); ++id) {
             const auto& data = vocab.get_token_data(id);
-            const auto text = mfq_text_unescape_rwkv_token(data.text);
+            const auto text = unescape_rwkv_token(data.text);
             token_matcher.insert((const char*)text.data(), text.size(), id);
         }
     }
@@ -1339,11 +1338,10 @@ struct mfq_text_tokenizer_rwkv : mfq_text_tokenizer {
     struct naive_trie token_matcher;
 };
 
-struct mfq_text_tokenizer_rwkv_session {
-    mfq_text_tokenizer_rwkv_session(const mfq_text_vocab& vocab, const mfq_text_tokenizer_rwkv& tokenizer)
-        : vocab(vocab), tokenizer(tokenizer) {}
+struct RwkvSession {
+    RwkvSession(const Vocab& vocab, const RwkvTokenizer& tokenizer) : vocab(vocab), tokenizer(tokenizer) {}
 
-    void tokenize(const std::string& text, std::vector<mfq_text_token>& output) {
+    void tokenize(const std::string& text, std::vector<TokenId>& output) {
         uint32_t position = 0;
         while (position < text.size()) {
             const struct naive_trie* node = tokenizer.token_matcher.traverse(text[position]);
@@ -1372,14 +1370,14 @@ struct mfq_text_tokenizer_rwkv_session {
     }
 
   private:
-    const mfq_text_vocab& vocab;
-    const mfq_text_tokenizer_rwkv& tokenizer;
+    const Vocab& vocab;
+    const RwkvTokenizer& tokenizer;
 };
 
-struct mfq_text_tokenizer_plamo2 : mfq_text_tokenizer {
-    mfq_text_tokenizer_plamo2(const mfq_text_vocab& vocab) { build(vocab); }
+struct Plamo2Tokenizer : TokenizerBase {
+    Plamo2Tokenizer(const Vocab& vocab) { build(vocab); }
 
-    void build(const mfq_text_vocab& vocab) {
+    void build(const Vocab& vocab) {
         // Reset internal structures
         tokens_.clear();
         bytes_.assign(256, 0);
@@ -1388,19 +1386,19 @@ struct mfq_text_tokenizer_plamo2 : mfq_text_tokenizer {
 
         // Build token list and byte mapping
         std::unordered_map<std::string, float> suffix_to_score;
-        std::unordered_map<std::string, mfq_text_token> token_to_id;
+        std::unordered_map<std::string, TokenId> token_to_id;
 
         for (size_t token_id = 0; token_id < vocab.n_tokens(); ++token_id) {
             const auto& entry = vocab.get_token_data(token_id);
             tokens_.push_back(entry.text);
-            token_to_id[entry.text] = static_cast<mfq_text_token>(token_id);
+            token_to_id[entry.text] = static_cast<TokenId>(token_id);
 
             // Handle byte tokens
             if (vocab.is_byte(token_id)) {
                 if (entry.text.length() == 6 && entry.text.substr(0, 3) == "<0x" && entry.text.back() == '>') {
                     std::string hex_str = entry.text.substr(3, 2);
                     int byte_val = std::stoi(hex_str, nullptr, 16);
-                    bytes_[byte_val] = static_cast<mfq_text_token>(token_id);
+                    bytes_[byte_val] = static_cast<TokenId>(token_id);
                 }
                 continue;
             }
@@ -1514,7 +1512,7 @@ struct mfq_text_tokenizer_plamo2 : mfq_text_tokenizer {
         }
     }
 
-    std::vector<mfq_text_token> encode(const std::string& text) const {
+    std::vector<TokenId> encode(const std::string& text) const {
         std::vector<uint32_t> unicode_data = unicode_cpts_from_utf8(text);
         // Skip the first code point if it is a BOM (Byte Order Mark)
         if (!unicode_data.empty() && unicode_data[0] == 0xFEFF) {
@@ -1578,7 +1576,7 @@ struct mfq_text_tokenizer_plamo2 : mfq_text_tokenizer {
         }
 
         // Decode the best path
-        std::vector<mfq_text_token> token_ids;
+        std::vector<TokenId> token_ids;
         token_ids.reserve(path[0][PATH_NUM_TOKENS]);
 
         int pos = 0;
@@ -1632,7 +1630,7 @@ struct mfq_text_tokenizer_plamo2 : mfq_text_tokenizer {
     std::vector<std::string> tokens_;
 
     // Mapping from byte code point to token ID (for byte fallback)
-    std::vector<mfq_text_token> bytes_;
+    std::vector<TokenId> bytes_;
 
     // Mapping from piece code to suffix ID
     std::unordered_map<int64_t, int32_t> to_suffix_id_;
@@ -1642,16 +1640,16 @@ struct mfq_text_tokenizer_plamo2 : mfq_text_tokenizer {
     std::vector<std::vector<int32_t>> table_;
 };
 
-struct mfq_text_tokenizer_plamo2_session {
-    mfq_text_tokenizer_plamo2_session(const mfq_text_tokenizer_plamo2& tokenizer) : tokenizer(tokenizer) {}
+struct Plamo2Session {
+    Plamo2Session(const Plamo2Tokenizer& tokenizer) : tokenizer(tokenizer) {}
 
-    void tokenize(const std::string& text, std::vector<mfq_text_token>& output) {
-        std::vector<mfq_text_token> tokens = tokenizer.encode(text);
+    void tokenize(const std::string& text, std::vector<TokenId>& output) {
+        std::vector<TokenId> tokens = tokenizer.encode(text);
         output.insert(output.end(), tokens.begin(), tokens.end());
     }
 
   private:
-    const mfq_text_tokenizer_plamo2& tokenizer;
+    const Plamo2Tokenizer& tokenizer;
 };
 
 // reserved suffix (U+E000) that keeps DNA k-mers distinct from identical
@@ -1659,11 +1657,10 @@ struct mfq_text_tokenizer_plamo2_session {
 // text at load
 static const std::string dna_kmer_marker = "\xee\x80\x80";
 
-struct mfq_text_tokenizer_hybriddna_session : mfq_text_tokenizer_bpe_session {
-    mfq_text_tokenizer_hybriddna_session(const mfq_text_vocab& vocab, const mfq_text_tokenizer_bpe& tokenizer)
-        : mfq_text_tokenizer_bpe_session{vocab, tokenizer}, vocab{vocab} {}
+struct HybridDnaSession : BpeSession {
+    HybridDnaSession(const Vocab& vocab, const BpeTokenizer& tokenizer) : BpeSession{vocab, tokenizer}, vocab{vocab} {}
 
-    void tokenize(const std::string& text, std::vector<mfq_text_token>& output) override {
+    void tokenize(const std::string& text, std::vector<TokenId>& output) override {
         static const std::string open_tag = "<dna>";
         static const std::string close_tag = "</dna>";
 
@@ -1672,9 +1669,8 @@ struct mfq_text_tokenizer_hybriddna_session : mfq_text_tokenizer_bpe_session {
         const auto dna_oov_id = vocab.text_to_token("<oov>");
 
         // Fall back to plain BPE if the DNA pieces aren't in the vocab.
-        if (dna_begin_id == TYLOINFER_TEXT_TOKEN_NULL || dna_end_id == TYLOINFER_TEXT_TOKEN_NULL ||
-            dna_oov_id == TYLOINFER_TEXT_TOKEN_NULL) {
-            mfq_text_tokenizer_bpe_session::tokenize(text, output);
+        if (dna_begin_id == kNullToken || dna_end_id == kNullToken || dna_oov_id == kNullToken) {
+            BpeSession::tokenize(text, output);
             return;
         }
 
@@ -1685,12 +1681,12 @@ struct mfq_text_tokenizer_hybriddna_session : mfq_text_tokenizer_bpe_session {
             const size_t start = text.find(open_tag, pos);
             if (start == std::string::npos) {
                 if (pos < text.size()) {
-                    mfq_text_tokenizer_bpe_session::tokenize(text.substr(pos), output);
+                    BpeSession::tokenize(text.substr(pos), output);
                 }
                 break;
             }
             if (start > pos) {
-                mfq_text_tokenizer_bpe_session::tokenize(text.substr(pos, start - pos), output);
+                BpeSession::tokenize(text.substr(pos, start - pos), output);
             }
             output.push_back(dna_begin_id);
 
@@ -1709,7 +1705,7 @@ struct mfq_text_tokenizer_hybriddna_session : mfq_text_tokenizer_bpe_session {
     }
 
   private:
-    void emit_dna_kmers(const std::string& raw, size_t k, mfq_text_token oov_id, std::vector<mfq_text_token>& output) {
+    void emit_dna_kmers(const std::string& raw, size_t k, TokenId oov_id, std::vector<TokenId>& output) {
         std::string seq = raw;
         for (char& c : seq) {
             if (c >= 'a' && c <= 'z') {
@@ -1721,7 +1717,7 @@ struct mfq_text_tokenizer_hybriddna_session : mfq_text_tokenizer_bpe_session {
         // isn't in the vocab and falls back to <oov>
         auto kmer_token = [&](const std::string& kmer) {
             const auto tok = vocab.text_to_token(kmer + dna_kmer_marker);
-            return tok != TYLOINFER_TEXT_TOKEN_NULL ? tok : oov_id;
+            return tok != kNullToken ? tok : oov_id;
         };
 
         size_t i = 0;
@@ -1735,20 +1731,19 @@ struct mfq_text_tokenizer_hybriddna_session : mfq_text_tokenizer_bpe_session {
         }
     }
 
-    const mfq_text_vocab& vocab;
+    const Vocab& vocab;
 };
 
-struct mfq_text_tokenizer_whitespace_session : mfq_text_tokenizer_bpe_session {
-    mfq_text_tokenizer_whitespace_session(const mfq_text_vocab& vocab, const mfq_text_tokenizer_bpe& tokenizer)
-        : mfq_text_tokenizer_bpe_session{vocab, tokenizer}, vocab{vocab} {}
+struct WhitespaceSession : BpeSession {
+    WhitespaceSession(const Vocab& vocab, const BpeTokenizer& tokenizer) : BpeSession{vocab, tokenizer}, vocab{vocab} {}
 
-    void tokenize(const std::string& text, std::vector<mfq_text_token>& output) override {
+    void tokenize(const std::string& text, std::vector<TokenId>& output) override {
         const bool lowercase = vocab.get_normalizer_opts().lowercase;
 
         std::string segment;
         auto flush = [&]() {
             if (!segment.empty()) {
-                mfq_text_tokenizer_bpe_session::tokenize(segment, output);
+                BpeSession::tokenize(segment, output);
                 segment.clear();
             }
         };
@@ -1765,7 +1760,7 @@ struct mfq_text_tokenizer_whitespace_session : mfq_text_tokenizer_bpe_session {
     }
 
   private:
-    const mfq_text_vocab& vocab;
+    const Vocab& vocab;
 };
 
 //
@@ -1778,11 +1773,11 @@ typedef enum FRAGMENT_BUFFER_VARIANT_TYPE {
 } FRAGMENT_BUFFER_VARIANT_TYPE;
 
 struct fragment_buffer_variant {
-    fragment_buffer_variant(mfq_text_token _token)
+    fragment_buffer_variant(TokenId _token)
         : type(FRAGMENT_BUFFER_VARIANT_TYPE_TOKEN), token(_token), raw_text(_dummy), offset(0), length(0) {}
 
     fragment_buffer_variant(const std::string& _raw_text, int64_t _offset, int64_t _length)
-        : type(FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT), token((mfq_text_token)-1), raw_text(_raw_text), offset(_offset),
+        : type(FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT), token((TokenId)-1), raw_text(_raw_text), offset(_offset),
           length(_length) {
         GGML_ASSERT(_offset >= 0);
         GGML_ASSERT(_length >= 1);
@@ -1790,44 +1785,44 @@ struct fragment_buffer_variant {
     }
 
     const FRAGMENT_BUFFER_VARIANT_TYPE type;
-    const mfq_text_token token;
+    const TokenId token;
     const std::string _dummy;
     const std::string& raw_text;
     const uint64_t offset;
     const uint64_t length;
 };
 
-struct mfq_text_vocab::impl {
+struct Vocab::Impl {
     uint32_t n_token_types = 0; // for BERT-style token types
 
     std::string tokenizer_model;
     std::string tokenizer_pre;
 
-    enum mfq_text_vocab_type type = TYLOINFER_TEXT_VOCAB_TYPE_SPM;
-    enum mfq_text_vocab_pre_type pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT;
+    VocabType type = VocabType::spm;
+    VocabPreType pre_type = VocabPreType::default_pre;
 
     int max_token_len = 0; // used for optimizing longest token search
 
     // default LLaMA special tokens
-    // TODO: should we set all of these to TYLOINFER_TEXT_TOKEN_NULL?
-    mfq_text_token special_bos_id = 1;
-    mfq_text_token special_eos_id = 2;
-    mfq_text_token special_eot_id = TYLOINFER_TEXT_TOKEN_NULL;
-    mfq_text_token special_eom_id = TYLOINFER_TEXT_TOKEN_NULL;
-    mfq_text_token special_unk_id = 0;
-    mfq_text_token special_sep_id = TYLOINFER_TEXT_TOKEN_NULL;
-    mfq_text_token special_pad_id = TYLOINFER_TEXT_TOKEN_NULL;
-    mfq_text_token special_mask_id = TYLOINFER_TEXT_TOKEN_NULL;
+    // TODO: should we set all of these to kNullToken?
+    TokenId special_bos_id = 1;
+    TokenId special_eos_id = 2;
+    TokenId special_eot_id = kNullToken;
+    TokenId special_eom_id = kNullToken;
+    TokenId special_unk_id = 0;
+    TokenId special_sep_id = kNullToken;
+    TokenId special_pad_id = kNullToken;
+    TokenId special_mask_id = kNullToken;
 
-    mfq_text_token linefeed_id = 13;
+    TokenId linefeed_id = 13;
 
     // fim tokens
-    mfq_text_token special_fim_pre_id = TYLOINFER_TEXT_TOKEN_NULL;
-    mfq_text_token special_fim_suf_id = TYLOINFER_TEXT_TOKEN_NULL;
-    mfq_text_token special_fim_mid_id = TYLOINFER_TEXT_TOKEN_NULL;
-    mfq_text_token special_fim_pad_id = TYLOINFER_TEXT_TOKEN_NULL;
-    mfq_text_token special_fim_rep_id = TYLOINFER_TEXT_TOKEN_NULL; // repo
-    mfq_text_token special_fim_sep_id = TYLOINFER_TEXT_TOKEN_NULL; // file separator
+    TokenId special_fim_pre_id = kNullToken;
+    TokenId special_fim_suf_id = kNullToken;
+    TokenId special_fim_mid_id = kNullToken;
+    TokenId special_fim_pad_id = kNullToken;
+    TokenId special_fim_rep_id = kNullToken; // repo
+    TokenId special_fim_sep_id = kNullToken; // file separator
 
     // tokenizer flags
     bool add_space_prefix = false;
@@ -1841,13 +1836,13 @@ struct mfq_text_vocab::impl {
     bool treat_whitespace_as_suffix = false;
 
     // BertNormalizer options
-    mfq_text_vocab::normalizer_options normalizer_opts;
+    Vocab::NormalizerOptions normalizer_opts;
 
-    std::unordered_map<std::string, mfq_text_token> token_to_id;
-    std::vector<token_data> id_to_token;
+    std::unordered_map<std::string, TokenId> token_to_id;
+    std::vector<Vocab::TokenData> id_to_token;
 
-    std::vector<mfq_text_token> cache_special_tokens;
-    std::vector<std::string> cache_token_to_piece; // mfq_text_token_to_piece(special = true);
+    std::vector<TokenId> cache_special_tokens;
+    std::vector<std::string> cache_token_to_piece; // token_to_piece(special = true);
     struct pair_hash {
         size_t operator()(const std::pair<std::string, std::string>& p) const {
             return std::hash<std::string>{}(p.first) ^ // create some hash for pair
@@ -1857,91 +1852,75 @@ struct mfq_text_vocab::impl {
     std::unordered_map<std::pair<std::string, std::string>, int, pair_hash> bpe_ranks;
 
     // set of all tokens that cause "end of generation"
-    std::set<mfq_text_token> special_eog_ids;
+    std::set<TokenId> special_eog_ids;
 
-    std::vector<mfq_text_token> suppress_tokens;
+    std::vector<TokenId> suppress_tokens;
 
-    std::unique_ptr<mfq_text_tokenizer> tokenizer;
+    std::unique_ptr<TokenizerBase> tokenizer;
 
     std::vector<char> precompiled_charsmap;
 
-    impl(const mfq_text_vocab& vocab) : vocab(vocab) {}
+    Impl(const Vocab& vocab) : vocab(vocab) {}
 
-    ~impl() = default;
+    ~Impl() = default;
 
-    void load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv);
+    void load(GgufLoader& ml, const GgufKeys& kv);
 
-    enum mfq_text_vocab_type get_type() const;
+    VocabType get_type() const;
 
     std::string type_name() const;
 
-    bool is_normal(mfq_text_token id) const;
-    bool is_unknown(mfq_text_token id) const;
-    bool is_control(mfq_text_token id) const;
-    bool is_byte(mfq_text_token id) const;
-    bool is_user_defined(mfq_text_token id) const;
-    bool is_unused(mfq_text_token id) const;
-    bool is_eog(mfq_text_token id) const;
+    bool is_normal(TokenId id) const;
+    bool is_unknown(TokenId id) const;
+    bool is_control(TokenId id) const;
+    bool is_byte(TokenId id) const;
+    bool is_user_defined(TokenId id) const;
+    bool is_unused(TokenId id) const;
+    bool is_eog(TokenId id) const;
 
-    uint8_t token_to_byte(mfq_text_token id) const;
+    uint8_t token_to_byte(TokenId id) const;
 
-    mfq_text_token_attr token_get_attr(mfq_text_token id) const;
+    std::uint32_t token_get_attr(TokenId id) const;
 
-    void init_tokenizer(enum mfq_text_vocab_type type);
+    void init_tokenizer(VocabType type);
 
     void tokenizer_st_partition(std::forward_list<fragment_buffer_variant>& buffer, bool parse_special) const;
 
-    std::string token_to_piece_for_cache(mfq_text_token token, bool special) const;
+    std::vector<TokenId> tokenize(const std::string& raw_text, bool add_special, bool parse_special = false) const;
 
-    std::vector<mfq_text_token> tokenize(const std::string& raw_text, bool add_special,
-                                         bool parse_special = false) const;
-
-    int32_t tokenize(const char* text, int32_t text_len, mfq_text_token* tokens, int32_t n_tokens_max, bool add_special,
-                     bool parse_special) const;
-
-    // does not write null-terminator to buf
-    int32_t token_to_piece(mfq_text_token token, char* buf, int32_t length, int32_t lstrip, bool special) const;
-
-    // use cached data
-    const std::string& token_to_piece(mfq_text_token token) const;
-
-    int32_t detokenize(const mfq_text_token* tokens, int32_t n_tokens, char* text, int32_t text_len_max,
-                       bool remove_special, bool unparse_special) const;
-
-    std::string detokenize(const std::vector<mfq_text_token>& tokens, bool special) const;
-
-    void print_info() const;
+    std::string token_to_piece(TokenId token, bool special) const;
+    const std::string& cached_piece(TokenId token) const;
 
   private:
-    const mfq_text_vocab& vocab;
+    const Vocab& vocab;
 };
 
-void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
+void Vocab::Impl::load(GgufLoader& ml, const GgufKeys& kv) {
     struct gguf_context* ctx = ml.metadata;
 
     // determine vocab type
     {
-        ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_MODEL, tokenizer_model);
-        ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_PRE, tokenizer_pre, false);
+        ml.get_key(GgufKey::tokenizer_model, tokenizer_model);
+        ml.get_key(GgufKey::tokenizer_pre, tokenizer_pre, false);
 
-        ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_TOKEN_TYPE_COUNT, n_token_types, false);
+        ml.get_key(GgufKey::tokenizer_token_type_count, n_token_types, false);
 
         if (tokenizer_model == "no_vocab" || tokenizer_model == "none") {
-            type = TYLOINFER_TEXT_VOCAB_TYPE_NONE;
+            type = VocabType::none;
 
             // default special tokens
-            special_bos_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_eos_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_unk_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_sep_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_pad_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_mask_id = TYLOINFER_TEXT_TOKEN_NULL;
-            linefeed_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_bos_id = kNullToken;
+            special_eos_id = kNullToken;
+            special_unk_id = kNullToken;
+            special_sep_id = kNullToken;
+            special_pad_id = kNullToken;
+            special_mask_id = kNullToken;
+            linefeed_id = kNullToken;
 
             // read vocab size from metadata
             uint32_t n_tokens = 0;
-            if (ml.get_key(TYLOINFER_GGUF_KEY_VOCAB_SIZE, n_tokens, false)) {
-                TYLOINFER_TEXT_LOG_WARN("%s: adding %u dummy tokens\n", __func__, n_tokens);
+            if (ml.get_key(GgufKey::vocab_size, n_tokens, false)) {
+                LOG_WRN("%s: adding %u dummy tokens\n", __func__, n_tokens);
                 id_to_token.resize(n_tokens);
             }
 
@@ -1949,21 +1928,21 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         }
 
         if (tokenizer_model == "llama") {
-            type = TYLOINFER_TEXT_VOCAB_TYPE_SPM;
+            type = VocabType::spm;
 
             // default special tokens
             special_bos_id = 1;
             special_eos_id = 2;
             special_unk_id = 0;
-            special_sep_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_pad_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_mask_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_sep_id = kNullToken;
+            special_pad_id = kNullToken;
+            special_mask_id = kNullToken;
         } else if (tokenizer_model == "bert") {
-            type = TYLOINFER_TEXT_VOCAB_TYPE_WPM;
+            type = VocabType::wpm;
 
             // default special tokens
             special_bos_id = 101;
-            special_eos_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_eos_id = kNullToken;
             special_unk_id = 100;
             special_sep_id = 102;
             special_pad_id = 0;
@@ -1971,10 +1950,10 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
 
             add_sep = true;
         } else if (tokenizer_model == "gpt2" || tokenizer_model == "hybriddna" || tokenizer_model == "whitespace") {
-            type = TYLOINFER_TEXT_VOCAB_TYPE_BPE;
+            type = VocabType::bpe;
 
             // read bpe merges and populate bpe ranks
-            const int merges_keyidx = gguf_find_key(ctx, kv(TYLOINFER_GGUF_KEY_TOKENIZER_MERGES).c_str());
+            const int merges_keyidx = gguf_find_key(ctx, kv(GgufKey::tokenizer_merges).c_str());
             // Kimi-K2 uses custom tokenization without traditional BPE merges
             const bool is_kimi_k2 = (tokenizer_pre == "kimi-k2");
 
@@ -1983,7 +1962,7 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                     throw std::runtime_error("cannot find tokenizer merges in model file\n");
                 }
                 // Kimi-K2 doesn't need merges, skip
-                TYLOINFER_TEXT_LOG_INFO("%s: Kimi-K2 tokenizer detected, skipping BPE merges\n", __func__);
+                LOG_INF("%s: Kimi-K2 tokenizer detected, skipping BPE merges\n", __func__);
             } else {
                 const int n_merges = gguf_get_arr_n(ctx, merges_keyidx);
                 for (int i = 0; i < n_merges; i++) {
@@ -2007,23 +1986,23 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
             // default special tokens
             special_bos_id = 11;
             special_eos_id = 11;
-            special_unk_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_sep_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_pad_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_mask_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_unk_id = kNullToken;
+            special_sep_id = kNullToken;
+            special_pad_id = kNullToken;
+            special_mask_id = kNullToken;
         } else if (tokenizer_model == "t5") {
-            type = TYLOINFER_TEXT_VOCAB_TYPE_UGM;
+            type = VocabType::ugm;
 
             // default special tokens
-            special_bos_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_bos_id = kNullToken;
             special_eos_id = 1;
             special_unk_id = 2;
-            special_sep_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_sep_id = kNullToken;
             special_pad_id = 0;
-            special_mask_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_mask_id = kNullToken;
 
             const int precompiled_charsmap_keyidx =
-                gguf_find_key(ctx, kv(TYLOINFER_GGUF_KEY_TOKENIZER_PRECOMPILED_CHARSMAP).c_str());
+                gguf_find_key(ctx, kv(GgufKey::tokenizer_precompiled_charsmap).c_str());
             if (precompiled_charsmap_keyidx != -1) {
                 const gguf_type pc_type = gguf_get_arr_type(ctx, precompiled_charsmap_keyidx);
                 GGML_ASSERT(pc_type == GGUF_TYPE_INT8 || pc_type == GGUF_TYPE_UINT8);
@@ -2044,29 +2023,29 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
 #endif
             }
         } else if (tokenizer_model == "rwkv") {
-            type = TYLOINFER_TEXT_VOCAB_TYPE_RWKV;
+            type = VocabType::rwkv;
 
             // default special tokens
-            special_bos_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_eos_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_unk_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_sep_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_pad_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_bos_id = kNullToken;
+            special_eos_id = kNullToken;
+            special_unk_id = kNullToken;
+            special_sep_id = kNullToken;
+            special_pad_id = kNullToken;
         } else if (tokenizer_model == "plamo2") {
-            type = TYLOINFER_TEXT_VOCAB_TYPE_PLAMO2;
+            type = VocabType::plamo2;
 
             // PLaMo-2 default special tokens (these will be overridden by model config)
             special_bos_id = 1; // <|plamo:bos|>
             special_eos_id = 2; // <|plamo:eos|>
             special_unk_id = 0; // <|plamo:unk|>
-            special_sep_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_sep_id = kNullToken;
             special_pad_id = 3; // <|plamo:pad|>
-            special_mask_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_mask_id = kNullToken;
         } else if (tokenizer_model == "gemma4") {
-            type = TYLOINFER_TEXT_VOCAB_TYPE_BPE;
+            type = VocabType::bpe;
 
             // read bpe merges and populate bpe ranks
-            const int merges_keyidx = gguf_find_key(ctx, kv(TYLOINFER_GGUF_KEY_TOKENIZER_MERGES).c_str());
+            const int merges_keyidx = gguf_find_key(ctx, kv(GgufKey::tokenizer_merges).c_str());
             if (merges_keyidx == -1) {
                 throw std::runtime_error("cannot find tokenizer merges in model file\n");
             }
@@ -2090,12 +2069,12 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
             }
 
             // default special tokens (to be read from GGUF)
-            special_bos_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_eos_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_unk_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_sep_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_pad_id = TYLOINFER_TEXT_TOKEN_NULL;
-            special_mask_id = TYLOINFER_TEXT_TOKEN_NULL;
+            special_bos_id = kNullToken;
+            special_eos_id = kNullToken;
+            special_unk_id = kNullToken;
+            special_sep_id = kNullToken;
+            special_pad_id = kNullToken;
+            special_mask_id = kNullToken;
 
             tokenizer_pre = "gemma4";
         } else {
@@ -2103,221 +2082,221 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         }
 
         // for now, only BPE models have pre-tokenizers
-        if (type == TYLOINFER_TEXT_VOCAB_TYPE_BPE) {
+        if (type == VocabType::bpe) {
             add_space_prefix = false;
             escape_whitespaces = false;
             clean_spaces = true;
             if (tokenizer_pre.empty()) {
-                TYLOINFER_TEXT_LOG_WARN("%s: missing pre-tokenizer type, using: 'default'\n", __func__);
-                TYLOINFER_TEXT_LOG_WARN("%s:                                             \n", __func__);
-                TYLOINFER_TEXT_LOG_WARN("%s: ************************************        \n", __func__);
-                TYLOINFER_TEXT_LOG_WARN("%s: GENERATION QUALITY WILL BE DEGRADED!        \n", __func__);
-                TYLOINFER_TEXT_LOG_WARN("%s: CONSIDER REGENERATING THE MODEL             \n", __func__);
-                TYLOINFER_TEXT_LOG_WARN("%s: ************************************        \n", __func__);
-                TYLOINFER_TEXT_LOG_WARN("%s:                                             \n", __func__);
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT;
+                LOG_WRN("%s: missing pre-tokenizer type, using: 'default'\n", __func__);
+                LOG_WRN("%s:                                             \n", __func__);
+                LOG_WRN("%s: ************************************        \n", __func__);
+                LOG_WRN("%s: GENERATION QUALITY WILL BE DEGRADED!        \n", __func__);
+                LOG_WRN("%s: CONSIDER REGENERATING THE MODEL             \n", __func__);
+                LOG_WRN("%s: ************************************        \n", __func__);
+                LOG_WRN("%s:                                             \n", __func__);
+                pre_type = VocabPreType::default_pre;
             } else if (tokenizer_pre == "default") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT;
+                pre_type = VocabPreType::default_pre;
             } else if (tokenizer_pre == "minicpm5") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINICPM5;
+                pre_type = VocabPreType::minicpm5;
                 ignore_merges = true;
             } else if (tokenizer_pre == "llama3" || tokenizer_pre == "llama-v3" || tokenizer_pre == "llama-bpe" ||
                        tokenizer_pre == "falcon3" || tokenizer_pre == "falcon-h1" || tokenizer_pre == "pixtral" ||
                        tokenizer_pre == "midm-2.0" || tokenizer_pre == "lfm2" || tokenizer_pre == "jina-v5-nano") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_META_3;
+                pre_type = VocabPreType::meta_3;
                 ignore_merges = true;
                 add_bos = true;
             } else if (tokenizer_pre == "deepseek-llm") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK_LLM;
+                pre_type = VocabPreType::deepseek_llm;
                 clean_spaces = false;
             } else if (tokenizer_pre == "deepseek-coder") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK_CODER;
+                pre_type = VocabPreType::deepseek_coder;
                 clean_spaces = false;
             } else if (tokenizer_pre == "deepseek-v3") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEEPSEEK3_LLM;
+                pre_type = VocabPreType::deepseek3_llm;
                 clean_spaces = false;
             } else if (tokenizer_pre == "youtu") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_YOUTU;
+                pre_type = VocabPreType::youtu;
                 clean_spaces = false;
                 ignore_merges = true;
             } else if (tokenizer_pre == "falcon") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_FALCON;
+                pre_type = VocabPreType::falcon;
             } else if (tokenizer_pre == "mpt") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_MPT;
+                pre_type = VocabPreType::mpt;
             } else if (tokenizer_pre == "starcoder") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_STARCODER;
+                pre_type = VocabPreType::starcoder;
             } else if (tokenizer_pre == "gpt-2" || tokenizer_pre == "phi-2" || tokenizer_pre == "jina-es" ||
                        tokenizer_pre == "jina-de" || tokenizer_pre == "gigachat" || tokenizer_pre == "jina-v2-es" ||
                        tokenizer_pre == "jina-v2-de" || tokenizer_pre == "a.x-4.0" || tokenizer_pre == "mellum" ||
                        tokenizer_pre == "modern-bert") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT2;
+                pre_type = VocabPreType::gpt2;
             } else if (tokenizer_pre == "jais-2") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_JAIS2;
+                pre_type = VocabPreType::jais2;
             } else if (tokenizer_pre == "gemma4" || tokenizer_pre == "granite-embed-multi-311m") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GEMMA4;
+                pre_type = VocabPreType::gemma4;
                 escape_whitespaces = true;
             } else if (tokenizer_pre == "sarvam-moe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_SARVAM_MOE;
+                pre_type = VocabPreType::sarvam_moe;
                 escape_whitespaces = true;
                 clean_spaces = false;
             } else if (tokenizer_pre == "jina-v1-en" || tokenizer_pre == "jina-v2-code" ||
                        tokenizer_pre == "roberta-bpe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT2;
+                pre_type = VocabPreType::gpt2;
                 add_sep = true;
             } else if (tokenizer_pre == "whitespace") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_WHITESPACE;
+                pre_type = VocabPreType::whitespace;
                 normalizer_opts.lowercase = false;
             } else if (tokenizer_pre == "refact") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_REFACT;
+                pre_type = VocabPreType::refact;
             } else if (tokenizer_pre == "command-r") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_COMMAND_R;
+                pre_type = VocabPreType::command_r;
                 clean_spaces = false;
             } else if (tokenizer_pre == "qwen2" || tokenizer_pre == "deepseek-r1-qwen" || tokenizer_pre == "kormo" ||
                        tokenizer_pre == "f2llmv2") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN2;
+                pre_type = VocabPreType::qwen2;
                 clean_spaces = false;
             } else if (tokenizer_pre == "qwen35" || tokenizer_pre == "qwen4") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN35;
+                pre_type = VocabPreType::qwen35;
                 clean_spaces = false;
             } else if (tokenizer_pre == "stablelm2") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_STABLELM2;
+                pre_type = VocabPreType::stablelm2;
             } else if (tokenizer_pre == "olmo") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_OLMO;
+                pre_type = VocabPreType::olmo;
             } else if (tokenizer_pre == "dbrx") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DBRX;
+                pre_type = VocabPreType::dbrx;
             } else if (tokenizer_pre == "smaug-bpe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_SMAUG;
+                pre_type = VocabPreType::smaug;
             } else if (tokenizer_pre == "poro-chat") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_PORO;
+                pre_type = VocabPreType::poro;
                 clean_spaces = false;
             } else if (tokenizer_pre == "glm4" || tokenizer_pre == "chatglm-bpe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_CHATGLM4;
-                special_bos_id = TYLOINFER_TEXT_TOKEN_NULL;
+                pre_type = VocabPreType::chatglm4;
+                special_bos_id = kNullToken;
             } else if (tokenizer_pre == "viking") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_VIKING;
+                pre_type = VocabPreType::viking;
                 clean_spaces = false;
             } else if (tokenizer_pre == "jais") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_JAIS;
+                pre_type = VocabPreType::jais;
             } else if (tokenizer_pre == "tekken") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_TEKKEN;
+                pre_type = VocabPreType::tekken;
                 clean_spaces = false;
                 ignore_merges = true;
                 add_bos = true;
             } else if (tokenizer_pre == "smollm") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_SMOLLM;
+                pre_type = VocabPreType::smollm;
                 clean_spaces = false;
             } else if (tokenizer_pre == "codeshell") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_CODESHELL;
+                pre_type = VocabPreType::codeshell;
             } else if (tokenizer_pre == "bloom") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_BLOOM;
+                pre_type = VocabPreType::bloom;
             } else if (tokenizer_pre == "gpt3-finnish") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT3_FINNISH;
+                pre_type = VocabPreType::gpt3_finnish;
             } else if (tokenizer_pre == "exaone") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_EXAONE;
+                pre_type = VocabPreType::exaone;
             } else if (tokenizer_pre == "exaone4") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT2;
+                pre_type = VocabPreType::gpt2;
             } else if (tokenizer_pre == "exaone-moe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_EXAONE_MOE;
+                pre_type = VocabPreType::exaone_moe;
             } else if (tokenizer_pre == "chameleon") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_CHAMELEON;
+                pre_type = VocabPreType::chameleon;
                 add_bos = true;
                 clean_spaces = false;
             } else if (tokenizer_pre == "minerva-7b") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINERVA;
+                pre_type = VocabPreType::minerva;
             } else if (tokenizer_pre == "megrez") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN2;
+                pre_type = VocabPreType::qwen2;
             } else if (tokenizer_pre == "gpt-4o" || tokenizer_pre == "llama4" || tokenizer_pre == "kanana2" ||
                        tokenizer_pre == "talkie") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT4O;
+                pre_type = VocabPreType::gpt4o;
                 clean_spaces = false;
             } else if (tokenizer_pre == "inkling2") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GPT4O;
-                special_bos_id = TYLOINFER_TEXT_TOKEN_NULL;
+                pre_type = VocabPreType::gpt4o;
+                special_bos_id = kNullToken;
                 clean_spaces = false;
             } else if (tokenizer_pre == "granite-embed-multi-97m") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GRANITE_EMB_MULTI;
+                pre_type = VocabPreType::granite_emb_multi;
                 clean_spaces = false;
                 ignore_merges = true;
             } else if (tokenizer_pre == "tiny_aya" || tokenizer_pre == "cohere2moe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_TINY_AYA;
+                pre_type = VocabPreType::tiny_aya;
                 clean_spaces = false;
             } else if (tokenizer_pre == "superbpe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_SUPERBPE;
+                pre_type = VocabPreType::superbpe;
                 clean_spaces = false;
             } else if (tokenizer_pre == "trillion") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_TRILLION;
+                pre_type = VocabPreType::trillion;
                 clean_spaces = false;
             } else if (tokenizer_pre == "granite-docling") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GRANITE_DOCLING;
+                pre_type = VocabPreType::granite_docling;
                 clean_spaces = false;
             } else if (tokenizer_pre == "bailingmoe" || tokenizer_pre == "bailingmoe2" ||
                        tokenizer_pre == "llada-moe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_BAILINGMOE;
+                pre_type = VocabPreType::bailingmoe;
                 clean_spaces = false;
             } else if (tokenizer_pre == "seed-coder") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_SEED_CODER;
+                pre_type = VocabPreType::seed_coder;
                 clean_spaces = false;
             } else if (tokenizer_pre == "hunyuan") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_HUNYUAN;
+                pre_type = VocabPreType::hunyuan;
                 clean_spaces = false;
             } else if (tokenizer_pre == "hunyuan-dense" || tokenizer_pre == "hy_v4") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_HUNYUAN_DENSE;
+                pre_type = VocabPreType::hunyuan_dense;
                 clean_spaces = false;
             } else if (tokenizer_pre == "joyai-llm") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_JOYAI_LLM;
+                pre_type = VocabPreType::joyai_llm;
                 clean_spaces = false;
             } else if (tokenizer_pre == "kimi-k2") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_KIMI_K2;
+                pre_type = VocabPreType::kimi_k2;
                 clean_spaces = false;
             } else if (tokenizer_pre == "grok-2") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_GROK_2;
+                pre_type = VocabPreType::grok_2;
                 clean_spaces = false;
             } else if (tokenizer_pre == "afmoe") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_AFMOE;
+                pre_type = VocabPreType::afmoe;
                 clean_spaces = false;
             } else if (tokenizer_pre == "minimax-m2") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_MINIMAX_M2;
+                pre_type = VocabPreType::minimax_m2;
                 clean_spaces = false;
             } else if (tokenizer_pre == "solar-open") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_SOLAR_OPEN;
+                pre_type = VocabPreType::solar_open;
                 clean_spaces = false;
             } else if (tokenizer_pre == "mellum2") {
-                pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_MELLUM2;
+                pre_type = VocabPreType::mellum2;
             } else {
                 throw std::runtime_error("unknown pre-tokenizer type: '" + tokenizer_pre + "'");
             }
-        } else if (type == TYLOINFER_TEXT_VOCAB_TYPE_SPM) {
-            pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT;
+        } else if (type == VocabType::spm) {
+            pre_type = VocabPreType::default_pre;
             add_space_prefix = true;
             clean_spaces = false;
             add_bos = true;
             add_eos = false;
-        } else if (type == TYLOINFER_TEXT_VOCAB_TYPE_WPM) {
-            pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT;
+        } else if (type == VocabType::wpm) {
+            pre_type = VocabPreType::default_pre;
             add_space_prefix = false;
             clean_spaces = true;
             add_bos = true;
             add_eos = false;
             add_sep = true;
-        } else if (type == TYLOINFER_TEXT_VOCAB_TYPE_UGM) {
-            pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT;
+        } else if (type == VocabType::ugm) {
+            pre_type = VocabPreType::default_pre;
             add_bos = false;
             add_eos = true;
-        } else if (type == TYLOINFER_TEXT_VOCAB_TYPE_RWKV) {
-            pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT;
+        } else if (type == VocabType::rwkv) {
+            pre_type = VocabPreType::default_pre;
             add_space_prefix = false;
             clean_spaces = false;
             add_bos = false;
             add_eos = false;
         } else {
-            pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_DEFAULT;
+            pre_type = VocabPreType::default_pre;
         }
 
-        ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_ADD_PREFIX, add_space_prefix, false);
-        ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_REMOVE_EXTRA_WS, remove_extra_whitespaces, false);
+        ml.get_key(GgufKey::tokenizer_add_prefix, add_space_prefix, false);
+        ml.get_key(GgufKey::tokenizer_remove_extra_ws, remove_extra_whitespaces, false);
     }
 
-    const int token_idx = gguf_find_key(ctx, kv(TYLOINFER_GGUF_KEY_TOKENIZER_LIST).c_str());
+    const int token_idx = gguf_find_key(ctx, kv(GgufKey::tokenizer_list).c_str());
     if (token_idx == -1) {
         throw std::runtime_error("cannot find tokenizer vocab in model file\n");
     }
@@ -2325,7 +2304,7 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
     const uint32_t n_tokens = gguf_get_arr_n(ctx, token_idx);
 
     const float* scores = nullptr;
-    const int score_idx = gguf_find_key(ctx, kv(TYLOINFER_GGUF_KEY_TOKENIZER_SCORES).c_str());
+    const int score_idx = gguf_find_key(ctx, kv(GgufKey::tokenizer_scores).c_str());
     if (score_idx != -1) {
         const uint32_t n_scores = gguf_get_arr_n(ctx, score_idx);
         if (n_scores < n_tokens) {
@@ -2336,7 +2315,7 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
     }
 
     const int* toktypes = nullptr;
-    const int toktype_idx = gguf_find_key(ctx, kv(TYLOINFER_GGUF_KEY_TOKENIZER_TOKEN_TYPE).c_str());
+    const int toktype_idx = gguf_find_key(ctx, kv(GgufKey::tokenizer_token_type).c_str());
     if (toktype_idx != -1) {
         const uint32_t n_toktypes = gguf_get_arr_n(ctx, toktype_idx);
         if (n_toktypes < n_tokens) {
@@ -2351,7 +2330,7 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
     for (uint32_t i = 0; i < n_tokens; i++) {
         std::string word = gguf_get_arr_str(ctx, token_idx, i);
         if (word.empty()) {
-            TYLOINFER_TEXT_LOG_WARN("%s: empty token at index %u\n", __func__, i);
+            LOG_WRN("%s: empty token at index %u\n", __func__, i);
             word = "[EMPTY_" + std::to_string(i) + "]";
         }
 
@@ -2361,33 +2340,33 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         auto& token_data = id_to_token[i];
         token_data.text = std::move(word);
         token_data.score = scores ? scores[i] : 0.0f;
-        token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_NORMAL;
+        token_data.attr = kTokenAttrNormal;
 
         if (toktypes) { // TODO: remove, required until per token attributes are available from GGUF file
             switch (toktypes[i]) {
-            case TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN:
-                token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_UNKNOWN;
+            case TokenType::unknown:
+                token_data.attr = kTokenAttrUnknown;
                 break;
-            case TYLOINFER_TEXT_TOKEN_TYPE_UNUSED:
-                token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_UNUSED;
+            case TokenType::unused:
+                token_data.attr = kTokenAttrUnused;
                 break;
-            case TYLOINFER_TEXT_TOKEN_TYPE_NORMAL:
-                token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_NORMAL;
+            case TokenType::normal:
+                token_data.attr = kTokenAttrNormal;
                 break;
-            case TYLOINFER_TEXT_TOKEN_TYPE_CONTROL:
-                token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_CONTROL;
+            case TokenType::control:
+                token_data.attr = kTokenAttrControl;
                 break;
-            case TYLOINFER_TEXT_TOKEN_TYPE_USER_DEFINED:
-                token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_USER_DEFINED;
+            case TokenType::user_defined:
+                token_data.attr = kTokenAttrUserDefined;
                 break;
-            case TYLOINFER_TEXT_TOKEN_TYPE_BYTE:
-                token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_BYTE;
+            case TokenType::byte:
+                token_data.attr = kTokenAttrByte;
                 break;
-            case TYLOINFER_TEXT_TOKEN_TYPE_UNDEFINED:
-                token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_UNDEFINED;
+            case TokenType::undefined:
+                token_data.attr = kTokenAttrUndefined;
                 break;
             default:
-                token_data.attr = TYLOINFER_TEXT_TOKEN_ATTR_UNDEFINED;
+                token_data.attr = kTokenAttrUndefined;
                 break;
             }
         }
@@ -2414,18 +2393,17 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
     init_tokenizer(type);
 
     // determine the newline token: LLaMA "<0x0A>" == 10 == '\n', Falcon 193 == '\n'
-    if (type == TYLOINFER_TEXT_VOCAB_TYPE_SPM) {
+    if (type == VocabType::spm) {
         try {
             linefeed_id = vocab.byte_to_token('\n');
         } catch (const std::exception& e) {
-            TYLOINFER_TEXT_LOG_WARN(
-                "%s: SPM vocabulary, but newline token not found: %s! Using special_pad_id instead.", __func__,
-                e.what());
+            LOG_WRN("%s: SPM vocabulary, but newline token not found: %s! Using special_pad_id instead.", __func__,
+                    e.what());
             linefeed_id = special_pad_id;
         }
-    } else if (type == TYLOINFER_TEXT_VOCAB_TYPE_WPM) {
+    } else if (type == VocabType::wpm) {
         linefeed_id = special_pad_id;
-    } else if (type == TYLOINFER_TEXT_VOCAB_TYPE_RWKV) {
+    } else if (type == VocabType::rwkv) {
         const std::vector<int> ids = tokenize("\n", false);
         GGML_ASSERT(!ids.empty() && "model vocab missing newline token");
         linefeed_id = ids[0];
@@ -2434,7 +2412,7 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
 
         // GGML_ASSERT(!ids.empty() && "model vocab missing newline token");
         if (ids.empty()) {
-            TYLOINFER_TEXT_LOG_WARN("%s: model vocab missing newline token, using special_pad_id instead\n", __func__);
+            LOG_WRN("%s: model vocab missing newline token, using special_pad_id instead\n", __func__);
             linefeed_id = special_pad_id;
         } else {
             linefeed_id = ids[0];
@@ -2443,26 +2421,26 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
 
     // special tokens
     {
-        const std::vector<std::pair<enum mfq_gguf_key, int32_t&>> special_token_types = {
-            {TYLOINFER_GGUF_KEY_TOKENIZER_BOS_ID, special_bos_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_EOS_ID, special_eos_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_EOT_ID, special_eot_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_EOM_ID, special_eom_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_UNK_ID, special_unk_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_SEP_ID, special_sep_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_PAD_ID, special_pad_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_MASK_ID, special_mask_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_FIM_PRE_ID, special_fim_pre_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_FIM_SUF_ID, special_fim_suf_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_FIM_MID_ID, special_fim_mid_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_FIM_PAD_ID, special_fim_pad_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_FIM_REP_ID, special_fim_rep_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_FIM_SEP_ID, special_fim_sep_id},
+        const std::vector<std::pair<GgufKey, int32_t&>> special_token_types = {
+            {GgufKey::tokenizer_bos_id, special_bos_id},
+            {GgufKey::tokenizer_eos_id, special_eos_id},
+            {GgufKey::tokenizer_eot_id, special_eot_id},
+            {GgufKey::tokenizer_eom_id, special_eom_id},
+            {GgufKey::tokenizer_unk_id, special_unk_id},
+            {GgufKey::tokenizer_sep_id, special_sep_id},
+            {GgufKey::tokenizer_pad_id, special_pad_id},
+            {GgufKey::tokenizer_mask_id, special_mask_id},
+            {GgufKey::tokenizer_fim_pre_id, special_fim_pre_id},
+            {GgufKey::tokenizer_fim_suf_id, special_fim_suf_id},
+            {GgufKey::tokenizer_fim_mid_id, special_fim_mid_id},
+            {GgufKey::tokenizer_fim_pad_id, special_fim_pad_id},
+            {GgufKey::tokenizer_fim_rep_id, special_fim_rep_id},
+            {GgufKey::tokenizer_fim_sep_id, special_fim_sep_id},
 
             // deprecated
-            {TYLOINFER_GGUF_KEY_TOKENIZER_PREFIX_ID, special_fim_pre_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_SUFFIX_ID, special_fim_suf_id},
-            {TYLOINFER_GGUF_KEY_TOKENIZER_MIDDLE_ID, special_fim_mid_id},
+            {GgufKey::tokenizer_prefix_id, special_fim_pre_id},
+            {GgufKey::tokenizer_suffix_id, special_fim_suf_id},
+            {GgufKey::tokenizer_middle_id, special_fim_mid_id},
         };
 
         for (const auto& it : special_token_types) {
@@ -2474,8 +2452,7 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                 continue;
             }
             if (new_id >= id_to_token.size()) {
-                TYLOINFER_TEXT_LOG_WARN("%s: bad special token: '%s' = %u, using default id %d\n", __func__,
-                                        key.c_str(), new_id, id);
+                LOG_WRN("%s: bad special token: '%s' = %u, using default id %d\n", __func__, key.c_str(), new_id, id);
             } else {
                 id = new_id;
             }
@@ -2485,34 +2462,33 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         {
             bool temp = true;
 
-            if (ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_ADD_BOS, temp, false)) {
+            if (ml.get_key(GgufKey::tokenizer_add_bos, temp, false)) {
                 add_bos = temp;
             }
-            if (ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_ADD_EOS, temp, false)) {
+            if (ml.get_key(GgufKey::tokenizer_add_eos, temp, false)) {
                 add_eos = temp;
             }
-            if (ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_ADD_SEP, temp, false)) {
+            if (ml.get_key(GgufKey::tokenizer_add_sep, temp, false)) {
                 add_sep = temp;
             }
 
             // workaround for Gemma 4
             // ref: https://github.com/ggml-org/llama.cpp/pull/21500
-            if (pre_type == TYLOINFER_TEXT_VOCAB_PRE_TYPE_GEMMA4 && !add_bos) {
+            if (pre_type == VocabPreType::gemma4 && !add_bos) {
                 add_bos = true;
 
-                TYLOINFER_TEXT_LOG_WARN("%s: override '%s' to 'true' for Gemma4\n", __func__,
-                                        kv(TYLOINFER_GGUF_KEY_TOKENIZER_ADD_BOS).c_str());
+                LOG_WRN("%s: override '%s' to 'true' for Gemma4\n", __func__, kv(GgufKey::tokenizer_add_bos).c_str());
             }
         }
 
         // BertNormalizer options
-        ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_NORMALIZER_LOWERCASE, normalizer_opts.lowercase, false);
+        ml.get_key(GgufKey::tokenizer_normalizer_lowercase, normalizer_opts.lowercase, false);
         normalizer_opts.strip_accents = normalizer_opts.lowercase;
-        ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_NORMALIZER_STRIP_ACCENTS, normalizer_opts.strip_accents, false);
+        ml.get_key(GgufKey::tokenizer_normalizer_strip_accents, normalizer_opts.strip_accents, false);
 
         // suppress tokens
         {
-            const int suppress_idx = gguf_find_key(ctx, kv(TYLOINFER_GGUF_KEY_TOKENIZER_SUPPRESS_TOKENS).c_str());
+            const int suppress_idx = gguf_find_key(ctx, kv(GgufKey::tokenizer_suppress_tokens).c_str());
             if (suppress_idx != -1) {
                 const int n = gguf_get_arr_n(ctx, suppress_idx);
                 const int32_t* data = (const int32_t*)gguf_get_arr_data(ctx, suppress_idx);
@@ -2521,14 +2497,14 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         }
 
         // auto-detect special tokens by text
-        // TODO: convert scripts should provide these tokens through the KV metadata TYLOINFER_GGUF_KEY_TOKENIZER_...
+        // TODO: convert scripts should provide these tokens through the KV metadata tokenizer.ggml.*
         //       for now, we apply this workaround to find the tokens based on their text
 
         for (const auto& t : token_to_id) {
             auto& attr = id_to_token[t.second].attr;
 
             // find EOT token: "<|eot_id|>", "<|im_end|>", "<end_of_turn>", etc.
-            if (special_eot_id == TYLOINFER_TEXT_TOKEN_NULL) {
+            if (special_eot_id == kNullToken) {
                 if (false || t.first == "<|eot_id|>" || t.first == "<|im_end|>" || t.first == "<|end|>" ||
                     t.first == "<end_of_turn>" || t.first == "<|endoftext|>" || t.first == "<|end_of_text|>" // granite
                     || t.first == "<EOT>" || t.first == "_<EOT>" || t.first == "[EOT]"                       // Kimi-K2
@@ -2536,30 +2512,30 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                     || t.first == "<end_of_utterance>" // smoldocling
                 ) {
                     special_eot_id = t.second;
-                    if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                        TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                                "probably a bug in the model. its type will be overridden\n",
-                                                __func__, t.second, t.first.c_str());
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                    if ((attr & kTokenAttrControl) == 0) {
+                        LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                                "probably a bug in the model. its type will be overridden\n",
+                                __func__, t.second, t.first.c_str());
+                        attr = attr | kTokenAttrControl;
                     }
                 }
             }
 
             // find EOM token: "<|eom_id|>"
-            if (special_eom_id == TYLOINFER_TEXT_TOKEN_NULL) {
+            if (special_eom_id == kNullToken) {
                 if (false || t.first == "<|eom_id|>") {
                     special_eom_id = t.second;
-                    if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                        TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                                "probably a bug in the model. its type will be overridden\n",
-                                                __func__, t.second, t.first.c_str());
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                    if ((attr & kTokenAttrControl) == 0) {
+                        LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                                "probably a bug in the model. its type will be overridden\n",
+                                __func__, t.second, t.first.c_str());
+                        attr = attr | kTokenAttrControl;
                     }
                 }
             }
 
             // find FIM_PRE token: "<|fim_prefix|>", "<fim-prefix>", "<PRE>", etc.
-            if (special_fim_pre_id == TYLOINFER_TEXT_TOKEN_NULL) {
+            if (special_fim_pre_id == kNullToken) {
                 if (false || t.first == "<|fim_prefix|>"                      // Qwen
                     || t.first == "<fim-prefix>" || t.first == "<fim_prefix>" // Granite
                     || t.first == "<｜fim▁begin｜>"                           // DeepSeek
@@ -2568,17 +2544,17 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                     || t.first == "<|prefix|>"                                // Falcon-H1-Tiny-Coder
                 ) {
                     special_fim_pre_id = t.second;
-                    if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                        TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                                "probably a bug in the model. its type will be overridden\n",
-                                                __func__, t.second, t.first.c_str());
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                    if ((attr & kTokenAttrControl) == 0) {
+                        LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                                "probably a bug in the model. its type will be overridden\n",
+                                __func__, t.second, t.first.c_str());
+                        attr = attr | kTokenAttrControl;
                     }
                 }
             }
 
             // find FIM_SUF token: "<|fim_suffix|>", "<fim-suffix>", "<SUF>", etc.
-            if (special_fim_suf_id == TYLOINFER_TEXT_TOKEN_NULL) {
+            if (special_fim_suf_id == kNullToken) {
                 if (false || t.first == "<|fim_suffix|>"                      // Qwen
                     || t.first == "<fim-suffix>" || t.first == "<fim_suffix>" // Granite
                     || t.first == "<｜fim▁hole｜>"                            // DeepSeek
@@ -2587,17 +2563,17 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                     || t.first == "<|suffix|>"                                // Falcon-H1-Tiny-Coder
                 ) {
                     special_fim_suf_id = t.second;
-                    if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                        TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                                "probably a bug in the model. its type will be overridden\n",
-                                                __func__, t.second, t.first.c_str());
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                    if ((attr & kTokenAttrControl) == 0) {
+                        LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                                "probably a bug in the model. its type will be overridden\n",
+                                __func__, t.second, t.first.c_str());
+                        attr = attr | kTokenAttrControl;
                     }
                 }
             }
 
             // find FIM_MID token: "<|fim_middle|>", "<fim-middle>", "<MID>", etc.
-            if (special_fim_mid_id == TYLOINFER_TEXT_TOKEN_NULL) {
+            if (special_fim_mid_id == kNullToken) {
                 if (false || t.first == "<|fim_middle|>"                      // Qwen
                     || t.first == "<fim-middle>" || t.first == "<fim_middle>" // Granite
                     || t.first == "<｜fim▁end｜>"                             // DeepSeek
@@ -2606,57 +2582,57 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                     || t.first == "<|middle|>"                                // Falcon-H1-Tiny-Coder
                 ) {
                     special_fim_mid_id = t.second;
-                    if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                        TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                                "probably a bug in the model. its type will be overridden\n",
-                                                __func__, t.second, t.first.c_str());
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                    if ((attr & kTokenAttrControl) == 0) {
+                        LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                                "probably a bug in the model. its type will be overridden\n",
+                                __func__, t.second, t.first.c_str());
+                        attr = attr | kTokenAttrControl;
                     }
                 }
             }
 
             // find FIM_PAD token: "<|fim_pad|>", "<fim-pad>", "<PAD>", etc.
-            if (special_fim_pad_id == TYLOINFER_TEXT_TOKEN_NULL) {
+            if (special_fim_pad_id == kNullToken) {
                 if (false || t.first == "<|fim_pad|>"                   // Qwen
                     || t.first == "<fim-pad>" || t.first == "<fim_pad>" // Granite
                     || t.first == "<PAD>" || t.first == "[PAD]"         // Kimi-K2
                 ) {
                     special_fim_pad_id = t.second;
-                    if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                        TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                                "probably a bug in the model. its type will be overridden\n",
-                                                __func__, t.second, t.first.c_str());
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                    if ((attr & kTokenAttrControl) == 0) {
+                        LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                                "probably a bug in the model. its type will be overridden\n",
+                                __func__, t.second, t.first.c_str());
+                        attr = attr | kTokenAttrControl;
                     }
                 }
             }
 
             // find FIM_REP token: "<|fim_repo|>", "<fim-repo>", "<REP>", etc.
-            if (special_fim_rep_id == TYLOINFER_TEXT_TOKEN_NULL) {
+            if (special_fim_rep_id == kNullToken) {
                 if (false || t.first == "<|fim_repo|>" // Qwen
                     || t.first == "<|repo_name|>" || t.first == "<fim-repo>" || t.first == "<REPO>" ||
                     t.first == "<reponame>" // Granite
                 ) {
                     special_fim_rep_id = t.second;
-                    if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                        TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                                "probably a bug in the model. its type will be overridden\n",
-                                                __func__, t.second, t.first.c_str());
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                    if ((attr & kTokenAttrControl) == 0) {
+                        LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                                "probably a bug in the model. its type will be overridden\n",
+                                __func__, t.second, t.first.c_str());
+                        attr = attr | kTokenAttrControl;
                     }
                 }
             }
 
             // find FIM_SEP token: "<|file_sep|>"
-            if (special_fim_sep_id == TYLOINFER_TEXT_TOKEN_NULL) {
+            if (special_fim_sep_id == kNullToken) {
                 if (false || t.first == "<|file_sep|>" // Qwen
                 ) {
                     special_fim_sep_id = t.second;
-                    if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                        TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                                "probably a bug in the model. its type will be overridden\n",
-                                                __func__, t.second, t.first.c_str());
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                    if ((attr & kTokenAttrControl) == 0) {
+                        LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                                "probably a bug in the model. its type will be overridden\n",
+                                __func__, t.second, t.first.c_str());
+                        attr = attr | kTokenAttrControl;
                     }
                 }
             }
@@ -2670,22 +2646,22 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
             for (const auto& t : token_to_id) {
                 auto& attr = id_to_token[t.second].attr;
 
-                if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
+                if ((attr & kTokenAttrControl) == 0) {
                     continue;
                 }
 
-                if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_UNUSED) == 0) {
+                if ((attr & kTokenAttrUnused) == 0) {
                     if (strstr(t.first.c_str(), "unused") != NULL) {
-                        attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_UNUSED);
+                        attr = attr | kTokenAttrUnused;
                     }
                 }
 
-                if (attr & TYLOINFER_TEXT_TOKEN_ATTR_UNUSED) {
+                if (attr & kTokenAttrUnused) {
                     n_unused++;
                 }
             }
 
-            TYLOINFER_TEXT_LOG_INFO("%s: %u unused tokens\n", __func__, n_unused);
+            LOG_INF("%s: %u unused tokens\n", __func__, n_unused);
         }
 
         // maintain a list of tokens that cause end-of-generation
@@ -2693,15 +2669,15 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         // ref: https://github.com/ggml-org/llama.cpp/issues/9606
         special_eog_ids.clear();
 
-        if (special_fim_pad_id != TYLOINFER_TEXT_TOKEN_NULL && special_eog_ids.count(special_fim_pad_id) == 0) {
+        if (special_fim_pad_id != kNullToken && special_eog_ids.count(special_fim_pad_id) == 0) {
             special_eog_ids.insert(special_fim_pad_id);
         }
 
-        if (special_fim_rep_id != TYLOINFER_TEXT_TOKEN_NULL && special_eog_ids.count(special_fim_rep_id) == 0) {
+        if (special_fim_rep_id != kNullToken && special_eog_ids.count(special_fim_rep_id) == 0) {
             special_eog_ids.insert(special_fim_rep_id);
         }
 
-        if (special_fim_sep_id != TYLOINFER_TEXT_TOKEN_NULL && special_eog_ids.count(special_fim_sep_id) == 0) {
+        if (special_fim_sep_id != kNullToken && special_eog_ids.count(special_fim_sep_id) == 0) {
             special_eog_ids.insert(special_fim_sep_id);
         }
 
@@ -2723,18 +2699,18 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                 || t.first == "<｜end▁of▁sentence｜>"                              // deepseek-ocr
             ) {
                 special_eog_ids.insert(t.second);
-                if ((attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL) == 0) {
-                    TYLOINFER_TEXT_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is "
-                                            "probably a bug in the model. its type will be overridden\n",
-                                            __func__, t.second, t.first.c_str());
-                    attr = (mfq_text_token_attr)(attr | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL);
+                if ((attr & kTokenAttrControl) == 0) {
+                    LOG_WRN("%s: control-looking token: %6d '%s' was not control-type; this is "
+                            "probably a bug in the model. its type will be overridden\n",
+                            __func__, t.second, t.first.c_str());
+                    attr = attr | kTokenAttrControl;
                 }
             } else {
-                if (attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL && !(attr & TYLOINFER_TEXT_TOKEN_ATTR_UNUSED)) {
+                if (attr & kTokenAttrControl && !(attr & kTokenAttrUnused)) {
                     // token is control, but not marked as EOG -> print a debug log
                     if (special_eog_ids.count(t.second) == 0) {
-                        TYLOINFER_TEXT_LOG_DEBUG("%s: control token: %6d '%s' is not marked as EOG\n", __func__,
-                                                 t.second, t.first.c_str());
+                        LOG_DBG("%s: control token: %6d '%s' is not marked as EOG\n", __func__, t.second,
+                                t.first.c_str());
                     }
                 }
             }
@@ -2746,31 +2722,27 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
 
             if (t.first == "<|channel|>" || t.first == "<|message|>" || t.first == "<|start|>" ||
                 t.first == "<|constrain|>") {
-                TYLOINFER_TEXT_LOG_WARN(
-                    "%s: setting token '%s' (%d) attribute to USER_DEFINED (%u), old attributes: %u\n", __func__,
-                    t.first.c_str(), t.second, TYLOINFER_TEXT_TOKEN_ATTR_USER_DEFINED, attr);
+                LOG_WRN("%s: setting token '%s' (%d) attribute to USER_DEFINED (%u), old attributes: %u\n", __func__,
+                        t.first.c_str(), t.second, kTokenAttrUserDefined, attr);
 
-                attr = TYLOINFER_TEXT_TOKEN_ATTR_USER_DEFINED;
+                attr = kTokenAttrUserDefined;
             }
         }
 
         // sanity checks
-        if (special_eos_id != TYLOINFER_TEXT_TOKEN_NULL && special_eog_ids.count(special_eos_id) == 0) {
+        if (special_eos_id != kNullToken && special_eog_ids.count(special_eos_id) == 0) {
             special_eog_ids.insert(special_eos_id);
-            TYLOINFER_TEXT_LOG_WARN(
-                "%s: special_eos_id is not in special_eog_ids - the tokenizer config may be incorrect\n", __func__);
+            LOG_WRN("%s: special_eos_id is not in special_eog_ids - the tokenizer config may be incorrect\n", __func__);
         }
 
-        if (special_eot_id != TYLOINFER_TEXT_TOKEN_NULL && special_eog_ids.count(special_eot_id) == 0) {
+        if (special_eot_id != kNullToken && special_eog_ids.count(special_eot_id) == 0) {
             special_eog_ids.insert(special_eot_id);
-            TYLOINFER_TEXT_LOG_WARN(
-                "%s: special_eot_id is not in special_eog_ids - the tokenizer config may be incorrect\n", __func__);
+            LOG_WRN("%s: special_eot_id is not in special_eog_ids - the tokenizer config may be incorrect\n", __func__);
         }
 
-        if (special_eom_id != TYLOINFER_TEXT_TOKEN_NULL && special_eog_ids.count(special_eom_id) == 0) {
+        if (special_eom_id != kNullToken && special_eog_ids.count(special_eom_id) == 0) {
             special_eog_ids.insert(special_eom_id);
-            TYLOINFER_TEXT_LOG_WARN(
-                "%s: special_eom_id is not in special_eog_ids - the tokenizer config may be incorrect\n", __func__);
+            LOG_WRN("%s: special_eom_id is not in special_eog_ids - the tokenizer config may be incorrect\n", __func__);
         }
 
         // TODO: workaround for o200k_harmony and solar-open tokenizer: the "<|end|>" token should not be EOG
@@ -2782,13 +2754,13 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
             bool has_end = false;
             bool has_flush = false;
 
-            mfq_text_token end_id = TYLOINFER_TEXT_TOKEN_NULL;
+            TokenId end_id = kNullToken;
 
-            TYLOINFER_TEXT_LOG_INFO("%s: printing all EOG tokens:\n", __func__);
+            LOG_INF("%s: printing all EOG tokens:\n", __func__);
             for (auto tid : special_eog_ids) {
                 auto& text = id_to_token[tid].text;
 
-                TYLOINFER_TEXT_LOG_INFO("%s:   - %d ('%s')\n", __func__, tid, text.c_str());
+                LOG_INF("%s:   - %d ('%s')\n", __func__, tid, text.c_str());
 
                 if (text == "<|return|>") {
                     has_return = true;
@@ -2806,11 +2778,11 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                 special_eog_ids.erase(end_id);
 
                 auto& attr = id_to_token[end_id].attr;
-                attr = TYLOINFER_TEXT_TOKEN_ATTR_USER_DEFINED;
+                attr = kTokenAttrUserDefined;
 
-                TYLOINFER_TEXT_LOG_WARN("%s: special_eog_ids contains both '<|return|>' and '<|call|>', or '<|calls|>' "
-                                        "and '<|flush|>' tokens, removing '<|end|>' token from EOG list\n",
-                                        __func__);
+                LOG_WRN("%s: special_eog_ids contains both '<|return|>' and '<|call|>', or '<|calls|>' "
+                        "and '<|flush|>' tokens, removing '<|end|>' token from EOG list\n",
+                        __func__);
             }
         }
 
@@ -2819,7 +2791,7 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
             bool has_tool_response = false;
             bool has_s = false;
 
-            mfq_text_token s_id = TYLOINFER_TEXT_TOKEN_NULL;
+            TokenId s_id = kNullToken;
 
             for (auto tid : special_eog_ids) {
                 const auto& text = id_to_token[tid].text;
@@ -2835,16 +2807,16 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                 special_eog_ids.erase(s_id);
 
                 auto& attr = id_to_token[s_id].attr;
-                attr = TYLOINFER_TEXT_TOKEN_ATTR_NORMAL;
+                attr = kTokenAttrNormal;
 
-                TYLOINFER_TEXT_LOG_WARN(
-                    "%s: special_eog_ids contains '<|tool_response>', removing '</s>' token from EOG list\n", __func__);
+                LOG_WRN("%s: special_eog_ids contains '<|tool_response>', removing '</s>' token from EOG list\n",
+                        __func__);
             }
         }
 
         // Native HF tokenizer exports carry every configured EOS ID here.
         // Apply these explicit IDs after text-derived compatibility heuristics.
-        const int eog_ids_idx = gguf_find_key(ctx, kv(TYLOINFER_GGUF_KEY_TOKENIZER_EOG_IDS).c_str());
+        const int eog_ids_idx = gguf_find_key(ctx, kv(GgufKey::tokenizer_eog_ids).c_str());
         if (eog_ids_idx != -1) {
             if (gguf_get_kv_type(ctx, eog_ids_idx) != GGUF_TYPE_ARRAY) {
                 throw std::runtime_error("tokenizer EOG IDs must be a GGUF array");
@@ -2858,7 +2830,7 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
                 if (id < 0 || id >= static_cast<int64_t>(id_to_token.size())) {
                     throw std::runtime_error("tokenizer EOG ID is outside the vocabulary");
                 }
-                special_eog_ids.insert(static_cast<mfq_text_token>(id));
+                special_eog_ids.insert(static_cast<TokenId>(id));
             };
             if (eog_ids_type == GGUF_TYPE_UINT32) {
                 const auto* ids = static_cast<const uint32_t*>(gguf_get_arr_data(ctx, eog_ids_idx));
@@ -2876,20 +2848,17 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
 
     // build special tokens cache
     {
-        for (mfq_text_token id = 0; id < (mfq_text_token)n_tokens; ++id) {
-            if (id_to_token[id].attr & (TYLOINFER_TEXT_TOKEN_ATTR_CONTROL | TYLOINFER_TEXT_TOKEN_ATTR_USER_DEFINED |
-                                        TYLOINFER_TEXT_TOKEN_ATTR_UNKNOWN)) {
+        for (TokenId id = 0; id < (TokenId)n_tokens; ++id) {
+            if (id_to_token[id].attr & (kTokenAttrControl | kTokenAttrUserDefined | kTokenAttrUnknown)) {
                 cache_special_tokens.push_back(id);
             }
         }
 
-        std::sort(cache_special_tokens.begin(), cache_special_tokens.end(),
-                  [&](const mfq_text_token a, const mfq_text_token b) {
-                      return id_to_token[a].text.size() > id_to_token[b].text.size();
-                  });
+        std::sort(cache_special_tokens.begin(), cache_special_tokens.end(), [&](const TokenId a, const TokenId b) {
+            return id_to_token[a].text.size() > id_to_token[b].text.size();
+        });
 
-        TYLOINFER_TEXT_LOG_INFO("%s: special tokens cache size = %u\n", __func__,
-                                (uint32_t)cache_special_tokens.size());
+        LOG_INF("%s: special tokens cache size = %u\n", __func__, (uint32_t)cache_special_tokens.size());
     }
 
     // build token to piece cache
@@ -2899,14 +2868,14 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         std::vector<std::string> cache(n_tokens);
 
         for (uint32_t id = 0; id < n_tokens; ++id) {
-            cache[id] = token_to_piece_for_cache(id, true);
+            cache[id] = token_to_piece(id, true);
 
             size_cache += cache[id].size();
         }
 
         std::swap(cache_token_to_piece, cache);
 
-        TYLOINFER_TEXT_LOG_INFO("%s: token to piece cache size = %.4f MB\n", __func__, size_cache / 1024.0 / 1024.0);
+        LOG_INF("%s: token to piece cache size = %.4f MB\n", __func__, size_cache / 1024.0 / 1024.0);
     }
 
     // Handle per token attributes
@@ -2923,13 +2892,13 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
             return false;
         };
 
-        auto _set_tokenid_attr = [&](const mfq_text_token id, mfq_text_token_attr attr, bool value) {
+        auto _set_tokenid_attr = [&](const TokenId id, std::uint32_t attr, bool value) {
             uint32_t current = id_to_token.at(id).attr;
             current = value ? (current | attr) : (current & ~attr);
-            id_to_token[id].attr = (mfq_text_token_attr)current;
+            id_to_token[id].attr = current;
         };
 
-        auto _set_token_attr = [&](const std::string& token, mfq_text_token_attr attr, bool value) {
+        auto _set_token_attr = [&](const std::string& token, std::uint32_t attr, bool value) {
             _set_tokenid_attr(token_to_id.at(token), attr, value);
         };
 
@@ -2937,9 +2906,9 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         std::string tokenizer_pre;
         std::string general_arch;
 
-        ml.get_key(TYLOINFER_GGUF_KEY_GENERAL_NAME, model_name, false);
-        ml.get_key(TYLOINFER_GGUF_KEY_TOKENIZER_PRE, tokenizer_pre, false);
-        ml.get_key(TYLOINFER_GGUF_KEY_GENERAL_ARCHITECTURE, general_arch, false);
+        ml.get_key(GgufKey::general_name, model_name, false);
+        ml.get_key(GgufKey::tokenizer_pre, tokenizer_pre, false);
+        ml.get_key(GgufKey::general_architecture, general_arch, false);
 
         // model name to lowercase
         std::transform(model_name.begin(), model_name.end(), model_name.begin(),
@@ -2949,103 +2918,101 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) {
         if (false || _contains_any(tokenizer_pre, {"jina-v2-de", "jina-v2-es", "jina-v2-code"}) ||
             _contains_any(general_arch, {"nomic-bert-moe", "jina-bert-v3"})) {
             if (token_to_id.count("<mask>") == 0) {
-                TYLOINFER_TEXT_LOG_WARN("%s: Mask token is missing in vocab, please reconvert model!\n", __func__);
+                LOG_WRN("%s: Mask token is missing in vocab, please reconvert model!\n", __func__);
             } else {
-                _set_token_attr("<mask>", TYLOINFER_TEXT_TOKEN_ATTR_LSTRIP, true);
+                _set_token_attr("<mask>", kTokenAttrLstrip, true);
             }
         } else if (_contains_any(model_name, {"phi-3", "phi3"})) {
             for (auto id : cache_special_tokens) {
-                _set_tokenid_attr(id, TYLOINFER_TEXT_TOKEN_ATTR_RSTRIP, true);
+                _set_tokenid_attr(id, kTokenAttrRstrip, true);
             }
             for (const auto* token : {"</s>"}) {
-                _set_token_attr(token, TYLOINFER_TEXT_TOKEN_ATTR_RSTRIP, true);
+                _set_token_attr(token, kTokenAttrRstrip, true);
             }
             for (const auto* token : {"<unk>", "<s>", "<|endoftext|>"}) {
-                _set_token_attr(token, TYLOINFER_TEXT_TOKEN_ATTR_RSTRIP, false);
+                _set_token_attr(token, kTokenAttrRstrip, false);
             }
         } else if (_contains_any(model_name, {"modern-bert"})) {
             if (token_to_id.count("[MASK]") == 0) {
-                TYLOINFER_TEXT_LOG_WARN("%s: Mask token missing in vocab!\n", __func__);
+                LOG_WRN("%s: Mask token missing in vocab!\n", __func__);
             } else {
-                _set_token_attr("[MASK]", TYLOINFER_TEXT_TOKEN_ATTR_LSTRIP, true);
+                _set_token_attr("[MASK]", kTokenAttrLstrip, true);
             }
         }
     }
 }
 
-enum mfq_text_vocab_type mfq_text_vocab::impl::get_type() const { return type; }
+VocabType Vocab::Impl::get_type() const { return type; }
 
-std::string mfq_text_vocab::impl::type_name() const {
+std::string Vocab::Impl::type_name() const {
     switch (type) {
-    case TYLOINFER_TEXT_VOCAB_TYPE_NONE:
+    case VocabType::none:
         return "no vocab";
-    case TYLOINFER_TEXT_VOCAB_TYPE_SPM:
+    case VocabType::spm:
         return "SPM";
-    case TYLOINFER_TEXT_VOCAB_TYPE_BPE:
+    case VocabType::bpe:
         return "BPE";
-    case TYLOINFER_TEXT_VOCAB_TYPE_WPM:
+    case VocabType::wpm:
         return "WPM";
-    case TYLOINFER_TEXT_VOCAB_TYPE_UGM:
+    case VocabType::ugm:
         return "UGM";
-    case TYLOINFER_TEXT_VOCAB_TYPE_RWKV:
+    case VocabType::rwkv:
         return "RWKV";
-    case TYLOINFER_TEXT_VOCAB_TYPE_PLAMO2:
+    case VocabType::plamo2:
         return "PLaMo2";
     default:
         return "unknown";
     }
 }
 
-bool mfq_text_vocab::impl::is_normal(mfq_text_token id) const {
-    GGML_ASSERT(type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return id_to_token[id].attr & TYLOINFER_TEXT_TOKEN_ATTR_NORMAL;
+bool Vocab::Impl::is_normal(TokenId id) const {
+    GGML_ASSERT(type != VocabType::none);
+    return id_to_token[id].attr & kTokenAttrNormal;
 }
 
-bool mfq_text_vocab::impl::is_unknown(mfq_text_token id) const {
-    GGML_ASSERT(type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return id_to_token[id].attr & TYLOINFER_TEXT_TOKEN_ATTR_UNKNOWN;
+bool Vocab::Impl::is_unknown(TokenId id) const {
+    GGML_ASSERT(type != VocabType::none);
+    return id_to_token[id].attr & kTokenAttrUnknown;
 }
 
-bool mfq_text_vocab::impl::is_control(mfq_text_token id) const {
-    GGML_ASSERT(type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return id_to_token[id].attr & TYLOINFER_TEXT_TOKEN_ATTR_CONTROL;
+bool Vocab::Impl::is_control(TokenId id) const {
+    GGML_ASSERT(type != VocabType::none);
+    return id_to_token[id].attr & kTokenAttrControl;
 }
 
-bool mfq_text_vocab::impl::is_byte(mfq_text_token id) const {
-    GGML_ASSERT(type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return id_to_token[id].attr & TYLOINFER_TEXT_TOKEN_ATTR_BYTE;
+bool Vocab::Impl::is_byte(TokenId id) const {
+    GGML_ASSERT(type != VocabType::none);
+    return id_to_token[id].attr & kTokenAttrByte;
 }
 
-bool mfq_text_vocab::impl::is_user_defined(mfq_text_token id) const {
-    GGML_ASSERT(type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return id_to_token[id].attr & TYLOINFER_TEXT_TOKEN_ATTR_USER_DEFINED;
+bool Vocab::Impl::is_user_defined(TokenId id) const {
+    GGML_ASSERT(type != VocabType::none);
+    return id_to_token[id].attr & kTokenAttrUserDefined;
 }
 
-bool mfq_text_vocab::impl::is_unused(mfq_text_token id) const {
-    GGML_ASSERT(type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return id_to_token[id].attr & TYLOINFER_TEXT_TOKEN_ATTR_UNUSED;
+bool Vocab::Impl::is_unused(TokenId id) const {
+    GGML_ASSERT(type != VocabType::none);
+    return id_to_token[id].attr & kTokenAttrUnused;
 }
 
-bool mfq_text_vocab::impl::is_eog(mfq_text_token id) const {
-    return id != TYLOINFER_TEXT_TOKEN_NULL && special_eog_ids.count(id) > 0;
-}
+bool Vocab::Impl::is_eog(TokenId id) const { return id != kNullToken && special_eog_ids.count(id) > 0; }
 
-uint8_t mfq_text_vocab::impl::token_to_byte(mfq_text_token id) const {
-    GGML_ASSERT(get_type() != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
+uint8_t Vocab::Impl::token_to_byte(TokenId id) const {
+    GGML_ASSERT(get_type() != VocabType::none);
     GGML_ASSERT(is_byte(id));
     const auto& token_data = id_to_token.at(id);
     switch (get_type()) {
-    case TYLOINFER_TEXT_VOCAB_TYPE_SPM:
-    case TYLOINFER_TEXT_VOCAB_TYPE_UGM: {
+    case VocabType::spm:
+    case VocabType::ugm: {
         auto buf = token_data.text.substr(3, 2);
         return strtol(buf.c_str(), NULL, 16);
     }
-    case TYLOINFER_TEXT_VOCAB_TYPE_BPE: {
+    case VocabType::bpe: {
         // Gemma4 uses BPE with SPM-style byte fallback tokens (<0xXX>)
         auto buf = token_data.text.substr(3, 2);
         return strtol(buf.c_str(), NULL, 16);
     }
-    case TYLOINFER_TEXT_VOCAB_TYPE_WPM: {
+    case VocabType::wpm: {
         GGML_ABORT("fatal error");
     }
     default:
@@ -3053,32 +3020,32 @@ uint8_t mfq_text_vocab::impl::token_to_byte(mfq_text_token id) const {
     }
 }
 
-mfq_text_token_attr mfq_text_vocab::impl::token_get_attr(mfq_text_token id) const {
-    GGML_ASSERT(type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
+std::uint32_t Vocab::Impl::token_get_attr(TokenId id) const {
+    GGML_ASSERT(type != VocabType::none);
     return id_to_token.at(id).attr;
 }
 
-void mfq_text_vocab::impl::init_tokenizer(enum mfq_text_vocab_type type) {
-    TYLOINFER_TEXT_LOG_DEBUG("%s: initializing tokenizer for type %d\n", __func__, type);
+void Vocab::Impl::init_tokenizer(VocabType type) {
+    LOG_DBG("%s: initializing tokenizer for type %d\n", __func__, static_cast<int>(type));
 
     switch (type) {
-    case TYLOINFER_TEXT_VOCAB_TYPE_SPM:
-        tokenizer = std::make_unique<mfq_text_tokenizer_spm>(vocab);
+    case VocabType::spm:
+        tokenizer = std::make_unique<SpmTokenizer>(vocab);
         break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_BPE:
-        tokenizer = std::make_unique<mfq_text_tokenizer_bpe>(vocab);
+    case VocabType::bpe:
+        tokenizer = std::make_unique<BpeTokenizer>(vocab);
         break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_WPM:
-        tokenizer = std::make_unique<mfq_text_tokenizer_wpm>(vocab);
+    case VocabType::wpm:
+        tokenizer = std::make_unique<WpmTokenizer>(vocab);
         break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_UGM:
-        tokenizer = std::make_unique<mfq_text_tokenizer_ugm>(vocab, precompiled_charsmap);
+    case VocabType::ugm:
+        tokenizer = std::make_unique<UgmTokenizer>(vocab, precompiled_charsmap);
         break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_RWKV:
-        tokenizer = std::make_unique<mfq_text_tokenizer_rwkv>(vocab);
+    case VocabType::rwkv:
+        tokenizer = std::make_unique<RwkvTokenizer>(vocab);
         break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_PLAMO2:
-        tokenizer = std::make_unique<mfq_text_tokenizer_plamo2>(vocab);
+    case VocabType::plamo2:
+        tokenizer = std::make_unique<Plamo2Tokenizer>(vocab);
         break;
     default:
         GGML_ABORT("unsupported vocab type");
@@ -3091,14 +3058,13 @@ void mfq_text_vocab::impl::init_tokenizer(enum mfq_text_vocab_type type) {
 
 // #define PRETOKENIZERDEBUG
 
-void mfq_text_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buffer_variant>& buffer,
-                                                  bool parse_special) const {
+void Vocab::Impl::tokenizer_st_partition(std::forward_list<fragment_buffer_variant>& buffer, bool parse_special) const {
     // for each special token
-    for (const mfq_text_token special_id : cache_special_tokens) {
+    for (const TokenId special_id : cache_special_tokens) {
         const auto& data = vocab.get_token_data(special_id);
         const auto& text = data.text;
 
-        if (!parse_special && (data.attr & (TYLOINFER_TEXT_TOKEN_ATTR_CONTROL | TYLOINFER_TEXT_TOKEN_ATTR_UNKNOWN))) {
+        if (!parse_special && (data.attr & (kTokenAttrControl | kTokenAttrUnknown))) {
             // Ignore control and unknown tokens when parse_special == false
             continue;
             // User-defined tokens are still pre-tokenized before everything else
@@ -3133,9 +3099,8 @@ void mfq_text_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buf
                         break;
 
 #ifdef PRETOKENIZERDEBUG
-                    TYLOINFER_TEXT_LOG_WARN("FF: (%ld %ld %ld) '%s'\n", raw_text->length(), raw_text_base_offset,
-                                            raw_text_base_length,
-                                            raw_text->substr(raw_text_base_offset, raw_text_base_length).c_str());
+                    LOG_WRN("FF: (%ld %ld %ld) '%s'\n", raw_text->length(), raw_text_base_offset, raw_text_base_length,
+                            raw_text->substr(raw_text_base_offset, raw_text_base_length).c_str());
 #endif
                     auto source = std::distance(buffer.begin(), it);
 
@@ -3146,7 +3111,7 @@ void mfq_text_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buf
                         const int64_t left_reminder_offset = raw_text_base_offset + 0;
                         int64_t left_reminder_length = match - raw_text_base_offset;
 
-                        if (data.attr & TYLOINFER_TEXT_TOKEN_ATTR_LSTRIP) {
+                        if (data.attr & kTokenAttrLstrip) {
                             while (left_reminder_length > 0 &&
                                    isspace(raw_text[left_reminder_offset + left_reminder_length - 1])) {
                                 left_reminder_length--;
@@ -3159,8 +3124,8 @@ void mfq_text_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buf
                         }
 
 #ifdef PRETOKENIZERDEBUG
-                        TYLOINFER_TEXT_LOG_WARN("FL: (%ld %ld) '%s'\n", left_reminder_offset, left_reminder_length,
-                                                raw_text->substr(left_reminder_offset, left_reminder_length).c_str());
+                        LOG_WRN("FL: (%ld %ld) '%s'\n", left_reminder_offset, left_reminder_length,
+                                raw_text->substr(left_reminder_offset, left_reminder_length).c_str());
 #endif
                     }
 
@@ -3174,7 +3139,7 @@ void mfq_text_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buf
                         int64_t right_reminder_length =
                             raw_text_base_length - ((match - raw_text_base_offset) + text.length());
 
-                        if (data.attr & TYLOINFER_TEXT_TOKEN_ATTR_RSTRIP) {
+                        if (data.attr & kTokenAttrRstrip) {
                             while (right_reminder_length > 0 && isspace(raw_text[right_reminder_offset])) {
                                 right_reminder_offset++;
                                 right_reminder_length--;
@@ -3187,8 +3152,8 @@ void mfq_text_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buf
                         }
 
 #ifdef PRETOKENIZERDEBUG
-                        TYLOINFER_TEXT_LOG_WARN("FR: (%ld %ld) '%s'\n", right_reminder_offset, right_reminder_length,
-                                                raw_text->substr(right_reminder_offset, right_reminder_length).c_str());
+                        LOG_WRN("FR: (%ld %ld) '%s'\n", right_reminder_offset, right_reminder_length,
+                                raw_text->substr(right_reminder_offset, right_reminder_length).c_str());
 #endif
 
                         if (source == 0) {
@@ -3202,8 +3167,8 @@ void mfq_text_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buf
                         raw_text_base_length = right_reminder_length;
 
 #ifdef PRETOKENIZERDEBUG
-                        TYLOINFER_TEXT_LOG_WARN("RR: (%ld %ld) '%s'\n", raw_text_base_offset, raw_text_base_length,
-                                                raw_text->substr(raw_text_base_offset, raw_text_base_length).c_str());
+                        LOG_WRN("RR: (%ld %ld) '%s'\n", raw_text_base_offset, raw_text_base_length,
+                                raw_text->substr(raw_text_base_offset, raw_text_base_length).c_str());
 #endif
                     } else {
                         if (source == 0) {
@@ -3221,26 +3186,11 @@ void mfq_text_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buf
 }
 
 // NOTE: avoid ever using this except for building the token_to_piece caches
-std::string mfq_text_vocab::impl::token_to_piece_for_cache(mfq_text_token token, bool special) const {
-    std::string piece;
-    piece.resize(piece.capacity()); // using string internal cache
-    const int n_chars = vocab.token_to_piece(token, &piece[0], piece.size(), 0, special);
-    if (n_chars < 0) {
-        piece.resize(-n_chars);
-        int check = vocab.token_to_piece(token, &piece[0], piece.size(), 0, special);
-        GGML_ASSERT(check == -n_chars);
-    } else {
-        piece.resize(n_chars);
-    }
+static void escape_whitespace(std::string& text) { tyloi::util::replace_all(text, " ", "\xe2\x96\x81"); }
 
-    return piece;
-}
+static void unescape_whitespace(std::string& word) { tyloi::util::replace_all(word, "\xe2\x96\x81", " "); }
 
-static void mfq_text_escape_whitespace(std::string& text) { tyloi::util::replace_all(text, " ", "\xe2\x96\x81"); }
-
-static void mfq_text_unescape_whitespace(std::string& word) { tyloi::util::replace_all(word, "\xe2\x96\x81", " "); }
-
-static std::string mfq_text_decode_text(const std::string& text) {
+static std::string decode_text(const std::string& text) {
     std::string decoded_text;
 
     const auto cpts = unicode_cpts_from_utf8(text);
@@ -3263,11 +3213,10 @@ static std::string mfq_text_decode_text(const std::string& text) {
     return decoded_text;
 }
 
-std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& raw_text, bool add_special,
-                                                           bool parse_special) const {
-    GGML_ASSERT(tokenizer && "Tokenizer not initialized. Call mfq_text_vocab::init_tokenizer() first.");
+std::vector<TokenId> Vocab::Impl::tokenize(const std::string& raw_text, bool add_special, bool parse_special) const {
+    GGML_ASSERT(tokenizer && "Tokenizer not initialized. Call Vocab::init_tokenizer() first.");
 
-    std::vector<mfq_text_token> output;
+    std::vector<TokenId> output;
     std::forward_list<fragment_buffer_variant> fragment_buffer;
 
     if (!raw_text.empty()) {
@@ -3276,7 +3225,7 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
     }
 
     switch (get_type()) {
-    case TYLOINFER_TEXT_VOCAB_TYPE_SPM: {
+    case VocabType::spm: {
         // OG tokenizer behavior:
         //
         // tokenizer.encode('', add_special_tokens=True)  returns [1]
@@ -3285,7 +3234,7 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
         bool is_prev_special = true; // prefix with space if first token
 
         if (add_special && add_bos) {
-            GGML_ASSERT(special_bos_id != TYLOINFER_TEXT_TOKEN_NULL);
+            GGML_ASSERT(special_bos_id != kNullToken);
             output.push_back(special_bos_id);
             is_prev_special = true;
         }
@@ -3302,11 +3251,10 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
                 text += fragment.raw_text.substr(fragment.offset, fragment.length);
 
 #ifdef PRETOKENIZERDEBUG
-                TYLOINFER_TEXT_LOG_WARN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length,
-                                        text.c_str());
+                LOG_WRN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length, text.c_str());
 #endif
-                mfq_text_escape_whitespace(text);
-                mfq_text_tokenizer_spm_session session(vocab);
+                escape_whitespace(text);
+                SpmSession session(vocab);
                 session.tokenize(text, output);
                 is_prev_special = false;
             } else { // if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_TOKEN)
@@ -3316,29 +3264,29 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
         }
 
         if (add_special && add_bos && output.size() >= 2 && output[1] == special_bos_id) {
-            TYLOINFER_TEXT_LOG_WARN("%s: Added a BOS token to the prompt as specified by the model but the prompt "
-                                    "also starts with a BOS token. So now the final prompt starts with 2 BOS tokens. "
-                                    "Are you sure this is what you want?\n",
-                                    __FUNCTION__);
+            LOG_WRN("%s: Added a BOS token to the prompt as specified by the model but the prompt "
+                    "also starts with a BOS token. So now the final prompt starts with 2 BOS tokens. "
+                    "Are you sure this is what you want?\n",
+                    __FUNCTION__);
         }
 
         if (add_special && add_eos) {
-            GGML_ASSERT(special_eos_id != TYLOINFER_TEXT_TOKEN_NULL);
+            GGML_ASSERT(special_eos_id != kNullToken);
             output.push_back(special_eos_id);
         }
     } break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_BPE: {
-        // it calls some other methods that are not exist in mfq_text_tokenizer,
+    case VocabType::bpe: {
+        // it calls some other methods that are not exist in TokenizerBase,
         // here just cast it to bpe tokenizer object
-        const mfq_text_tokenizer_bpe* tok_bpe = static_cast<const mfq_text_tokenizer_bpe*>(tokenizer.get());
+        const BpeTokenizer* tok_bpe = static_cast<const BpeTokenizer*>(tokenizer.get());
 
-        std::unique_ptr<mfq_text_tokenizer_bpe_session> session;
-        if (vocab.get_tokenizer_model() == "hybriddna") {
-            session = std::make_unique<mfq_text_tokenizer_hybriddna_session>(vocab, *tok_bpe);
-        } else if (vocab.get_tokenizer_model() == "whitespace") {
-            session = std::make_unique<mfq_text_tokenizer_whitespace_session>(vocab, *tok_bpe);
+        std::unique_ptr<BpeSession> session;
+        if (tokenizer_model == "hybriddna") {
+            session = std::make_unique<HybridDnaSession>(vocab, *tok_bpe);
+        } else if (tokenizer_model == "whitespace") {
+            session = std::make_unique<WhitespaceSession>(vocab, *tok_bpe);
         } else {
-            session = std::make_unique<mfq_text_tokenizer_bpe_session>(vocab, *tok_bpe);
+            session = std::make_unique<BpeSession>(vocab, *tok_bpe);
         }
 
         if (add_special) {
@@ -3349,12 +3297,11 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
                 std::string text = fragment.raw_text.substr(fragment.offset, fragment.length);
 
                 if (escape_whitespaces) {
-                    mfq_text_escape_whitespace(text);
+                    escape_whitespace(text);
                 }
 
 #ifdef PRETOKENIZERDEBUG
-                TYLOINFER_TEXT_LOG_WARN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length,
-                                        text.c_str());
+                LOG_WRN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length, text.c_str());
 #endif
                 session->tokenize(text, output);
             } else { // if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_TOKEN)
@@ -3367,21 +3314,20 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
             session->check_double_bos_eos(output);
         }
     } break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_WPM: {
+    case VocabType::wpm: {
         if (add_special) {
-            GGML_ASSERT(special_bos_id != TYLOINFER_TEXT_TOKEN_NULL);
+            GGML_ASSERT(special_bos_id != kNullToken);
             output.push_back(special_bos_id);
         }
 
-        mfq_text_tokenizer_wpm_session session(vocab);
+        WpmSession session(vocab);
 
         for (const auto& fragment : fragment_buffer) {
             if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT) {
                 std::string text = fragment.raw_text.substr(fragment.offset, fragment.length);
 
 #ifdef PRETOKENIZERDEBUG
-                TYLOINFER_TEXT_LOG_WARN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length,
-                                        text.c_str());
+                LOG_WRN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length, text.c_str());
 #endif
                 session.tokenize(text, output);
             } else { // if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_TOKEN)
@@ -3390,23 +3336,22 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
         }
 
         if (add_special) {
-            GGML_ASSERT(special_sep_id != TYLOINFER_TEXT_TOKEN_NULL);
+            GGML_ASSERT(special_sep_id != kNullToken);
             output.push_back(special_sep_id);
         }
     } break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_UGM: {
+    case VocabType::ugm: {
         if (add_special && add_bos) {
-            GGML_ASSERT(special_bos_id != TYLOINFER_TEXT_TOKEN_NULL);
+            GGML_ASSERT(special_bos_id != kNullToken);
             output.push_back(special_bos_id);
         }
-        mfq_text_tokenizer_ugm_session session(vocab, *static_cast<const mfq_text_tokenizer_ugm*>(tokenizer.get()));
+        UgmSession session(vocab, *static_cast<const UgmTokenizer*>(tokenizer.get()));
 
         for (const auto& fragment : fragment_buffer) {
             if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT) {
                 std::string text = fragment.raw_text.substr(fragment.offset, fragment.length);
 #ifdef PRETOKENIZERDEBUG
-                TYLOINFER_TEXT_LOG_WARN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length,
-                                        text.c_str());
+                LOG_WRN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length, text.c_str());
 #endif
                 session.tokenize(text, output);
             } else { // if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_TOKEN)
@@ -3415,26 +3360,25 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
         }
 
         if (add_special && add_bos && output.size() >= 2 && output[1] == special_bos_id) {
-            TYLOINFER_TEXT_LOG_WARN("%s: Added a BOS token to the prompt as specified by the model but the prompt "
-                                    "also starts with a BOS token. So now the final prompt starts with 2 BOS tokens. "
-                                    "Are you sure this is what you want?\n",
-                                    __FUNCTION__);
+            LOG_WRN("%s: Added a BOS token to the prompt as specified by the model but the prompt "
+                    "also starts with a BOS token. So now the final prompt starts with 2 BOS tokens. "
+                    "Are you sure this is what you want?\n",
+                    __FUNCTION__);
         }
 
         if (add_special && add_eos) {
-            GGML_ASSERT(special_eos_id != TYLOINFER_TEXT_TOKEN_NULL);
+            GGML_ASSERT(special_eos_id != kNullToken);
             output.push_back(special_eos_id);
         }
     } break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_RWKV: {
-        mfq_text_tokenizer_rwkv_session session(vocab, *static_cast<const mfq_text_tokenizer_rwkv*>(tokenizer.get()));
+    case VocabType::rwkv: {
+        RwkvSession session(vocab, *static_cast<const RwkvTokenizer*>(tokenizer.get()));
         for (const auto& fragment : fragment_buffer) {
             if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT) {
                 std::string text = fragment.raw_text.substr(fragment.offset, fragment.length);
 
 #ifdef PRETOKENIZERDEBUG
-                TYLOINFER_TEXT_LOG_WARN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length,
-                                        text.c_str());
+                LOG_WRN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length, text.c_str());
 #endif
 
                 session.tokenize(text, output);
@@ -3443,15 +3387,14 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
             }
         }
     } break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_PLAMO2: {
-        mfq_text_tokenizer_plamo2_session session(*static_cast<const mfq_text_tokenizer_plamo2*>(tokenizer.get()));
+    case VocabType::plamo2: {
+        Plamo2Session session(*static_cast<const Plamo2Tokenizer*>(tokenizer.get()));
         for (const auto& fragment : fragment_buffer) {
             if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT) {
                 std::string text = fragment.raw_text.substr(fragment.offset, fragment.length);
 
 #ifdef PRETOKENIZERDEBUG
-                TYLOINFER_TEXT_LOG_WARN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length,
-                                        text.c_str());
+                LOG_WRN("TT: (%ld %ld %ld) '%s'\n", text.length(), fragment.offset, fragment.length, text.c_str());
 #endif
 
                 session.tokenize(text, output);
@@ -3460,608 +3403,203 @@ std::vector<mfq_text_token> mfq_text_vocab::impl::tokenize(const std::string& ra
             }
         }
     } break;
-    case TYLOINFER_TEXT_VOCAB_TYPE_NONE:
+    case VocabType::none:
         GGML_ABORT("fatal error");
     }
 
     return output;
 }
 
-int32_t mfq_text_vocab::impl::token_to_piece(mfq_text_token token, char* buf, int32_t length, int32_t lstrip,
-                                             bool special) const {
-    // ref: https://github.com/ggml-org/llama.cpp/pull/7587#discussion_r1620983843
-    static const int attr_special = TYLOINFER_TEXT_TOKEN_ATTR_UNKNOWN | TYLOINFER_TEXT_TOKEN_ATTR_CONTROL;
-    const mfq_text_token_attr attr = token_get_attr(token);
-    if (!special && (attr & attr_special)) {
-        return 0;
+std::string Vocab::Impl::token_to_piece(TokenId token, bool special) const {
+    static constexpr std::uint32_t attr_special = kTokenAttrUnknown | kTokenAttrControl;
+    const std::uint32_t attr = token_get_attr(token);
+    if (!special && (attr & attr_special) != 0) {
+        return {};
     }
-
-    // copy piece chars to output text buffer
-    // skip up to 'lstrip' leading spaces before copying
-    auto _try_copy = [=](const char* token, size_t size) -> int32_t {
-        if (size >= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-            GGML_ABORT("invalid token size: %zu exceeds int32_t limit", size);
-        }
-
-        for (int32_t i = 0; i < lstrip && size && *token == ' '; ++i) {
-            token++;
-            size--;
-        }
-        if (length < (int32_t)size) {
-            return -(int32_t)size;
-        }
-        memcpy(buf, token, size);
-        return (int32_t)size;
-    };
-
-    // if we have a cache - use it
-    {
-        const auto& cache = cache_token_to_piece;
-
-        if (!cache.empty()) {
-            const auto& result = cache.at(token);
-            return _try_copy(result.data(), result.size());
-        }
+    if (!cache_token_to_piece.empty()) {
+        return cache_token_to_piece.at(token);
     }
-
-    if (0 <= token && token < (int32_t)id_to_token.size()) {
+    if (0 <= token && token < static_cast<TokenId>(id_to_token.size())) {
         const std::string& token_text = id_to_token[token].text;
         switch (get_type()) {
-        case TYLOINFER_TEXT_VOCAB_TYPE_WPM:
-        case TYLOINFER_TEXT_VOCAB_TYPE_SPM:
-        case TYLOINFER_TEXT_VOCAB_TYPE_UGM: {
-            // NOTE: we accept all unsupported token types,
-            // suppressing them like CONTROL tokens.
-            if (attr & (attr_special | TYLOINFER_TEXT_TOKEN_ATTR_USER_DEFINED)) {
-                return _try_copy(token_text.data(), token_text.size());
+        case VocabType::none:
+            return {};
+        case VocabType::wpm:
+        case VocabType::spm:
+        case VocabType::ugm: {
+            if ((attr & (attr_special | kTokenAttrUserDefined)) != 0) {
+                return token_text;
             }
-            if (attr & TYLOINFER_TEXT_TOKEN_ATTR_NORMAL) {
+            if ((attr & kTokenAttrNormal) != 0) {
                 std::string result = token_text;
-                mfq_text_unescape_whitespace(result);
-                return _try_copy(result.data(), result.size());
+                unescape_whitespace(result);
+                return result;
             }
-            if (attr & TYLOINFER_TEXT_TOKEN_ATTR_BYTE) {
-                char byte = (char)token_to_byte(token);
-                return _try_copy((char*)&byte, 1);
+            if ((attr & kTokenAttrByte) != 0) {
+                return std::string(1, static_cast<char>(token_to_byte(token)));
             }
             break;
         }
-        case TYLOINFER_TEXT_VOCAB_TYPE_BPE: {
-            // NOTE: we accept all unsupported token types,
-            // suppressing them like CONTROL tokens.
-            if (attr & (attr_special | TYLOINFER_TEXT_TOKEN_ATTR_USER_DEFINED)) {
-                return _try_copy(token_text.data(), token_text.size());
+        case VocabType::bpe: {
+            if ((attr & (attr_special | kTokenAttrUserDefined)) != 0) {
+                return token_text;
             }
-            if (attr & TYLOINFER_TEXT_TOKEN_ATTR_NORMAL) {
+            if ((attr & kTokenAttrNormal) != 0) {
                 if (escape_whitespaces) {
-                    // SPM-style BPE: tokens contain ▁ for spaces
                     std::string result = token_text;
-                    mfq_text_unescape_whitespace(result);
-                    return _try_copy(result.data(), result.size());
+                    unescape_whitespace(result);
+                    return result;
                 }
-                std::string result = mfq_text_decode_text(token_text);
-                return _try_copy(result.data(), result.size());
+                return decode_text(token_text);
             }
-            if (attr & TYLOINFER_TEXT_TOKEN_ATTR_BYTE) {
-                char byte = (char)token_to_byte(token);
-                return _try_copy((char*)&byte, 1);
+            if ((attr & kTokenAttrByte) != 0) {
+                return std::string(1, static_cast<char>(token_to_byte(token)));
             }
             break;
         }
-        case TYLOINFER_TEXT_VOCAB_TYPE_RWKV: {
-            std::vector<uint8_t> result = mfq_text_unescape_rwkv_token(token_text);
-
-            // If we don't have enough space, return an error
-            if (result.size() > (size_t)length) {
-                return -(int)result.size();
-            }
-
-            memcpy(buf, result.data(), result.size());
-            return (int)result.size();
+        case VocabType::rwkv: {
+            const std::vector<uint8_t> result = unescape_rwkv_token(token_text);
+            return std::string(reinterpret_cast<const char*>(result.data()), result.size());
         }
-        case TYLOINFER_TEXT_VOCAB_TYPE_PLAMO2: {
-            // PLaMo-2 uses similar token handling as BPE/SPM
+        case VocabType::plamo2: {
             if (vocab.is_byte(token)) {
-                // Handle byte tokens like <0xXX>
                 if (token_text.length() == 6 && token_text.substr(0, 3) == "<0x" && token_text.back() == '>') {
-                    int hex_val = std::stoi(token_text.substr(3, 2), nullptr, 16);
-                    if (length < 1) {
-                        return -1;
-                    }
-                    buf[0] = static_cast<char>(hex_val);
-                    return 1;
+                    const int hex_val = std::stoi(token_text.substr(3, 2), nullptr, 16);
+                    return std::string(1, static_cast<char>(hex_val));
                 }
             }
-
-            // Normal token - just copy the text
-            std::string result = token_text;
-            return _try_copy(result.data(), result.size());
+            return token_text;
         }
         default:
             GGML_ABORT("fatal error");
         }
     }
-
-    return 0;
+    return {};
 }
 
-const std::string& mfq_text_vocab::impl::token_to_piece(mfq_text_token token) const {
-    return cache_token_to_piece.at(token);
-}
+const std::string& Vocab::Impl::cached_piece(TokenId token) const { return cache_token_to_piece.at(token); }
 
-int32_t mfq_text_vocab::impl::detokenize(const mfq_text_token* tokens, int32_t n_tokens, char* text,
-                                         int32_t text_len_max, bool remove_special, bool unparse_special) const {
-    if (type == TYLOINFER_TEXT_VOCAB_TYPE_NONE) {
-        return 0;
-    }
+Vocab::Vocab() : impl_(std::make_unique<Impl>(*this)) {}
 
-    GGML_ASSERT(tokenizer && "Tokenizer not initialized. Call mfq_text_vocab::init_tokenizer() first.");
+Vocab::~Vocab() = default;
 
-    int32_t avail = text_len_max;
-    int32_t total = 0;
+void Vocab::load(GgufLoader& ml, const GgufKeys& kv) { impl_->load(ml, kv); }
 
-    // remove the leading space
-    bool remove_space = add_space_prefix;
+VocabType Vocab::get_type() const { return impl_->type; }
 
-    if (remove_special && add_bos) {
-        if (n_tokens > 0 && tokens[0] == special_bos_id) {
-            remove_space = false;
-            n_tokens--;
-            tokens++;
-        }
-    }
+VocabPreType Vocab::get_pre_type() const { return impl_->pre_type; }
 
-    if (remove_special && add_eos) {
-        if (n_tokens > 0 && tokens[n_tokens - 1] == special_eos_id) {
-            n_tokens--;
-        }
-    }
+std::uint32_t Vocab::n_tokens() const { return static_cast<std::uint32_t>(impl_->id_to_token.size()); }
 
-    for (int32_t i = 0; i < n_tokens; ++i) {
-        GGML_ASSERT(avail >= 0);
-        int32_t n_chars = token_to_piece(tokens[i], text, avail, remove_space, unparse_special);
-        remove_space = false;
-        if (n_chars < 0) {
-            avail = 0;
-            total -= n_chars;
-        } else if (n_chars > 0) {
-            avail -= n_chars;
-            text += n_chars;
-            total += n_chars;
-        }
-    }
+std::string Vocab::type_name() const { return impl_->type_name(); }
 
-    if (total > text_len_max) {
-        return -total;
-    }
+bool Vocab::is_normal(TokenId id) const { return impl_->is_normal(id); }
 
-    if (clean_spaces) {
-        text -= total; // restart text
+bool Vocab::is_unknown(TokenId id) const { return impl_->is_unknown(id); }
 
-        // first pass: characters ?!.,  //TODO: where do these characters come from?
-        const int32_t total1 = total;
-        total = total ? 1 : 0;
-        for (int32_t i = 1; i < total1; ++i) {
-            const char x = text[i];
-            if (text[i - 1] == ' ') {
-                if (x == '?' || x == '!' || x == '.' || x == ',') { // " ?", " !", " .", " ,"
-                    total--;                                        // remove space
-                }
-            }
-            text[total++] = x;
-        }
+bool Vocab::is_control(TokenId id) const { return impl_->is_control(id); }
 
-        // second pass: strip single apostrophe between spaces
-        const int32_t total2 = total;
-        total = total ? 1 : 0;
-        for (int32_t i = 1; i < total2; ++i) {
-            const char x = text[i];
-            if (x == '\'' && i + 1 < total2 && text[i - 1] == ' ' && text[i + 1] == ' ') { // " ' "
-                total--;                                                                   // remove prev space
-                text[++i] = '\0';                                                          // remove next space
-            }
-            text[total++] = x;
-        }
+bool Vocab::is_byte(TokenId id) const { return impl_->is_byte(id); }
 
-        // third pass: apostrophe contractions  //NOTE: this makes sense?
-        const int32_t total3 = total;
-        total = total ? 1 : 0;
-        for (int32_t i = 1; i < total3; ++i) {
-            const char x = text[i];
-            if (text[i - 1] == ' ') {
-                if (x == '\'' && i + 1 < total3) {
-                    const char x1 = text[i + 1];
-                    if (x1 == 't' || x1 == 'd') { // " 't", " 'd"
-                        // total--;  // remove space
-                    } else if (x1 == 's' || x1 == 'm') { // " 's", " 'm"
-                        total--;                         // remove space
-                    } else if (i + 2 < total3) {
-                        const char x2 = text[i + 2];
-                        if ((x1 == 'l' && x2 == 'l')) { // " 'll"
-                            // total--;  // remove space
-                        } else if ((x1 == 'r' && x2 == 'e') || (x1 == 'v' && x2 == 'e')) { // " 're", " 've"
-                            total--;                                                       // remove space
-                        } else {
-                            // total--;  // remove space
-                        }
-                    } else {
-                        // total--;  // remove space
-                    }
-                }
-            }
-            text[total++] = x;
-        }
-    }
+bool Vocab::is_user_defined(TokenId id) const { return impl_->is_user_defined(id); }
 
-    return total <= text_len_max ? total : -total;
-}
+bool Vocab::is_unused(TokenId id) const { return impl_->is_unused(id); }
 
-void mfq_text_vocab::impl::print_info() const {
-    TYLOINFER_TEXT_LOG_INFO("%s: vocab type            = %s\n", __func__, type_name().c_str());
-    TYLOINFER_TEXT_LOG_INFO("%s: n_vocab               = %u\n", __func__, vocab.n_tokens());
-    TYLOINFER_TEXT_LOG_INFO("%s: n_merges              = %u\n", __func__, (uint32_t)bpe_ranks.size());
+bool Vocab::is_eog(TokenId id) const { return impl_->is_eog(id); }
 
-    // special tokens
-    if (special_bos_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: BOS token             = %d '%s'\n", __func__, special_bos_id,
-                                id_to_token.at(special_bos_id).text.c_str());
-    }
-    if (special_eos_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: EOS token             = %d '%s'\n", __func__, special_eos_id,
-                                id_to_token.at(special_eos_id).text.c_str());
-    }
-    if (special_eot_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: EOT token             = %d '%s'\n", __func__, special_eot_id,
-                                id_to_token.at(special_eot_id).text.c_str());
-    }
-    if (special_eom_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: EOM token             = %d '%s'\n", __func__, special_eom_id,
-                                id_to_token.at(special_eom_id).text.c_str());
-    }
-    if (special_unk_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: UNK token             = %d '%s'\n", __func__, special_unk_id,
-                                id_to_token.at(special_unk_id).text.c_str());
-    }
-    if (special_sep_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: SEP token             = %d '%s'\n", __func__, special_sep_id,
-                                id_to_token.at(special_sep_id).text.c_str());
-    }
-    if (special_pad_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: PAD token             = %d '%s'\n", __func__, special_pad_id,
-                                id_to_token.at(special_pad_id).text.c_str());
-    }
-    if (special_mask_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: MASK token            = %d '%s'\n", __func__, special_mask_id,
-                                id_to_token.at(special_mask_id).text.c_str());
-    }
+std::uint8_t Vocab::token_to_byte(TokenId id) const { return impl_->token_to_byte(id); }
 
-    if (linefeed_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: LF token              = %d '%s'\n", __func__, linefeed_id,
-                                id_to_token.at(linefeed_id).text.c_str());
-    }
-
-    if (special_fim_pre_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: FIM PRE token         = %d '%s'\n", __func__, special_fim_pre_id,
-                                id_to_token.at(special_fim_pre_id).text.c_str());
-    }
-    if (special_fim_suf_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: FIM SUF token         = %d '%s'\n", __func__, special_fim_suf_id,
-                                id_to_token.at(special_fim_suf_id).text.c_str());
-    }
-    if (special_fim_mid_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: FIM MID token         = %d '%s'\n", __func__, special_fim_mid_id,
-                                id_to_token.at(special_fim_mid_id).text.c_str());
-    }
-    if (special_fim_pad_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: FIM PAD token         = %d '%s'\n", __func__, special_fim_pad_id,
-                                id_to_token.at(special_fim_pad_id).text.c_str());
-    }
-    if (special_fim_rep_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: FIM REP token         = %d '%s'\n", __func__, special_fim_rep_id,
-                                id_to_token.at(special_fim_rep_id).text.c_str());
-    }
-    if (special_fim_sep_id != TYLOINFER_TEXT_TOKEN_NULL) {
-        TYLOINFER_TEXT_LOG_INFO("%s: FIM SEP token         = %d '%s'\n", __func__, special_fim_sep_id,
-                                id_to_token.at(special_fim_sep_id).text.c_str());
-    }
-
-    for (const auto& id : special_eog_ids) {
-        TYLOINFER_TEXT_LOG_INFO("%s: EOG token             = %d '%s'\n", __func__, id, id_to_token.at(id).text.c_str());
-    }
-
-    TYLOINFER_TEXT_LOG_INFO("%s: max token length      = %d\n", __func__, max_token_len);
-}
-
-mfq_text_vocab::mfq_text_vocab() : pimpl(new impl(*this)) {}
-
-mfq_text_vocab::~mfq_text_vocab() = default;
-
-void mfq_text_vocab::load(mfq_gguf_loader& ml, const mfq_gguf_keys& kv) { pimpl->load(ml, kv); }
-
-std::string mfq_text_vocab::get_tokenizer_model() const { return pimpl->tokenizer_model; }
-
-std::string mfq_text_vocab::get_tokenizer_pre() const { return pimpl->tokenizer_pre; }
-
-enum mfq_text_vocab_type mfq_text_vocab::get_type() const { return pimpl->type; }
-
-enum mfq_text_vocab_pre_type mfq_text_vocab::get_pre_type() const { return pimpl->pre_type; }
-
-uint32_t mfq_text_vocab::n_tokens() const { return (uint32_t)pimpl->id_to_token.size(); }
-
-uint32_t mfq_text_vocab::n_token_types() const { return (uint32_t)pimpl->n_token_types; }
-
-std::string mfq_text_vocab::type_name() const { return pimpl->type_name(); }
-
-bool mfq_text_vocab::is_normal(mfq_text_token id) const { return pimpl->is_normal(id); }
-
-bool mfq_text_vocab::is_unknown(mfq_text_token id) const { return pimpl->is_unknown(id); }
-
-bool mfq_text_vocab::is_control(mfq_text_token id) const { return pimpl->is_control(id); }
-
-bool mfq_text_vocab::is_byte(mfq_text_token id) const { return pimpl->is_byte(id); }
-
-bool mfq_text_vocab::is_user_defined(mfq_text_token id) const { return pimpl->is_user_defined(id); }
-
-bool mfq_text_vocab::is_unused(mfq_text_token id) const { return pimpl->is_unused(id); }
-
-bool mfq_text_vocab::is_eog(mfq_text_token id) const { return pimpl->is_eog(id); }
-
-uint8_t mfq_text_vocab::token_to_byte(mfq_text_token id) const { return pimpl->token_to_byte(id); }
-
-mfq_text_token mfq_text_vocab::byte_to_token(uint8_t ch) const {
-    GGML_ASSERT(get_type() != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
+TokenId Vocab::byte_to_token(std::uint8_t ch) const {
+    GGML_ASSERT(get_type() != VocabType::none);
     static const char* hex = "0123456789ABCDEF";
     switch (get_type()) {
-    case TYLOINFER_TEXT_VOCAB_TYPE_SPM:
-    case TYLOINFER_TEXT_VOCAB_TYPE_UGM: {
+    case VocabType::spm:
+    case VocabType::ugm: {
         const char buf[7] = {'<', '0', 'x', hex[ch >> 4], hex[ch & 15], '>', 0};
-        auto token = pimpl->token_to_id.find(buf);
-        if (token != pimpl->token_to_id.end()) {
+        auto token = impl_->token_to_id.find(buf);
+        if (token != impl_->token_to_id.end()) {
             return (*token).second;
         }
-        // Try to fall back to just the byte as a string
-        const char buf2[2] = {(char)ch, 0};
-        return pimpl->token_to_id.at(buf2);
+        const char buf2[2] = {static_cast<char>(ch), 0};
+        return impl_->token_to_id.at(buf2);
     }
-    case TYLOINFER_TEXT_VOCAB_TYPE_WPM:
-    case TYLOINFER_TEXT_VOCAB_TYPE_BPE: {
-        return pimpl->token_to_id.at(unicode_byte_to_utf8(ch));
-    }
-    case TYLOINFER_TEXT_VOCAB_TYPE_PLAMO2: {
-        // PLaMo-2 uses byte tokens in format <0xXX>
+    case VocabType::wpm:
+    case VocabType::bpe:
+        return impl_->token_to_id.at(unicode_byte_to_utf8(ch));
+    case VocabType::plamo2: {
         char hex_str[8];
         snprintf(hex_str, sizeof(hex_str), "<0x%02X>", ch);
-        return pimpl->token_to_id.at(hex_str);
+        return impl_->token_to_id.at(hex_str);
     }
     default:
         GGML_ABORT("fatal error");
     }
 }
 
-mfq_text_token mfq_text_vocab::text_to_token(const std::string& text) const {
-    GGML_ASSERT(pimpl->type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    auto it = pimpl->token_to_id.find(text);
-    if (it != pimpl->token_to_id.end()) {
+TokenId Vocab::text_to_token(const std::string& text) const {
+    GGML_ASSERT(impl_->type != VocabType::none);
+    auto it = impl_->token_to_id.find(text);
+    if (it != impl_->token_to_id.end()) {
         return (*it).second;
     }
-    return TYLOINFER_TEXT_TOKEN_NULL;
+    return kNullToken;
 }
 
-const mfq_text_vocab::token_data& mfq_text_vocab::get_token_data(mfq_text_token id) const {
-    GGML_ASSERT(pimpl->type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return pimpl->id_to_token.at(id);
+const Vocab::TokenData& Vocab::get_token_data(TokenId id) const {
+    GGML_ASSERT(impl_->type != VocabType::none);
+    return impl_->id_to_token.at(id);
 }
 
-const char* mfq_text_vocab::token_get_text(mfq_text_token id) const {
-    GGML_ASSERT(pimpl->type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return pimpl->id_to_token.at(id).text.c_str();
-}
+std::uint32_t Vocab::token_get_attr(TokenId id) const { return impl_->token_get_attr(id); }
 
-float mfq_text_vocab::token_get_score(mfq_text_token id) const {
-    GGML_ASSERT(pimpl->type != TYLOINFER_TEXT_VOCAB_TYPE_NONE);
-    return pimpl->id_to_token.at(id).score;
-}
+TokenId Vocab::token_bos() const { return impl_->special_bos_id; }
 
-mfq_text_token_attr mfq_text_vocab::token_get_attr(mfq_text_token id) const { return pimpl->token_get_attr(id); }
+TokenId Vocab::token_eos() const { return impl_->special_eos_id; }
 
-mfq_text_token mfq_text_vocab::token_bos() const { return pimpl->special_bos_id; }
+TokenId Vocab::token_eot() const { return impl_->special_eot_id; }
 
-mfq_text_token mfq_text_vocab::token_eos() const { return pimpl->special_eos_id; }
+TokenId Vocab::token_unk() const { return impl_->special_unk_id; }
 
-mfq_text_token mfq_text_vocab::token_eot() const { return pimpl->special_eot_id; }
+TokenId Vocab::token_pad() const { return impl_->special_pad_id; }
 
-mfq_text_token mfq_text_vocab::token_eom() const { return pimpl->special_eom_id; }
+bool Vocab::get_add_space_prefix() const { return impl_->add_space_prefix; }
 
-mfq_text_token mfq_text_vocab::token_unk() const { return pimpl->special_unk_id; }
+bool Vocab::get_add_bos() const { return impl_->add_bos; }
 
-mfq_text_token mfq_text_vocab::token_sep() const { return pimpl->special_sep_id; }
+bool Vocab::get_add_eos() const { return impl_->add_eos; }
 
-mfq_text_token mfq_text_vocab::token_nl() const { return pimpl->linefeed_id; }
+bool Vocab::get_ignore_merges() const { return impl_->ignore_merges; }
 
-mfq_text_token mfq_text_vocab::token_pad() const { return pimpl->special_pad_id; }
+bool Vocab::get_remove_extra_whitespaces() const { return impl_->remove_extra_whitespaces; }
 
-mfq_text_token mfq_text_vocab::token_prefix() const { return pimpl->special_fim_pre_id; }
+bool Vocab::get_escape_whitespaces() const { return impl_->escape_whitespaces; }
 
-mfq_text_token mfq_text_vocab::token_middle() const { return pimpl->special_fim_mid_id; }
+bool Vocab::get_treat_whitespace_as_suffix() const { return impl_->treat_whitespace_as_suffix; }
 
-mfq_text_token mfq_text_vocab::token_suffix() const { return pimpl->special_fim_suf_id; }
+const Vocab::NormalizerOptions& Vocab::get_normalizer_opts() const { return impl_->normalizer_opts; }
 
-mfq_text_token mfq_text_vocab::token_fim_pre() const { return pimpl->special_fim_pre_id; }
+int Vocab::max_token_len() const { return impl_->max_token_len; }
 
-mfq_text_token mfq_text_vocab::token_fim_suf() const { return pimpl->special_fim_suf_id; }
-
-mfq_text_token mfq_text_vocab::token_fim_mid() const { return pimpl->special_fim_mid_id; }
-
-mfq_text_token mfq_text_vocab::token_fim_pad() const { return pimpl->special_fim_pad_id; }
-
-mfq_text_token mfq_text_vocab::token_fim_rep() const { return pimpl->special_fim_rep_id; }
-
-mfq_text_token mfq_text_vocab::token_fim_sep() const { return pimpl->special_fim_sep_id; }
-
-mfq_text_token mfq_text_vocab::token_mask() const { return pimpl->special_mask_id; }
-
-bool mfq_text_vocab::get_add_space_prefix() const { return pimpl->add_space_prefix; }
-
-bool mfq_text_vocab::get_add_bos() const { return pimpl->add_bos; }
-
-bool mfq_text_vocab::get_add_eos() const { return pimpl->add_eos; }
-
-bool mfq_text_vocab::get_add_sep() const { return pimpl->add_sep; }
-
-bool mfq_text_vocab::get_ignore_merges() const { return pimpl->ignore_merges; }
-
-bool mfq_text_vocab::get_clean_spaces() const { return pimpl->clean_spaces; }
-
-bool mfq_text_vocab::get_remove_extra_whitespaces() const { return pimpl->remove_extra_whitespaces; }
-
-bool mfq_text_vocab::get_escape_whitespaces() const { return pimpl->escape_whitespaces; }
-
-bool mfq_text_vocab::get_treat_whitespace_as_suffix() const { return pimpl->treat_whitespace_as_suffix; }
-
-const mfq_text_vocab::normalizer_options& mfq_text_vocab::get_normalizer_opts() const { return pimpl->normalizer_opts; }
-
-const std::vector<mfq_text_token>& mfq_text_vocab::get_suppress_tokens() const { return pimpl->suppress_tokens; }
-
-int mfq_text_vocab::max_token_len() const { return pimpl->max_token_len; }
-
-int mfq_text_vocab::find_bpe_rank(const std::string& token_left, const std::string& token_right) const {
+int Vocab::find_bpe_rank(const std::string& token_left, const std::string& token_right) const {
     GGML_ASSERT(token_left.find(' ') == std::string::npos);
     GGML_ASSERT(token_right.find(' ') == std::string::npos);
 
-    auto it = pimpl->bpe_ranks.find(std::make_pair(token_left, token_right));
-    if (it == pimpl->bpe_ranks.end()) {
+    auto it = impl_->bpe_ranks.find(std::make_pair(token_left, token_right));
+    if (it == impl_->bpe_ranks.end()) {
         return -1;
     }
 
     return it->second;
 }
 
-std::vector<std::string> mfq_text_vocab::get_bpe_merges() const {
-    std::vector<std::string> result(pimpl->bpe_ranks.size());
+std::vector<char> Vocab::get_precompiled_charsmap() const { return impl_->precompiled_charsmap; }
 
-    for (const auto& pair : pimpl->bpe_ranks) {
-        result[pair.second] = pair.first.first + " " + pair.first.second;
-    }
-
-    return result;
+std::vector<TokenId> Vocab::tokenize(const std::string& raw_text, bool add_special, bool parse_special) const {
+    return impl_->tokenize(raw_text, add_special, parse_special);
 }
 
-std::vector<char> mfq_text_vocab::get_precompiled_charsmap() const { return pimpl->precompiled_charsmap; }
+std::string Vocab::token_to_piece(TokenId token, bool special) const { return impl_->token_to_piece(token, special); }
 
-int32_t mfq_text_vocab::tokenize(const char* text, int32_t text_len, mfq_text_token* tokens, int32_t n_tokens_max,
-                                 bool add_special, bool parse_special) const {
-    auto res = tokenize(std::string(text, text_len), add_special, parse_special);
-    if (res.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-        TYLOINFER_TEXT_LOG_ERROR("%s: tokenization result size %zu exceeds int32_t limit\n", __func__, res.size());
-        return std::numeric_limits<int32_t>::min();
-    }
+const std::string& Vocab::cached_piece(TokenId token) const { return impl_->cached_piece(token); }
 
-    if (n_tokens_max < (int)res.size()) {
-        // TYLOINFER_TEXT_LOG_ERROR("%s: too many tokens\n", __func__);
-        return -((int)res.size());
-    }
-
-    for (size_t i = 0; i < res.size(); i++) {
-        tokens[i] = res[i];
-    }
-
-    return res.size();
-}
-
-std::vector<mfq_text_token> mfq_text_vocab::tokenize(const std::string& raw_text, bool add_special,
-                                                     bool parse_special) const {
-    return pimpl->tokenize(raw_text, add_special, parse_special);
-}
-
-const std::string& mfq_text_vocab::token_to_piece(mfq_text_token token) const { return pimpl->token_to_piece(token); }
-
-int32_t mfq_text_vocab::token_to_piece(mfq_text_token token, char* buf, int32_t length, int32_t lstrip,
-                                       bool special) const {
-    return pimpl->token_to_piece(token, buf, length, lstrip, special);
-}
-
-int32_t mfq_text_vocab::detokenize(const mfq_text_token* tokens, int32_t n_tokens, char* text, int32_t text_len_max,
-                                   bool remove_special, bool unparse_special) const {
-    return pimpl->detokenize(tokens, n_tokens, text, text_len_max, remove_special, unparse_special);
-}
-
-std::string mfq_text_vocab::detokenize(const std::vector<mfq_text_token>& tokens, bool special) const {
-    std::string text;
-    text.resize(std::max(text.capacity(), tokens.size()));
-    int32_t n_chars = detokenize(tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
-    if (n_chars < 0) {
-        text.resize(-n_chars);
-        n_chars = detokenize(tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
-        GGML_ASSERT(n_chars <= (int32_t)text.size()); // whitespace trimming is performed after per-token detokenization
-    }
-
-    text.resize(n_chars);
-
-    // NOTE: the original tokenizer decodes bytes after collecting the pieces.
-    return text;
-}
-
-void mfq_text_vocab::print_info() const { pimpl->print_info(); }
-
-//
-// interface implementation
-//
-
-int32_t mfq_text_vocab_n_tokens(const struct mfq_text_vocab* vocab) { return vocab->n_tokens(); }
-
-enum mfq_text_vocab_type mfq_text_vocab_type(const struct mfq_text_vocab* vocab) { return vocab->get_type(); }
-
-const char* mfq_text_vocab_get_text(const struct mfq_text_vocab* vocab, mfq_text_token token) {
-    return vocab->token_get_text(token);
-}
-
-float mfq_text_vocab_get_score(const struct mfq_text_vocab* vocab, mfq_text_token token) {
-    return vocab->token_get_score(token);
-}
-
-enum mfq_text_token_attr mfq_text_vocab_get_attr(const struct mfq_text_vocab* vocab, mfq_text_token token) {
-    return vocab->token_get_attr(token);
-}
-
-bool mfq_text_vocab_is_eog(const struct mfq_text_vocab* vocab, mfq_text_token token) { return vocab->is_eog(token); }
-
-bool mfq_text_vocab_is_control(const struct mfq_text_vocab* vocab, mfq_text_token token) {
-    return vocab->is_control(token);
-}
-
-mfq_text_token mfq_text_vocab_bos(const struct mfq_text_vocab* vocab) { return vocab->token_bos(); }
-
-mfq_text_token mfq_text_vocab_eos(const struct mfq_text_vocab* vocab) { return vocab->token_eos(); }
-
-mfq_text_token mfq_text_vocab_eot(const struct mfq_text_vocab* vocab) { return vocab->token_eot(); }
-
-mfq_text_token mfq_text_vocab_sep(const struct mfq_text_vocab* vocab) { return vocab->token_sep(); }
-
-mfq_text_token mfq_text_vocab_nl(const struct mfq_text_vocab* vocab) { return vocab->token_nl(); }
-
-mfq_text_token mfq_text_vocab_pad(const struct mfq_text_vocab* vocab) { return vocab->token_pad(); }
-
-bool mfq_text_vocab_get_add_bos(const struct mfq_text_vocab* vocab) { return vocab->get_add_bos(); }
-
-bool mfq_text_vocab_get_add_eos(const struct mfq_text_vocab* vocab) { return vocab->get_add_eos(); }
-
-bool mfq_text_vocab_get_add_sep(const struct mfq_text_vocab* vocab) { return vocab->get_add_sep(); }
-
-//
-// tokenization
-//
-
-int32_t mfq_text_tokenize(const struct mfq_text_vocab* vocab, const char* text, int32_t text_len,
-                          mfq_text_token* tokens, int32_t n_tokens_max, bool add_special, bool parse_special) {
-    return vocab->tokenize(text, text_len, tokens, n_tokens_max, add_special, parse_special);
-}
-
-int32_t mfq_text_token_to_piece(const struct mfq_text_vocab* vocab, mfq_text_token token, char* buf, int32_t length,
-                                int32_t lstrip, bool special) {
-    return vocab->token_to_piece(token, buf, length, lstrip, special);
-}
-
-int32_t mfq_text_detokenize(const struct mfq_text_vocab* vocab, const mfq_text_token* tokens, int32_t n_tokens,
-                            char* text, int32_t text_len_max, bool remove_special, bool unparse_special) {
-    return vocab->detokenize(tokens, n_tokens, text, text_len_max, remove_special, unparse_special);
-}
+} // namespace tyloi::engine

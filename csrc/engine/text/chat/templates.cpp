@@ -1,6 +1,7 @@
 #include "templates.h"
 
 #include "format.h"
+#include "engine/requests/request.h"
 #include "engine/requests/result.h"
 #include "engine/text/grammar/constraint.h"
 #include "engine/text/grammar/schema.h"
@@ -9,7 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <iterator>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -53,16 +54,8 @@ bool valid_continuation(Continuation mode) {
 
 } // namespace
 
-struct ParserPlan {
-    common_chat_parser_params params;
-};
-
-std::shared_ptr<const ParserPlan> make_chat_parser(common_chat_parser_params params) {
-    return std::make_shared<const ParserPlan>(std::move(params));
-}
-
 struct ChatTemplates {
-    common_chat_templates_ptr handle;
+    std::unique_ptr<common_chat_templates> handle;
     std::map<std::string, std::pair<std::string, bool>> prefix_policies;
     std::mutex prefix_policy_mutex;
 
@@ -104,7 +97,7 @@ struct ChatTemplates {
 
 std::shared_ptr<ChatTemplates> load_chat_templates(const Tokenizer& tokenizer) {
     auto result = std::make_shared<ChatTemplates>();
-    result->handle = common_chat_templates_init(tokenizer.context(), "");
+    result->handle = common_chat_templates_init(tokenizer);
     if (!result->handle)
         throw std::runtime_error("cannot initialize tokenizer.chat_template");
     return result;
@@ -159,34 +152,8 @@ std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, Ch
         }
         try {
             if (!params.grammar.empty()) {
-                std::vector<GrammarTrigger> triggers;
-                triggers.reserve(params.grammar_triggers.size());
-                for (const auto& trigger : params.grammar_triggers) {
-                    GrammarTrigger item;
-                    switch (trigger.type) {
-                    case COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN:
-                        item.kind = GrammarTriggerKind::token;
-                        item.token = trigger.token;
-                        break;
-                    case COMMON_GRAMMAR_TRIGGER_TYPE_WORD:
-                        item.kind = GrammarTriggerKind::word;
-                        item.value = trigger.value;
-                        break;
-                    case COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN:
-                        item.kind = GrammarTriggerKind::pattern;
-                        item.value = trigger.value;
-                        break;
-                    case COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN_FULL:
-                        item.kind = GrammarTriggerKind::pattern_full;
-                        item.value = trigger.value;
-                        break;
-                    default:
-                        throw std::runtime_error("unknown chat-template grammar trigger type");
-                    }
-                    triggers.push_back(std::move(item));
-                }
-                work.token_constraint = make_token_constraint(tokenizer, params.grammar, params.grammar_lazy, triggers,
-                                                              params.generation_prompt);
+                work.token_constraint = make_token_constraint(tokenizer, params.grammar, params.grammar_lazy,
+                                                              params.grammar_triggers, params.generation_prompt);
             }
         } catch (const std::exception& error) {
             throw InferenceInputError(InferenceInputErrorCode::Invalid,
@@ -209,8 +176,6 @@ std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, Ch
             const auto end = std::find_if(inputs.messages.begin(), inputs.messages.end(),
                                           [](const auto& message) { return message.role != "system"; });
             if (end != inputs.messages.begin() && end != inputs.messages.end()) {
-                // Recurrent state can only be restored at a captured boundary.
-                // Re-render only the leading system messages with the same tools and options, without mutating inputs.
                 TemplateInputs system_inputs;
                 system_inputs.messages.assign(inputs.messages.begin(), end);
                 system_inputs.add_generation_prompt = false;
@@ -244,41 +209,8 @@ std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, Ch
         }
         work.stops.insert(work.stops.end(), params.additional_stops.begin(), params.additional_stops.end());
     }
-    work.chat_parser = make_chat_parser(std::move(parser));
+    work.chat_parser = std::make_shared<const ParserPlan>(ParserPlan{std::move(parser)});
     return prompt;
-}
-
-bool parser_needs_stream(const ParserPlan& plan) {
-    const auto& parser = plan.params;
-    return !parser.parser.empty() || !parser.generation_prompt.empty() ||
-           parser.format != COMMON_CHAT_FORMAT_CONTENT_ONLY || parser.is_continuation || parser.debug;
-}
-
-bool parser_grouped(const ParserPlan& plan) { return !plan.params.parser.empty(); }
-
-void parser_init_continuation(const ParserPlan& plan, Message& previous) {
-    if (plan.params.is_continuation && !plan.params.echo)
-        previous = common_chat_parse("", true, plan.params);
-}
-
-void parser_step(const ParserPlan& plan, const std::string& generated, bool partial, const std::string& request_id,
-                 Message& previous, InferenceResult& result, TokenOutput& output) {
-    auto parsed = common_chat_parse(generated, partial, plan.params);
-    if (message_empty(parsed))
-        return;
-    if (partial)
-        parsed.tool_calls.clear();
-    set_tool_call_ids(parsed, previous, request_id);
-    auto diffs = compute_diffs(previous, parsed);
-    if (output.diffs.empty())
-        output.diffs = std::move(diffs);
-    else
-        output.diffs.insert(output.diffs.end(), std::make_move_iterator(diffs.begin()),
-                            std::make_move_iterator(diffs.end()));
-    previous = std::move(parsed);
-    result.text = previous.content;
-    result.reasoning_text = previous.reasoning_content;
-    result.tool_calls = previous.tool_calls;
 }
 
 } // namespace tyloi::engine

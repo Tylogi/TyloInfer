@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "engine/text/chat/format.h"
-#include "gguf.h"
-#include "engine/text/tokenizer/context.h"
 #include "engine/text/grammar/gbnf.h"
-#include "engine/text/tokenizer/unicode.h"
 #include "engine/text/jinja/parser.h"
+#include "engine/text/tokenizer/tokenizer.h"
+#include "engine/text/tokenizer/unicode.h"
+#include "gguf.h"
 
 #include <cmath>
 #include <cstdio>
@@ -20,8 +20,11 @@
 
 namespace {
 
+using tyloi::engine::Grammar;
 using tyloi::engine::ReasoningFormat;
 using tyloi::engine::TemplateInputs;
+using tyloi::engine::Tokenizer;
+using tyloi::engine::TokenType;
 
 void require(bool condition, const char* message) {
     if (!condition)
@@ -129,7 +132,7 @@ void test_tekken_regex_split() {
 void test_qwen4_pre_tokenizer() {
     std::vector<std::string> tokens;
     std::vector<std::string> merges;
-    std::unordered_map<std::string, mfq_text_token> ids;
+    std::unordered_map<std::string, std::int64_t> ids;
     for (int byte = 0; byte < 256; ++byte) {
         tokens.push_back(unicode_byte_to_utf8(static_cast<uint8_t>(byte)));
         ids.emplace(std::string(1, static_cast<char>(byte)), byte);
@@ -141,7 +144,7 @@ void test_qwen4_pre_tokenizer() {
             const auto raw = word.substr(0, i + 1);
             if (ids.find(raw) == ids.end()) {
                 merges.push_back(encoded + " " + next);
-                ids.emplace(raw, static_cast<mfq_text_token>(tokens.size()));
+                ids.emplace(raw, static_cast<std::int64_t>(tokens.size()));
                 tokens.push_back(encoded + next);
             }
             encoded += next;
@@ -152,8 +155,8 @@ void test_qwen4_pre_tokenizer() {
         add_word(word);
     const auto special = static_cast<uint32_t>(tokens.size());
     tokens.emplace_back("<|endoftext|>");
-    std::vector<int32_t> types(tokens.size(), TYLOINFER_TEXT_TOKEN_TYPE_NORMAL);
-    types.back() = TYLOINFER_TEXT_TOKEN_TYPE_CONTROL;
+    std::vector<int32_t> types(tokens.size(), TokenType::normal);
+    types.back() = TokenType::control;
     std::vector<const char*> token_data, merge_data;
     for (const auto& value : tokens)
         token_data.push_back(value.c_str());
@@ -172,18 +175,12 @@ void test_qwen4_pre_tokenizer() {
         gguf_set_val_str(metadata.get(), "tokenizer.ggml.pre", pre);
         std::vector<uint8_t> bytes(gguf_get_meta_size(metadata.get()));
         gguf_get_meta_data(metadata.get(), bytes.data());
-        const std::unique_ptr<mfq_text_context, decltype(&mfq_text_free)> context(
-            mfq_text_load_buffer(bytes.data(), bytes.size()), mfq_text_free);
-        require(context != nullptr, "cannot load Qwen pre-tokenizer alias");
+        const Tokenizer tokenizer(bytes);
         const auto check = [&](const std::string& text, const std::vector<std::string>& pieces) {
-            std::vector<mfq_text_token> actual(text.size() + 1), expected;
+            std::vector<std::int64_t> expected;
             for (const auto& piece : pieces)
                 expected.push_back(ids.at(piece));
-            const auto count =
-                mfq_text_tokenize(mfq_text_get_vocab(context.get()), text.data(), static_cast<int32_t>(text.size()),
-                                  actual.data(), static_cast<int32_t>(actual.size()), false, false);
-            require(count >= 0, "Qwen pre-tokenization failed");
-            actual.resize(static_cast<size_t>(count));
+            const auto actual = tokenizer.tokenize(text, false, false);
             require(actual == expected, "Qwen pre-tokenization changed BPE boundaries");
         };
         check("123", {"1", "2", "3"});
@@ -199,19 +196,19 @@ void test_qwen4_pre_tokenizer() {
 std::filesystem::path write_tokenizer_fixture() {
     std::vector<std::string> token_storage = {"<unk>", "<s>", "</s>"};
     std::vector<int32_t> token_types = {
-        TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN,
-        TYLOINFER_TEXT_TOKEN_TYPE_CONTROL,
-        TYLOINFER_TEXT_TOKEN_TYPE_CONTROL,
+        TokenType::unknown,
+        TokenType::control,
+        TokenType::control,
     };
     for (int value = 0; value < 256; ++value) {
         char token[7];
         std::snprintf(token, sizeof(token), "<0x%02X>", value);
         token_storage.emplace_back(token);
-        token_types.push_back(TYLOINFER_TEXT_TOKEN_TYPE_BYTE);
+        token_types.push_back(TokenType::byte);
     }
     const int32_t hello_token = static_cast<int32_t>(token_storage.size());
     token_storage.emplace_back("hello");
-    token_types.push_back(TYLOINFER_TEXT_TOKEN_TYPE_NORMAL);
+    token_types.push_back(TokenType::normal);
 
     std::vector<const char*> tokens;
     tokens.reserve(token_storage.size());
@@ -242,10 +239,9 @@ std::filesystem::path write_tokenizer_fixture() {
 }
 
 void render_embedded_template(const char* path) {
-    std::unique_ptr<mfq_text_context, decltype(&mfq_text_free)> context(mfq_text_load_file(path), mfq_text_free);
-    require(context != nullptr, "cannot load tokenizer metadata");
-    require(mfq_text_get_chat_template(context.get(), nullptr) != nullptr, "tokenizer has no embedded chat template");
-    auto templates = common_chat_templates_init(context.get(), "");
+    const Tokenizer tokenizer{std::string(path)};
+    require(!tokenizer.chat_template().empty(), "tokenizer has no embedded chat template");
+    auto templates = common_chat_templates_init(tokenizer);
     TemplateInputs inputs;
     inputs.messages = {{"user", "Suggest a short checklist for a library opening in the morning."}};
     const auto applied = common_chat_templates_apply(templates.get(), inputs);
@@ -272,20 +268,14 @@ int main(int argc, char** argv) try {
     require(!encoded.empty(), "cannot read GGUF fixture");
     input.close();
 
-    mfq_text_context* context = mfq_text_load_file(path.string().c_str());
-    require(context != nullptr, "cannot load integrated tokenizer");
+    const Tokenizer tokenizer(path.string());
+    require(tokenizer.vocab_size() == 260, "vocabulary size mismatch");
 
-    const mfq_text_vocab* vocab = mfq_text_get_vocab(context);
-    require(vocab != nullptr, "missing vocabulary");
-    require(mfq_text_vocab_n_tokens(vocab) == 260, "vocabulary size mismatch");
+    const auto spm_tokens = tokenizer.tokenize("h", false, false);
+    require(spm_tokens.size() == 1 && spm_tokens[0] == 107, "SPM tokenization mismatch");
 
-    mfq_text_token token = TYLOINFER_TEXT_TOKEN_NULL;
-    const int32_t count = mfq_text_tokenize(vocab, "h", 1, &token, 1, false, false);
-    require(count == 1 && token == 107, "SPM tokenization mismatch");
-
-    const char* source = mfq_text_get_chat_template(context, nullptr);
-    require(source != nullptr, "missing chat template");
-    auto templates = common_chat_templates_init(context, "");
+    require(!tokenizer.chat_template().empty(), "missing chat template");
+    auto templates = common_chat_templates_init(tokenizer);
     TemplateInputs inputs;
     inputs.messages.push_back({"user", "hello"});
     const auto applied = common_chat_templates_apply(templates.get(), inputs);
@@ -306,7 +296,7 @@ int main(int argc, char** argv) try {
                                         "{{ message['role'] + ': ' + message['content'] + '\\n' }}"
                                         "{% endfor %}"
                                         "{% if add_generation_prompt %}assistant: {% endif %}";
-    auto strict_templates = common_chat_templates_init(context, strict_template);
+    auto strict_templates = common_chat_templates_init(tokenizer, strict_template);
     const auto strict_caps = common_chat_templates_get_caps(strict_templates.get());
     require(!strict_caps.at("supports_non_leading_system") && !strict_caps.at("supports_multiple_system_messages"),
             "strict system-message capabilities were not detected");
@@ -341,7 +331,7 @@ int main(int argc, char** argv) try {
                                            "{{ message['role'] + ': ' + message['content'] + '\\n' }}"
                                            "{% endfor %}"
                                            "{% if add_generation_prompt %}assistant: {% endif %}";
-    auto developer_templates = common_chat_templates_init(context, developer_template);
+    auto developer_templates = common_chat_templates_init(tokenizer, developer_template);
     TemplateInputs developer_inputs;
     developer_inputs.messages = {
         {"system", "root policy"},
@@ -376,7 +366,7 @@ int main(int argc, char** argv) try {
                                                       "{% if enable_thinking %}{{ '<think>' }}"
                                                       "{% else %}{{ '</think>' }}{% endif %}"
                                                       "{% endif %}";
-    auto deepseek_templates = common_chat_templates_init(context, deepseek_single_turn_template);
+    auto deepseek_templates = common_chat_templates_init(tokenizer, deepseek_single_turn_template);
     TemplateInputs deepseek_inputs;
     deepseek_inputs.messages = {{"user", "hello"}};
     deepseek_inputs.reasoning_format = ReasoningFormat::Auto;
@@ -405,26 +395,20 @@ int main(int argc, char** argv) try {
                 diffs[2].tool_call_delta.id == "call_test_2",
             "incremental tool calls lost their arguments or stable IDs");
 
-    mfq_text_grammar* grammar =
-        mfq_text_grammar_init_impl(vocab, "root ::= \"h\"", "root", false, nullptr, 0, nullptr, 0);
+    auto grammar = Grammar::create(tokenizer.vocab(), "root ::= \"h\"");
     require(grammar != nullptr, "cannot create grammar");
-    mfq_text_token_data candidates[] = {
-        {107, 0.0f, 0.0f},
-        {108, 0.0f, 0.0f},
-    };
-    mfq_text_token_data_array candidate_array = {candidates, 2, -1, false};
-    mfq_text_grammar_apply_impl(*grammar, &candidate_array);
-    require(std::isfinite(candidates[0].logit) && !std::isfinite(candidates[1].logit), "grammar filtering mismatch");
-    mfq_text_grammar_accept_impl(*grammar, 107);
-    mfq_text_grammar_free_impl(grammar);
+    require(grammar->allows(107) && !grammar->allows(108), "grammar allows mismatch");
+    std::vector<float> logits(static_cast<std::size_t>(tokenizer.vocab_size()), 0.0f);
+    grammar->apply(logits.data(), logits.size());
+    require(std::isfinite(logits[107]) && !std::isfinite(logits[108]), "grammar filtering mismatch");
+    auto cloned = grammar->clone();
+    grammar->accept(107);
+    require(cloned->allows(107) && !grammar->allows(107), "grammar clone isolation mismatch");
     templates.reset();
-    mfq_text_free(context);
     std::filesystem::remove(path);
 
-    mfq_text_context* embedded = mfq_text_load_buffer(encoded.data(), encoded.size());
-    require(embedded != nullptr, "cannot load embedded tokenizer");
-    require(mfq_text_vocab_n_tokens(mfq_text_get_vocab(embedded)) == 260, "embedded vocabulary size mismatch");
-    mfq_text_free(embedded);
+    const Tokenizer embedded(encoded);
+    require(embedded.vocab_size() == 260, "embedded vocabulary size mismatch");
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "mfq-tokenizer-test: %s\n", error.what());

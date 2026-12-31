@@ -1,23 +1,15 @@
 #include "tokenizer.h"
 
-#include "context.h"
+#include "loader.h"
+#include "vocab.h"
 
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "ggml.h"
 #include <nlohmann/json.hpp>
 
-static_assert(tyloi::engine::TokenType::undefined == TYLOINFER_TEXT_TOKEN_TYPE_UNDEFINED);
-static_assert(tyloi::engine::TokenType::normal == TYLOINFER_TEXT_TOKEN_TYPE_NORMAL);
-static_assert(tyloi::engine::TokenType::unknown == TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN);
-static_assert(tyloi::engine::TokenType::control == TYLOINFER_TEXT_TOKEN_TYPE_CONTROL);
-static_assert(tyloi::engine::TokenType::user_defined == TYLOINFER_TEXT_TOKEN_TYPE_USER_DEFINED);
-static_assert(tyloi::engine::TokenType::unused == TYLOINFER_TEXT_TOKEN_TYPE_UNUSED);
-static_assert(tyloi::engine::TokenType::byte == TYLOINFER_TEXT_TOKEN_TYPE_BYTE);
-
 #include <algorithm>
 #include <cstring>
 #include <iostream>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -31,8 +23,37 @@ constexpr int maximum_vocabulary = 1 << 20;
 
 void quiet_text_log(ggml_log_level level, const char* text, void*) {
     if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) {
-        std::cerr << "mfq-text: " << text;
+        std::cerr << "tyloi-text: " << text;
     }
+}
+
+std::string metadata_string(const gguf_context* metadata, const char* key) {
+    const int index = gguf_find_key(metadata, key);
+    if (index < 0 || gguf_get_kv_type(metadata, index) != GGUF_TYPE_STRING) {
+        return {};
+    }
+    return gguf_get_val_str(metadata, index);
+}
+
+struct LoadedTokenizer {
+    std::unique_ptr<Vocab> vocab;
+    std::string chat_template;
+    std::string tool_use_template;
+};
+
+LoadedTokenizer load_gguf_tokenizer(gguf_context* raw_metadata, const std::string& open_error) {
+    if (raw_metadata == nullptr) {
+        throw std::runtime_error(open_error);
+    }
+    const std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(raw_metadata, gguf_free);
+    LoadedTokenizer loaded;
+    loaded.chat_template = metadata_string(metadata.get(), "tokenizer.chat_template");
+    loaded.tool_use_template = metadata_string(metadata.get(), "tokenizer.chat_template.tool_use");
+    GgufKeys keys(metadata_string(metadata.get(), "general.architecture"));
+    GgufLoader loader(metadata.get(), keys);
+    loaded.vocab = std::make_unique<Vocab>();
+    loaded.vocab->load(loader, keys);
+    return loaded;
 }
 
 Json read_json(const std::vector<std::byte>& bytes) {
@@ -287,8 +308,16 @@ std::vector<std::uint8_t> hf_tokenizer_gguf(const HfTokenizerAssets& assets) {
 }
 
 Tokenizer::Tokenizer(const std::string& path) {
-    load_from_file(path);
-    finish_init();
+    if (path.empty()) {
+        throw std::runtime_error("tokenizer path is empty");
+    }
+    ggml_log_set(quiet_text_log, nullptr);
+    const gguf_init_params params = {true, nullptr};
+    auto loaded = load_gguf_tokenizer(gguf_init_from_file(path.c_str(), params),
+                                      "cannot load tokenizer metadata from GGUF: " + path);
+    vocab_ = std::move(loaded.vocab);
+    chat_template_ = std::move(loaded.chat_template);
+    tool_use_template_ = std::move(loaded.tool_use_template);
 }
 
 Tokenizer::Tokenizer(const std::vector<uint8_t>& gguf) {
@@ -296,59 +325,43 @@ Tokenizer::Tokenizer(const std::vector<uint8_t>& gguf) {
         throw std::runtime_error("embedded tokenizer GGUF is empty");
     }
     ggml_log_set(quiet_text_log, nullptr);
-    context_ = mfq_text_load_buffer(gguf.data(), gguf.size());
-    if (context_ == nullptr) {
-        throw std::runtime_error("cannot initialize tokenizer from embedded GGUF metadata");
-    }
-    finish_init();
+    const gguf_init_params params = {true, nullptr};
+    auto loaded = load_gguf_tokenizer(gguf_init_from_buffer(gguf.data(), gguf.size(), params),
+                                      "cannot initialize tokenizer from embedded GGUF metadata");
+    vocab_ = std::move(loaded.vocab);
+    chat_template_ = std::move(loaded.chat_template);
+    tool_use_template_ = std::move(loaded.tool_use_template);
 }
 
-Tokenizer::~Tokenizer() { mfq_text_free(context_); }
+Tokenizer::~Tokenizer() = default;
 
-int32_t Tokenizer::vocab_size() const { return mfq_text_vocab_n_tokens(vocab_); }
+int32_t Tokenizer::vocab_size() const { return static_cast<int32_t>(vocab_->n_tokens()); }
 
-std::string Tokenizer::chat_template() const {
-    const char* value = mfq_text_get_chat_template(context_, nullptr);
-    return value == nullptr ? std::string() : std::string(value);
+std::string Tokenizer::chat_template(std::string_view variant) const {
+    if (variant.empty())
+        return chat_template_;
+    if (variant == "tool_use")
+        return tool_use_template_;
+    return {};
 }
 
-const mfq_text_context* Tokenizer::context() const { return context_; }
+const Vocab& Tokenizer::vocab() const { return *vocab_; }
 
-int32_t Tokenizer::bos_token() const { return mfq_text_vocab_bos(vocab_); }
+int32_t Tokenizer::bos_token() const { return vocab_->token_bos(); }
 
-int32_t Tokenizer::eos_token() const { return mfq_text_vocab_eos(vocab_); }
+int32_t Tokenizer::eos_token() const { return vocab_->token_eos(); }
 
-int32_t Tokenizer::eot_token() const { return mfq_text_vocab_eot(vocab_); }
+int32_t Tokenizer::eot_token() const { return vocab_->token_eot(); }
 
-int32_t Tokenizer::pad_token() const { return mfq_text_vocab_pad(vocab_); }
+int32_t Tokenizer::pad_token() const { return vocab_->token_pad(); }
 
-bool Tokenizer::add_bos() const { return mfq_text_vocab_get_add_bos(vocab_); }
+bool Tokenizer::add_bos() const { return vocab_->get_add_bos(); }
 
-bool Tokenizer::add_eos() const { return mfq_text_vocab_get_add_eos(vocab_); }
+bool Tokenizer::add_eos() const { return vocab_->get_add_eos(); }
 
 std::vector<int64_t> Tokenizer::tokenize(const std::string& text, bool parse_special, bool add_special) const {
-    int32_t n = mfq_text_tokenize(vocab_, text.data(), static_cast<int32_t>(text.size()), nullptr, 0, add_special,
-                                  parse_special);
-    if (n == std::numeric_limits<int32_t>::min()) {
-        throw std::runtime_error("tokenized prompt exceeds the tokenizer limit");
-    }
-    if (n == 0)
-        return {};
-    if (n > 0) {
-        throw std::runtime_error("tokenizer returned an invalid sizing result");
-    }
-    std::vector<mfq_text_token> tokens(static_cast<size_t>(-n));
-    n = mfq_text_tokenize(vocab_, text.data(), static_cast<int32_t>(text.size()), tokens.data(),
-                          static_cast<int32_t>(tokens.size()), add_special, parse_special);
-    if (n < 0) {
-        throw std::runtime_error("tokenizer buffer sizing changed unexpectedly");
-    }
-    std::vector<int64_t> out;
-    out.reserve(static_cast<size_t>(n));
-    for (int32_t i = 0; i < n; ++i) {
-        out.push_back(tokens[static_cast<size_t>(i)]);
-    }
-    return out;
+    const auto tokens = vocab_->tokenize(text, add_special, parse_special);
+    return std::vector<int64_t>(tokens.begin(), tokens.end());
 }
 
 int64_t Tokenizer::special_token_id(const std::string& text) const {
@@ -359,41 +372,10 @@ int64_t Tokenizer::special_token_id(const std::string& text) const {
     return tokens.front();
 }
 
-bool Tokenizer::is_eog(int64_t token) const {
-    return mfq_text_vocab_is_eog(vocab_, static_cast<mfq_text_token>(token));
-}
+bool Tokenizer::is_eog(int64_t token) const { return vocab_->is_eog(static_cast<TokenId>(token)); }
 
 std::string Tokenizer::piece(int64_t token, bool special) const {
-    char local[128];
-    int32_t n = mfq_text_token_to_piece(vocab_, static_cast<mfq_text_token>(token), local,
-                                        static_cast<int32_t>(sizeof(local)), 0, special);
-    if (n >= 0)
-        return std::string(local, local + n);
-    std::string out(static_cast<size_t>(-n), '\0');
-    n = mfq_text_token_to_piece(vocab_, static_cast<mfq_text_token>(token), out.data(),
-                                static_cast<int32_t>(out.size()), 0, special);
-    if (n < 0) {
-        throw std::runtime_error("token piece buffer sizing changed unexpectedly");
-    }
-    out.resize(static_cast<size_t>(n));
-    return out;
-}
-
-void Tokenizer::load_from_file(const std::string& path) {
-    ggml_log_set(quiet_text_log, nullptr);
-    context_ = mfq_text_load_file(path.c_str());
-    if (context_ == nullptr) {
-        throw std::runtime_error("cannot load tokenizer metadata from GGUF: " + path);
-    }
-}
-
-void Tokenizer::finish_init() {
-    vocab_ = mfq_text_get_vocab(context_);
-    if (vocab_ == nullptr) {
-        mfq_text_free(context_);
-        context_ = nullptr;
-        throw std::runtime_error("GGUF does not contain a tokenizer vocabulary");
-    }
+    return vocab_->token_to_piece(static_cast<TokenId>(token), special);
 }
 
 } // namespace tyloi::engine

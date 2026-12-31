@@ -115,10 +115,10 @@ common_chat_params peg_generator::generate_parser(const common_chat_template& tm
 
         // Set grammar triggers based on tool section markers (fall back to per-call markers)
         if (data.grammar_lazy) {
-            data.grammar_triggers = {{COMMON_GRAMMAR_TRIGGER_TYPE_WORD, trigger_marker}};
+            data.grammar_triggers = {{tyloi::engine::GrammarTriggerKind::word, trigger_marker}};
             if (autoparser.tools.format.openai_wrapper_trigger) {
                 // model emits the OpenAI function wrapper, trigger on it
-                data.grammar_triggers.push_back({COMMON_GRAMMAR_TRIGGER_TYPE_WORD, "{\"type\": \"function\","});
+                data.grammar_triggers.push_back({tyloi::engine::GrammarTriggerKind::word, "{\"type\": \"function\","});
             }
         }
     }
@@ -515,10 +515,10 @@ common_peg_parser analyze_tools::build_tool_parser_tag_tagged(parser_build_conte
     return ctx.reasoning_parser + p.optional(p.content(content_before_tools)) + tool_calls + p.end();
 }
 
-template common_chat_params peg_generator::generate_parser<json>(
-    const common_chat_template&, const generation_params<json>&);
-template common_chat_params peg_generator::generate_parser<json>(
-    const common_chat_template&, const generation_params<json>&, const autoparser&);
+template common_chat_params peg_generator::generate_parser<json>(const common_chat_template&,
+                                                                 const generation_params<json>&);
+template common_chat_params peg_generator::generate_parser<json>(const common_chat_template&,
+                                                                 const generation_params<json>&, const autoparser&);
 template common_peg_arena autoparser::build_parser<json>(const generation_params<json>&, const std::string&) const;
 
 } // namespace autoparser

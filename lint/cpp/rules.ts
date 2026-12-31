@@ -186,7 +186,7 @@ const directions: Direction[] = [
   {
     from: /^engine\/text\/[^/]+$/,
     allow:
-      /^engine\/(?:text\/(?:[^/]+$|chat\/templates\.h$|tokenizer\/tokenizer\.h$)|requests\/(?:chat|media|sampling|request|result)\.h$|util\/)/,
+      /^engine\/(?:text\/(?:[^/]+$|chat\/(?:templates|format)\.h$|tokenizer\/tokenizer\.h$)|requests\/(?:chat|media|sampling|request|result)\.h$|util\/)/,
   },
   { from: /^plugins\//, allow: /^plugins\// },
   { from: /^optimizations\//, allow: /^(?:plugins|optimizations)\// },

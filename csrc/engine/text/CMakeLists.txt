@@ -5,7 +5,6 @@ find_package(Threads REQUIRED)
 
 add_library(mfq-tokenizer STATIC
     tokenizer/tokenizer.cpp
-    tokenizer/context.cpp
     tokenizer/vocab.cpp
     tokenizer/unicode.cpp
     tokenizer/tables.cpp
