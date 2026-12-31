@@ -98,10 +98,10 @@ class DraftTarget final : public tyloi::models::CausalModel {
   public:
     Tensor table, head;
     tyloi::models::Info info() const override { return {}; }
-    MfqModelCapabilities capabilities() const override { return {}; }
+    tyloi::models::ModelCapabilities capabilities() const override { return {}; }
     tyloi::engine::Metrics metrics() const override { return {}; }
     std::unique_ptr<tyloi::models::State> make_state() const override { return {}; }
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const tyloi::engine::MultimodalInput&,
                                                          tyloi::models::State&) const override {
         return {};
     }

@@ -17,7 +17,7 @@
 namespace tyloi::cuda::minicpmo45 {
 
 tyloi::models::Info Model::info() const { return tyloi::models::model_info(metadata); }
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     return {graph.architecture, graph.has_component("text"), false, false, false, false, false, false, "model-graph"};
 }
 tyloi::engine::Metrics Model::metrics() const {

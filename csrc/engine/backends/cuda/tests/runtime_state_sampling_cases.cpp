@@ -281,7 +281,7 @@ void check_sampling_storage() {
                   std::memcmp(host.data_ptr(), expected.data_ptr(), host.nbytes()) == 0,
               "sampling counts were not reset from the prompt");
     }
-    MfqSamplingParams params;
+    engine::SamplingParams params;
     params.temperature = 0.8;
     params.top_k = 4;
     params.top_p = 0.9;

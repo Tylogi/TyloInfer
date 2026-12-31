@@ -16,7 +16,7 @@
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
 #include "engine/models/source/model_graph.h"
-#include "engine/requests/processor.h"
+#include "engine/requests/pipeline/processor.h"
 #include "engine/state/session/sessions.h"
 #include "engine/residency.h"
 #include "engine/weights/memory.h"
@@ -122,8 +122,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
                 models::make_sessions(*source, config.session_cache, config.prefix_cache, info.max_context,
                                       state->supports_text_session_state(), state->supports_paged_text_session_state(),
                                       options.device, false, session_key);
-            text = TextProcessor::load(*source, options.tokenizer_model, static_cast<std::int32_t>(info.vocab_size),
-                                       info.model_type);
+            text = TextProcessor::load(*source, options.tokenizer_model, static_cast<std::int32_t>(info.vocab_size));
             config.stop_token_ids = models::stop_token_ids(definition, info.vocab_size);
             execution->drain();
             preparation.finish();

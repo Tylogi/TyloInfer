@@ -244,17 +244,17 @@ class Vision {
     static Vision load(const weights::Loader& weights, const ModelGraphComponent& component,
                        const RadioVisionConfig& config);
     StepSequence<models::Prepared> prepare(const Model& language, cache::Media& images,
-                                           const std::vector<int64_t>& tokens, const MfqMultimodalInput& media) const;
+                                           const std::vector<int64_t>& tokens, const engine::MultimodalInput& media) const;
 
   private:
     Vision(const weights::Loader& weights, const RadioVisionConfig& config)
         : encoder_(RadioEncoder::load(weights, config)), projector_(RadioProjector::load(weights, config)),
           config_(config) {}
 
-    std::vector<RadioImageGrid> validated_grids(const MfqMultimodalInput& media) const;
+    std::vector<RadioImageGrid> validated_grids(const engine::MultimodalInput& media) const;
     std::vector<int64_t> placeholder_indices(const std::vector<int64_t>& tokens,
                                              const std::vector<RadioImageGrid>& grids) const;
-    StepSequence<Tensor> encode(const MfqMultimodalInput& media, const std::vector<RadioImageGrid>& grids,
+    StepSequence<Tensor> encode(const engine::MultimodalInput& media, const std::vector<RadioImageGrid>& grids,
                                 Device device) const;
 
     RadioEncoder encoder_;

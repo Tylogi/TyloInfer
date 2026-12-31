@@ -34,7 +34,7 @@ Tensor Model::decision_logits(const Tensor& hidden, const Tensor& labels) const 
     return labels ? ops::index_select(projected, -1, labels) : projected;
 }
 
-MfqModelCapabilities Model::capabilities() const {
+ModelCapabilities Model::capabilities() const {
     const bool video = vision && vision->supports_video(device);
     const auto processor = video ? "qwen_grid" : "qwen_image";
     return {graph.architecture,
@@ -91,7 +91,7 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 }
 
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>& tokens,
-                                                            const MfqMultimodalInput& media,
+                                                            const engine::MultimodalInput& media,
                                                             tyloi::models::State& value) const {
     if (!vision)
         throw std::invalid_argument("model has no multimodal component");

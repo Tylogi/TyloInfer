@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../requests/output.h"
+#include "engine/requests/pipeline/output.h"
 #include "sequence.h"
 #include <exception>
 #include <utility>

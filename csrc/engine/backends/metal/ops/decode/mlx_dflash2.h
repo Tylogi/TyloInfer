@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 #include <mlx/mlx.h>
-#include "engine/requests/constraint.h"
+#include "engine/requests/sampling.h"
 
 namespace tyloi::engine::mtp {
 struct ChainVerification;
@@ -41,11 +41,11 @@ class MlxSampler;
 struct MlxSamplingParams;
 
 std::int32_t mlx_dflash2_constrained_token(MlxSampler& sampler, const mlx::core::array& logits, std::int32_t token,
-                                           const MfqTokenConstraintPtr& constraint);
+                                           const engine::TokenConstraintPtr& constraint);
 tyloi::engine::mtp::ChainVerification mlx_dflash2_verify_constraint(MlxSampler& sampler, const mlx::core::array& logits,
                                                                     std::span<const std::int32_t> drafts,
                                                                     std::span<const std::int32_t> targets,
-                                                                    const MfqTokenConstraintPtr& constraint);
+                                                                    const engine::TokenConstraintPtr& constraint);
 
 struct MlxDFlash2Config {
     int hidden = 0, vocabulary = 0, layers = 0, intermediate = 0;
@@ -146,7 +146,7 @@ class MlxDFlash2 {
                           const std::function<void(std::size_t, double)>& prefill_callback = {},
                           int prefill_chunk_size = 4096, std::optional<int> stop_token = std::nullopt,
                           MlxDFlash2GenerationStats* stats = nullptr, int maximum_drafts = 7,
-                          const MfqTokenConstraintPtr& constraint = {}) const;
+                          const engine::TokenConstraintPtr& constraint = {}) const;
     std::int32_t generate_greedy(MlxQwen4CausalLm& target, const std::vector<std::int64_t>& prompt,
                                  std::int32_t max_tokens, const std::function<bool(std::int64_t)>& callback = {},
                                  const std::function<void(std::size_t, double)>& prefill_callback = {},
@@ -158,7 +158,7 @@ class MlxDFlash2 {
                           const std::function<void(std::size_t, double)>& prefill_callback = {},
                           int prefill_chunk_size = 4096, std::optional<int> stop_token = std::nullopt,
                           MlxDFlash2GenerationStats* stats = nullptr, int maximum_drafts = 7,
-                          const MfqTokenConstraintPtr& constraint = {}) const;
+                          const engine::TokenConstraintPtr& constraint = {}) const;
 
     // The same ranked candidates and conditional edge scores feed either tree walk.
     struct TreeProposals {

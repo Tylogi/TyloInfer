@@ -1,11 +1,11 @@
 #include "tests/support/check.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/models/prepare.h"
-#include "engine/requests/output.h"
-#include "engine/requests/tokenizer.h"
-#include "engine/requests/policy.h"
-#include "engine/requests/text/chat_runtime.h"
-#include "engine/requests/text/tests/parser.h"
+#include "engine/requests/pipeline/output.h"
+#include "engine/requests/tokenizer/tokenizer.h"
+#include "engine/generation/policy.h"
+#include "engine/requests/chat/templates.h"
+#include "tests/support/chat_fixture.h"
 #include <stdexcept>
 #include <utility>
 
@@ -88,7 +88,7 @@ int main() {
     gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_bos_token", false);
     std::vector<uint8_t> bytes(gguf_get_meta_size(metadata.get()));
     gguf_get_meta_data(metadata.get(), bytes.data());
-    MfqTokenizer tokenizer(bytes);
+    Tokenizer tokenizer(bytes);
     require(tokenizer.is_eog(5));
     require(tokenizer.is_eog(7));
     InferenceRequest text;

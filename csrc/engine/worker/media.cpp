@@ -4,7 +4,6 @@
 #include "inputs.h"
 #include "runtime.h"
 #include "engine/engine.h"
-#include "engine/requests/capabilities.h"
 #include "engine/requests/media.h"
 #include "engine/requests/media/prepare.h"
 #include "engine/requests/request.h"
@@ -159,7 +158,7 @@ std::pair<std::vector<Value>, std::vector<std::int64_t>> decode_tensor(const Med
     return {std::move(values), shape};
 }
 
-MfqMultimodalInput decode_media_payload(std::string_view encoded) {
+engine::MultimodalInput decode_media_payload(std::string_view encoded) {
     if (encoded.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         throw std::invalid_argument("media payload is too large");
     MediaPayload value;
@@ -169,9 +168,9 @@ MfqMultimodalInput decode_media_payload(std::string_view encoded) {
         throw std::invalid_argument("media payload requires a processor");
     const auto& processor = value.processor();
     if (processor == "deepseek_v4" || processor == "deepseek_v41") {
-        MfqMultimodalInput result;
+        engine::MultimodalInput result;
         result.processor =
-            processor == "deepseek_v41" ? MfqMultimodalProcessor::deepseek_v41 : MfqMultimodalProcessor::deepseek_v4;
+            processor == "deepseek_v41" ? engine::MultimodalProcessor::deepseek_v41 : engine::MultimodalProcessor::deepseek_v4;
         result.processor_name = processor;
         auto pixels = decode_tensor<float>(value, "pixel_values", "float32");
         auto mask = decode_tensor<std::uint8_t>(value, "patch_mask", "uint8");
@@ -205,8 +204,8 @@ MfqMultimodalInput decode_media_payload(std::string_view encoded) {
         return result;
     }
     if (processor == "grid_vision" || processor == "radio_cpe") {
-        MfqMultimodalInput result;
-        result.processor = MfqMultimodalProcessor::grid_vision;
+        engine::MultimodalInput result;
+        result.processor = engine::MultimodalProcessor::grid_vision;
         result.processor_name = processor;
         auto pixels = decode_tensor<float>(value, "pixel_values", "float32");
         auto grid = decode_tensor<std::int32_t>(value, "vision_grid_thw", "int32");
@@ -270,8 +269,8 @@ MfqMultimodalInput decode_media_payload(std::string_view encoded) {
     }
     if (processor != "minicpmo")
         throw std::invalid_argument("unsupported media processor");
-    MfqMultimodalInput result;
-    result.processor = MfqMultimodalProcessor::minicpmo;
+    engine::MultimodalInput result;
+    result.processor = engine::MultimodalProcessor::minicpmo;
     result.processor_name = processor;
     const auto has_tensor = [&](const char* name) { return value.tensors().find(name) != value.tensors().end(); };
     const bool any_image = has_tensor("pixel_values") || has_tensor("patch_mask") || has_tensor("target_sizes");
@@ -353,8 +352,8 @@ std::vector<float> audio_mel(const std::string& bytes, std::int32_t frames, cons
     return decode_f32(bytes, std::size_t(frames) * mel_bins, field);
 }
 
-MfqDuplexSessionParams duplex_init(const DuplexSessionInit& input) {
-    MfqDuplexSessionParams result;
+engine::DuplexSessionParams duplex_init(const DuplexSessionInit& input) {
+    engine::DuplexSessionParams result;
     result.system_prefix = ids(input.system_prefix());
     result.system_suffix = ids(input.system_suffix());
     result.special_ids = ids(input.special_ids());
@@ -375,8 +374,8 @@ MfqDuplexSessionParams duplex_init(const DuplexSessionInit& input) {
     return result;
 }
 
-MfqDuplexStepInput duplex_step(const DuplexStepInput& input) {
-    MfqDuplexStepInput result;
+engine::DuplexStepInput duplex_step(const DuplexStepInput& input) {
+    engine::DuplexStepInput result;
     result.audio_frames = input.audio_frames();
     result.audio_features = audio_mel(input.audio_mel_f32(), result.audio_frames, "audio_mel_f32");
     result.audio_prefix_extra_frames = input.audio_prefix_extra_frames();
@@ -494,7 +493,7 @@ void MediaService::attach_media(const google::protobuf::RepeatedPtrField<MediaAt
         (!capabilities.image_input && !capabilities.video_input && !capabilities.audio_input))
         throw std::invalid_argument("the loaded model has no native media runtime");
 
-    MfqMultimodalInput media;
+    engine::MultimodalInput media;
     bool decoded = false;
     for (const auto& attachment : attachments) {
         std::string_view payload;
@@ -530,8 +529,8 @@ void MediaService::attach_media(const google::protobuf::RepeatedPtrField<MediaAt
         throw std::invalid_argument("media attachment payload is required");
 
     const bool has_audio = !media.audio_features.empty();
-    const bool has_video = media.processor == MfqMultimodalProcessor::grid_vision && !media.video_grid.empty();
-    const bool has_image = media.processor == MfqMultimodalProcessor::grid_vision ? !media.image_grid.empty()
+    const bool has_video = media.processor == engine::MultimodalProcessor::grid_vision && !media.video_grid.empty();
+    const bool has_image = media.processor == engine::MultimodalProcessor::grid_vision ? !media.image_grid.empty()
                                                                                   : !media.pixel_values.empty();
     if (has_audio && !capabilities.audio_input)
         throw std::invalid_argument("the loaded model does not support audio input");
@@ -776,7 +775,7 @@ grpc::Status MediaService::Realtime(grpc::ServerContext* context,
                 }
                 if (input.text_tokens.empty() && !input.audio_frames)
                     throw std::invalid_argument("duplex input requires audio or text");
-                const auto result = std::get<MfqDuplexStepResult>(engine.control(std::move(input)));
+                const auto result = std::get<engine::DuplexStepResult>(engine.control(std::move(input)));
                 if (context->IsCancelled()) {
                     stop();
                     return status(grpc::StatusCode::CANCELLED, "realtime request was cancelled");

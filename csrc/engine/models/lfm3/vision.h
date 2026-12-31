@@ -18,7 +18,7 @@ class Vision {
   public:
     Vision(Input& input, Device device);
     std::size_t bytes() const { return bytes_; }
-    VisualInput prepare(const MfqMultimodalInput& input, std::span<const int> prefix) const;
+    VisualInput prepare(const engine::MultimodalInput& input, std::span<const int> prefix) const;
 
   private:
     Config config_;

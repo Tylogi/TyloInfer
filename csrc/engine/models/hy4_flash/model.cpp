@@ -177,7 +177,7 @@ struct Model final : CausalModel {
         result.streamed_kv = device.is_cuda();
         return result;
     }
-    MfqModelCapabilities capabilities() const override {
+    ModelCapabilities capabilities() const override {
         return {graph.architecture, true, false, false, false, false, false, draft != nullptr, "model"};
     }
     tyloi::engine::Metrics metrics() const override {
@@ -231,7 +231,7 @@ struct Model final : CausalModel {
     std::unique_ptr<State> make_state() const override { return std::make_unique<Request>(*this); }
     Mtp* predictor() const noexcept override { return draft.get(); }
     bool supports_speculation() const override { return draft != nullptr; }
-    StepSequence<Prepared> prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&, State&) const override {
+    StepSequence<Prepared> prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&, State&) const override {
         throw std::invalid_argument("Hy4 supports text input only");
     }
     Tensor embedding(const Tensor& ids, int) const override { return ops::embedding(ids, embed); }

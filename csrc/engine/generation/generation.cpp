@@ -13,7 +13,7 @@
 #include "engine/models/common/mtp.h"
 #include "engine/models/input.h"
 #include "engine/models/session/snapshot.h"
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
 #include "engine/scheduler/request.h"
 #include "engine/models/source/model.h"
 #include "engine/state/session/sessions.h"

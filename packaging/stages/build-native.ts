@@ -240,10 +240,9 @@ export async function stageMacRuntime(context: ReleaseContext): Promise<void> {
 
   const libs = macLibraries(context);
   for (const name of libs) {
-    const video = name === 'libmfq_avfoundation_video.dylib';
     const target = join(frameworks, name);
-    copyFileSync(join(video ? backend : join(backend, 'lib'), name), target);
-    chmodSync(target, video ? 0o755 : 0o644);
+    copyFileSync(join(backend, 'lib', name), target);
+    chmodSync(target, 0o644);
   }
 
   copyFileSync(join(backend, 'lib', 'mlx.metallib'), join(resources, 'mlx.metallib'));

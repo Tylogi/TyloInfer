@@ -142,7 +142,7 @@ class Vision {
                              const ModelGraphComponent& component, int64_t hidden, int64_t vocab, bool resident);
 
     StepSequence<Prepared> prepare(const CausalModel& language, cache::Media& images, Device target,
-                                   const std::vector<int64_t>& token_ids, const MfqMultimodalInput& media) const;
+                                   const std::vector<int64_t>& token_ids, const engine::MultimodalInput& media) const;
 
   private:
     StepSequence<Tensor> encode(std::span<const float> pixels, GridShape grid, Device target) const;

@@ -173,7 +173,7 @@ tyloi::models::Info Model::info() const {
     result.separate_projections = true;
     return result;
 }
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     const bool media = vision && resampler && audio;
     return {graph.architecture,
             graph.has_component("text"),

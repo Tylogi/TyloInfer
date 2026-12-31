@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/memory/policy.h"
-#include "engine/requests/metrics.h"
+#include "engine/requests/result.h"
 
 #include <string>
 #include <utility>

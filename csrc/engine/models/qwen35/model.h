@@ -120,13 +120,13 @@ struct Model : tyloi::models::CausalModel {
     bool recurrent_transposed = false;
     tyloi::state::KvQuantization kv_quantization;
     tyloi::models::Info info() const override;
-    MfqModelCapabilities capabilities() const override;
+    ModelCapabilities capabilities() const override;
     tyloi::engine::Metrics metrics() const override;
     std::unique_ptr<tyloi::models::State> make_state() const override;
     std::unique_ptr<tyloi::models::Batch> make_batch(const tyloi::models::BatchConfig&) const override;
     tyloi::models::Mtp* predictor() const noexcept override { return mtp.get(); }
     tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>& tokens,
-                                                         const MfqMultimodalInput& media,
+                                                         const engine::MultimodalInput& media,
                                                          tyloi::models::State& state) const override;
     ::tyloi::Tensor forward(tyloi::models::Input input, tyloi::models::State& state,
                             const tyloi::models::ForwardOptions& options = {}) const override;

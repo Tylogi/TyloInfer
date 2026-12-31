@@ -35,7 +35,7 @@ Tensor Model::softcap(const Tensor& value) const { return value; }
 Tensor Model::logits(const Tensor& hidden, bool, tyloi::models::LogitPrecision) const {
     return tyloi::ops::measure("model.lm_head", hidden.device(), [&] { return tyloi::ops::project(hidden, lm_head); });
 }
-tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
                                                             tyloi::models::State&) const {
     throw std::invalid_argument("model has no multimodal component");
 }

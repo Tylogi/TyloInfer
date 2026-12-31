@@ -205,7 +205,7 @@ namespace {
     return forward_ffn(layer, mode, result[0], result[1], B, T, H);
 }
 
-tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
                                                             tyloi::models::State&) const {
     throw std::invalid_argument("model has no multimodal component");
 }

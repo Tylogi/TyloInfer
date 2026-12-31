@@ -56,9 +56,6 @@ find_library(TYLOINFER_METAL_FRAMEWORK Metal REQUIRED)
 find_library(TYLOINFER_FOUNDATION_FRAMEWORK Foundation REQUIRED)
 find_library(TYLOINFER_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
 find_library(TYLOINFER_ACCELERATE_FRAMEWORK Accelerate REQUIRED)
-find_library(TYLOINFER_AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
-find_library(TYLOINFER_COREMEDIA_FRAMEWORK CoreMedia REQUIRED)
-find_library(TYLOINFER_COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
 find_library(TYLOINFER_IOSURFACE_FRAMEWORK IOSurface REQUIRED)
 find_library(TYLOINFER_IOKIT_FRAMEWORK IOKit REQUIRED)
 
@@ -94,21 +91,6 @@ add_executable(mfq-ane-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mfq_ane_t
 target_link_libraries(mfq-ane-test PRIVATE mfq-ane)
 target_compile_features(mfq-ane-test PRIVATE cxx_std_20)
 endif()
-
-add_library(mfq-avfoundation-video SHARED
-    ${PROJECT_SOURCE_DIR}/engine/requests/media/avfoundation.mm
-)
-target_compile_features(mfq-avfoundation-video PRIVATE cxx_std_20)
-target_compile_options(mfq-avfoundation-video PRIVATE -fobjc-arc)
-target_link_libraries(mfq-avfoundation-video PRIVATE
-    ${TYLOINFER_FOUNDATION_FRAMEWORK}
-    ${TYLOINFER_AVFOUNDATION_FRAMEWORK}
-    ${TYLOINFER_COREMEDIA_FRAMEWORK}
-    ${TYLOINFER_COREVIDEO_FRAMEWORK}
-)
-set_target_properties(mfq-avfoundation-video PROPERTIES
-    OUTPUT_NAME "mfq_avfoundation_video"
-)
 
 # MLX's runtime Metal compiler does not expose filesystem include paths.  Fold
 # the Steel MMA implementation into the MFE prefill source at configure time
@@ -575,6 +557,5 @@ add_custom_target(mfq-metal-runtime-bundle
     DEPENDS "${_TYLOINFER_METAL_RUNTIME_BUNDLE_STAMP}")
 if(TARGET tyloi-engine)
     add_dependencies(tyloi-engine mfq-metal-runtime-bundle)
-    add_dependencies(tyloi-engine mfq-avfoundation-video)
 endif()
 

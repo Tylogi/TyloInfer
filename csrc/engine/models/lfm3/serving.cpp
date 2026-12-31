@@ -1,4 +1,3 @@
-#include "engine/requests/token_type.h"
 #include "serving.h"
 #include "engine.h"
 #include "engine/weights/source/meta.h"
@@ -9,7 +8,7 @@
 #endif
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/engine.h"
-#include "engine/requests/tokenizer.h"
+#include "engine/requests/tokenizer/tokenizer.h"
 #include "engine/scheduler/request.h"
 #include "engine/weights/source/formats.h"
 
@@ -36,7 +35,7 @@ using nlohmann::json;
 using RequestJson = nlohmann::ordered_json;
 namespace fs = std::filesystem;
 
-std::unique_ptr<engine::MfqTokenizer> hf_tokenizer(const json& definition, const json& config) {
+std::unique_ptr<engine::Tokenizer> hf_tokenizer(const json& definition, const json& config) {
     const auto& model = definition.at("model");
     const auto& pre = definition.at("pre_tokenizer").at("pretokenizers");
     constexpr auto lfm_pattern =
@@ -52,7 +51,7 @@ std::unique_ptr<engine::MfqTokenizer> hf_tokenizer(const json& definition, const
     if (vocabulary > (1 << 20))
         throw std::invalid_argument("invalid d1 vocabulary size");
     std::vector<std::string> tokens(vocabulary);
-    std::vector<std::int32_t> types(vocabulary, TYLOINFER_TEXT_TOKEN_TYPE_UNUSED);
+    std::vector<std::int32_t> types(vocabulary, engine::TokenType::unused);
     const auto put = [&](int id, std::string value, std::int32_t type) {
         if (id < 0 || id >= vocabulary || !tokens[id].empty() || value.empty())
             throw std::invalid_argument("invalid d1 vocabulary entry");
@@ -60,13 +59,13 @@ std::unique_ptr<engine::MfqTokenizer> hf_tokenizer(const json& definition, const
         types[id] = type;
     };
     for (const auto& token : model.at("vocab").items())
-        put(token.value().get<int>(), token.key(), TYLOINFER_TEXT_TOKEN_TYPE_NORMAL);
+        put(token.value().get<int>(), token.key(), engine::TokenType::normal);
     for (const auto& entry : definition.at("added_tokens")) {
         const auto value = entry.at("content").get<std::string>();
         const auto control =
             entry.value("special", false) || value == "<|tool_call_start|>" || value == "<|tool_call_end|>";
         put(entry.at("id").get<int>(), value,
-            control ? TYLOINFER_TEXT_TOKEN_TYPE_CONTROL : TYLOINFER_TEXT_TOKEN_TYPE_USER_DEFINED);
+            control ? engine::TokenType::control : engine::TokenType::user_defined);
     }
     for (int id = 0; id < vocabulary; ++id)
         if (tokens[id].empty())
@@ -107,16 +106,16 @@ std::unique_ptr<engine::MfqTokenizer> hf_tokenizer(const json& definition, const
     gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_eos_token", false);
     std::vector<std::uint8_t> data(gguf_get_meta_size(metadata.get()));
     gguf_get_meta_data(metadata.get(), data.data());
-    return std::make_unique<engine::MfqTokenizer>(data);
+    return std::make_unique<engine::Tokenizer>(data);
 }
 
-std::unique_ptr<engine::MfqTokenizer> load_tokenizer(const fs::path& path, const json& tokenizer, const json& config) {
+std::unique_ptr<engine::Tokenizer> load_tokenizer(const fs::path& path, const json& tokenizer, const json& config) {
     if (fs::is_directory(path))
         return hf_tokenizer(tokenizer, config);
     const auto data = gguf::Shard(path).tokenizer();
     if (data.empty())
         throw std::invalid_argument("d1 GGUF tokenizer is missing");
-    return std::make_unique<engine::MfqTokenizer>(
+    return std::make_unique<engine::Tokenizer>(
         std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(data.data()),
                                   reinterpret_cast<const std::uint8_t*>(data.data()) + data.size()));
 }
@@ -289,7 +288,7 @@ class Prompts {
         return result;
     }
 
-    std::unique_ptr<engine::MfqTokenizer> tokens_;
+    std::unique_ptr<engine::Tokenizer> tokens_;
     int bos_, scheme_;
     std::vector<std::string> specials_;
 };

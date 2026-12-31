@@ -1,11 +1,38 @@
 #pragma once
 
-#include "engine/requests/capabilities.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
+
+namespace tyloi::models {
+
+struct ModelCapabilities {
+    std::string family = "unknown";
+    bool text = true;
+    bool image_input = false;
+    bool video_input = false;
+    bool audio_input = false;
+    bool audio_output = false;
+    bool full_duplex = false;
+    bool mtp = false;
+    std::string source;
+    bool interleaved_vision = false;
+    std::string media_processor;
+};
+
+} // namespace tyloi::models
+
+namespace tyloi::media {
+inline models::ModelCapabilities available_inputs(models::ModelCapabilities loaded, bool multimodal) {
+    loaded.image_input &= multimodal && !loaded.media_processor.empty();
+    loaded.video_input &= multimodal && !loaded.media_processor.empty();
+    loaded.interleaved_vision &= loaded.image_input && loaded.video_input;
+    if (!loaded.image_input && !loaded.video_input && !loaded.audio_input)
+        loaded.media_processor.clear();
+    return loaded;
+}
+} // namespace tyloi::media
 
 namespace tyloi::models {
 

@@ -16,7 +16,7 @@ void require(bool ok, const char* message) {
 int main() {
     using tyloi::engine::Sampler;
     const tyloi::Device cpu(tyloi::DeviceType::cpu);
-    MfqSamplingParams stochastic;
+    tyloi::engine::SamplingParams stochastic;
     stochastic.seed = 42;
     Sampler first(stochastic, cpu), second(stochastic, cpu);
     require(!first.greedy() && !first.has_penalties(), "ordinary sampler selected an unexpected policy");
@@ -37,7 +37,7 @@ int main() {
     stochastic.repetition_penalty = 1.25;
     require(Sampler(stochastic, cpu).has_penalties(), "repetition penalty was ignored");
 
-    MfqSamplingParams greedy;
+    tyloi::engine::SamplingParams greedy;
     greedy.top_k = 1;
     require(Sampler(greedy, cpu).greedy(), "top-k one did not select greedy sampling");
     greedy.top_k = 3;

@@ -12,7 +12,7 @@
 #include "engine/models/causal_model.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/source/model.h"
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
 #include "engine/residency.h"
 #include "engine/weights/layout/prefetch.h"
 #include "engine/budget.h"
@@ -528,7 +528,7 @@ struct MtpOps {
             mtp::rollback_target(state, accepted, graph_enabled, executor, weights, budget, device);
         target_maintenance = target_maintenance || initialized;
     }
-    void initialize(const std::vector<int64_t>& prompt, const MfqSamplingParams& sampling) {
+    void initialize(const std::vector<int64_t>& prompt, const SamplingParams& sampling) {
         input_ids = ids_for(prompt);
         const auto prefix = std::min<std::int64_t>(prompt.size(), info.max_context);
         const auto growth = std::clamp<std::int64_t>(sampling.max_tokens, 0, info.max_context - prefix);
@@ -882,15 +882,15 @@ struct MtpOps {
         const std::array<Tensor, 2> packet{proposals, targets};
         return ops::read_integers(ops::cat(packet, 0));
     }
-    int32_t sample_constrained(Tensor logits, Tensor token_counts, const MfqTokenConstraintPtr& constraint) {
+    int32_t sample_constrained(Tensor logits, Tensor token_counts, const TokenConstraintPtr& constraint) {
         if (!constraint && sampler().greedy() && !penalties)
             return sample_normal(logits, token_counts);
         if (penalties)
             logits = ops::clone(logits);
-        auto cursor = constraint ? constraint->clone() : MfqTokenConstraintPtr{};
+        auto cursor = constraint ? constraint->clone() : TokenConstraintPtr{};
         return static_cast<int32_t>(ops::item(sample_logits(sampler(), std::move(logits), token_counts, cursor)));
     }
-    Tensor probability_logits(Tensor logits, Tensor token_counts, const MfqSamplingParams& parameters) {
+    Tensor probability_logits(Tensor logits, Tensor token_counts, const SamplingParams& parameters) {
         logits = ops::reshape(ops::contiguous(logits), {1, -1});
         if (penalties) {
             logits = ops::clone(logits);
@@ -899,12 +899,12 @@ struct MtpOps {
         }
         return logits;
     }
-    std::vector<float> probabilities(Tensor logits, Tensor token_counts, const MfqSamplingParams& parameters) {
+    std::vector<float> probabilities(Tensor logits, Tensor token_counts, const SamplingParams& parameters) {
         return mtp::probabilities(probability_logits(std::move(logits), std::move(token_counts), parameters),
                                   parameters);
     }
     mtp::CompactDistribution compact_probabilities(Tensor logits, Tensor token_counts,
-                                                   const MfqSamplingParams& parameters) {
+                                                   const SamplingParams& parameters) {
         if (!mtp::compact_sampling(parameters, device))
             throw std::runtime_error("unsupported compact MTP sampling parameters");
         if (!penalties && same_data(logits, projected_predictor_logits) && projected_predictor_compact &&
@@ -915,7 +915,7 @@ struct MtpOps {
             mtp::compact_rows(probability_logits(std::move(logits), std::move(token_counts), parameters), parameters)
                 .front());
     }
-    std::vector<mtp::CompactDistribution> compact_probability_rows(Tensor logits, const MfqSamplingParams& parameters) {
+    std::vector<mtp::CompactDistribution> compact_probability_rows(Tensor logits, const SamplingParams& parameters) {
         if (penalties || logits.dim() != 2 || !mtp::compact_sampling(parameters, device))
             throw std::runtime_error("batched compact MTP sampling geometry is invalid");
         if (same_data(logits, projected_target_logits) && projected_target_compact &&
@@ -1232,7 +1232,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest& request, Inference
             }
         };
         auto logits = ops.logits_for(ops.slice(hidden, 1, ops.size(hidden, 1) - 1, 1));
-        auto initial_constraint = token_constraint ? token_constraint->clone() : MfqTokenConstraintPtr{};
+        auto initial_constraint = token_constraint ? token_constraint->clone() : TokenConstraintPtr{};
         require_execution(!token_constraint || initial_constraint, "MTP token constraint clone is incomplete");
         int32_t pending = ops.sample_constrained(logits, counts, initial_constraint);
 
@@ -1297,7 +1297,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest& request, Inference
                 co_return;
         }
         auto initial_hidden = committed_last_hidden;
-        auto bootstrap = [&](Tensor token_counts, const MfqTokenConstraintPtr& cursor) {
+        auto bootstrap = [&](Tensor token_counts, const TokenConstraintPtr& cursor) {
             if (mtp.teacher_forced_prompt_prime()) {
                 (void)ops.predictor_step(initial_hidden, ops.ids_for({pending}),
                                          positioned_prompt ? ops.decode_positions(state.position(), 1) : Tensor{});
@@ -1322,7 +1322,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest& request, Inference
                     auto prospective_counts = penalties ? ops.clone(counts) : Tensor{};
                     if (penalties)
                         ops.add_counts(prospective_counts, ops.ids_for(first_tokens));
-                    auto cursor = token_constraint ? token_constraint->clone() : MfqTokenConstraintPtr{};
+                    auto cursor = token_constraint ? token_constraint->clone() : TokenConstraintPtr{};
                     require_execution(!token_constraint || cursor, "MTP bootstrap constraint cursor is incomplete");
                     if (cursor)
                         cursor->accept(pending);
@@ -1341,7 +1341,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest& request, Inference
         co_yield std::move(first);
         if (output.stopped())
             co_return;
-        auto constraint_cursor = token_constraint ? token_constraint->clone() : MfqTokenConstraintPtr{};
+        auto constraint_cursor = token_constraint ? token_constraint->clone() : TokenConstraintPtr{};
         require_execution(!token_constraint || constraint_cursor, "MTP token constraint cursor is incomplete");
 
         if (mtp.target_bootstrap_decode() && !bootstrapped) {

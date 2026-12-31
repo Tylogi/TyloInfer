@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/executor.h"
 #include "engine/memory/policy.h"

@@ -28,8 +28,6 @@ export function isSource(file: string): boolean {
 
 // Shared CMake target include directories for scans without a compilation database.
 export const includeRoots = [
-  'engine/requests/text/include',
-  'engine/requests/text/src',
   'engine/tensor/encoding/ggml/include',
   'engine/tensor/encoding/ggml/src',
   'engine/backends/cuda/kernels/ggml',
@@ -39,7 +37,7 @@ export const includeRoots = [
 const modules = [
   /^engine\/worker\//,
   /^transport\/rpc\//,
-  /^engine\/requests\/(?:text|media)\//,
+  /^engine\/requests\/(?:tokenizer|grammar|jinja|chat|pipeline|media)\//,
   /^engine\/backends\/[^/]+\//,
   /^(?:engine|optimizations|backends)\/[^/]+\//,
   /^[^/]+\//,
@@ -87,16 +85,20 @@ export function classify(name: string): Exclude<Edge['kind'], 'local'> {
 
 export const budgets = [
   { pattern: /(?:^|\/)jinja\/runtime\.h$/, limit: 20 },
-  { pattern: /(?:^|\/)peg-parser\.h$/, limit: 20 },
+  { pattern: /(?:^|\/)(?:chat\/peg|peg-parser)\.h$/, limit: 20 },
   { pattern: /(?:^|\/)nlohmann\/json\.hpp$/, canonical: 'nlohmann/json.hpp', limit: 45 },
   { pattern: /(?:^|\/)fp8_blob\.h$/, limit: 30 },
 ];
 
 export const firstPartyPattern =
   /^(?:engine|apps|host|transport|plugins|optimizations|tools|tests)\//;
-const publicRequests =
-  /^engine\/requests\/(?:chat|capabilities|sampling|media|metrics|decision|constraint|request|result|progress)\.h$/;
-const text = /^engine\/requests\/text\/|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
+const publicRequests = /^engine\/requests\/(?:chat|media|sampling|request|result)\.h$/;
+const textPublic =
+  /^engine\/requests\/(?:pipeline\/(?:processor|output)\.h$|tokenizer\/tokenizer\.h$)/;
+const textPrivate =
+  /^engine\/requests\/(?:(?:strings|log)\.h$|tokenizer\/(?!tokenizer\.h$)|grammar\/|jinja\/|chat\/)|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
+const text =
+  /^engine\/requests\/(?:(?:strings|log)\.h$|(?:tokenizer|grammar|jinja|chat|pipeline)\/)|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
 const backend = /^(?:engine\/)?backends\/[^/]+\//;
 const kernels = /^engine\/backends\/[^/]+\/kernels\//;
 const weightDependencies =
@@ -119,7 +121,7 @@ const directions: Direction[] = [
   {
     from: /^transport\//,
     allow:
-      /^(?:transport\/|engine\/(?:engine\.h$|requests\/(?:chat|capabilities|sampling|media|decision|request|result)\.h$))/,
+      /^(?:transport\/|engine\/(?:engine\.h$|plan\.h$|requests\/(?:chat|media|sampling|request|result)\.h$))/,
   },
   { from: /^transport\/(?!.*\.cpp$)/, deny: /^engine\/engine\.h$/ },
   { from: /^transport\/rpc\//, deny: /^transport\/(?!rpc\/)/ },
@@ -135,9 +137,9 @@ const directions: Direction[] = [
   { from: /^engine\/(?!plugins\/)/, deny: /^plugins\// },
   { from: /^engine\/(?:models\/|residency\.h$)/, deny: backend },
   { from: kernels, deny: /^engine\/backends\/[^/]+\/executor\// },
-  { from: /^engine\/(?!requests\/)/, deny: text },
+  { from: /^engine\/(?!requests\/)/, deny: textPrivate },
   {
-    from: /^engine\/requests\/(?:processor|output|tokenizer|emitter|policy)\.h$/,
+    from: textPublic,
     allow: publicRequests,
   },
   {
@@ -162,8 +164,26 @@ const directions: Direction[] = [
     allow: /^engine\/(?:requests\/media\.h|tensor\/types\.h)$/,
   },
   {
-    from: /^engine\/requests\/text\//,
-    allow: /^engine\/(?:requests\/(?!media\/)|tensor\/encoding\/ggml\/)/,
+    from: /^engine\/requests\/tokenizer\//,
+    allow: /^engine\/(?:requests\/(?:tokenizer\/|(?:strings|log)\.h$)|tensor\/encoding\/ggml\/)/,
+  },
+  {
+    from: /^engine\/requests\/jinja\//,
+    allow: /^engine\/requests\/(?:jinja\/|strings\.h$)/,
+  },
+  {
+    from: /^engine\/requests\/grammar\//,
+    allow: /^engine\/requests\/(?:grammar\/|tokenizer\/|(?:sampling|strings|log)\.h$)/,
+  },
+  {
+    from: /^engine\/requests\/chat\//,
+    allow:
+      /^engine\/(?:requests\/(?:chat\/|jinja\/|grammar\/|tokenizer\/|(?:chat|sampling|request|result|strings|log)\.h$)|tensor\/encoding\/ggml\/)/,
+  },
+  {
+    from: /^engine\/requests\/pipeline\//,
+    allow:
+      /^engine\/requests\/(?:pipeline\/|chat\/templates\.h$|tokenizer\/tokenizer\.h$|(?:chat|media|sampling|request|result|strings)\.h$)/,
   },
   { from: /^plugins\//, allow: /^plugins\// },
   { from: /^optimizations\//, allow: /^(?:plugins|optimizations)\// },
@@ -219,7 +239,11 @@ export function forbiddenEdge({ file, target, kind }: Edge): boolean {
   }
   if (kind !== 'external') return false;
   if (mlx.test(target)) return !file.startsWith('engine/backends/metal/');
-  return publicRequests.test(file) || /^(?:apps|plugins|optimizations)\//.test(file);
+  return (
+    publicRequests.test(file) ||
+    textPublic.test(file) ||
+    /^(?:apps|plugins|optimizations)\//.test(file)
+  );
 }
 
 type Isolation = { from: RegExp; units?: boolean; forbidden: (edge: Edge) => boolean };
@@ -240,14 +264,18 @@ export const isolation: Isolation[] = [
   },
   { from: /^(?:engine|transport|host)\//, forbidden: ({ target }) => json.test(target) },
   {
-    from: /^engine\/(?!backends\/[^/]+\/|requests\/text\/)/,
+    from: /^engine\/(?!backends\/[^/]+\/|requests\/(?:tokenizer|grammar|jinja|chat)\/)/,
     forbidden: ({ kind, target }) => kind === 'sdk' || mlx.test(target) || target === 'fstream',
   },
-  { from: /^engine\/requests\/(?!text\/)/, forbidden: ({ target }) => text.test(target) },
+  {
+    from: /^engine\/requests\/(?!(?:tokenizer|grammar|jinja|chat|pipeline)\/|(?:strings|log)\.h$)/,
+    forbidden: ({ target }) => text.test(target),
+  },
   {
     from: /^transport\//,
     forbidden: ({ target }) =>
-      text.test(target) || /^engine\/(?:engine|requests\/processor)\.h$/.test(target),
+      text.test(target) ||
+      /^engine\/(?:engine|requests\/pipeline\/(?:processor|output))\.h$/.test(target),
   },
   {
     from: /^engine\/tensor\/types\.h$/,

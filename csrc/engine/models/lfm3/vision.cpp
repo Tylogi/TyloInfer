@@ -77,7 +77,7 @@ Vision::Vision(Input& input, Device device) : config_(input.config), device_(dev
     load("multi_modal_projector.linear_2.bias", {c.hidden});
 }
 
-VisualInput Vision::prepare(const MfqMultimodalInput& input, std::span<const int> prefix) const {
+VisualInput Vision::prepare(const engine::MultimodalInput& input, std::span<const int> prefix) const {
     const auto& v = config_.vision;
     const auto width = 3 * v.temporal_patch * v.patch * v.patch;
     const auto merge = v.merge;

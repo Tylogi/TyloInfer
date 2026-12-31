@@ -5,7 +5,7 @@
 #include "engine/generation/decode.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/models/causal_model.h"
-#include "engine/requests/output.h"
+#include "engine/requests/pipeline/output.h"
 #include "engine/residency.h"
 #include "engine/weights/layout/prefetch.h"
 #include "engine/weights/moe/cost.h"

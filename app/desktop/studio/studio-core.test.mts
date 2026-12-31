@@ -241,7 +241,6 @@ void test('runtime follows the packaged layout', () => {
   const runtime = path.join(appDir, 'tyloi-host');
   fs.writeFileSync(runtime, 'runtime');
   fs.writeFileSync(path.join(resourceDir, 'mlx.metallib'), 'metal');
-  fs.writeFileSync(path.join(frameworks, 'libmfq_avfoundation_video.dylib'), 'dylib');
   assert.equal(packagedRuntime({ fs, platform: 'darwin', execPath, resourceDir }), runtime);
   fs.rmSync(directory, { recursive: true, force: true });
 });

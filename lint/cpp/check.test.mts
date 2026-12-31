@@ -101,9 +101,10 @@ await test('C1–C5 allow public contracts, private device code, and isolated im
     'engine/tensor/tensor.h': '#include "types.h"\n#include <memory>',
     'engine/requests/media/decode.h': '#include "tensor/types.h"',
     'engine/requests/media/decode.mm': '#include <AVFoundation/AVFoundation.h>',
-    'engine/requests/text/jinja/runtime.h': '#include <fstream>',
-    'engine/requests/text/chat.cpp': '#include "jinja/runtime.h"\n#include <nlohmann/json.hpp>',
-    'engine/requests/capabilities.h': '#include <string>',
+    'engine/requests/jinja/runtime.h': '#include <fstream>',
+    'engine/requests/chat/format.cpp':
+      '#include "engine/requests/jinja/runtime.h"\n#include <nlohmann/json.hpp>',
+    'engine/requests/media.h': '#include <string>',
     'transport/rpc/transport.h': '#include "common.pb.h"',
     'transport/rpc/common.pb.h': '',
     'engine/engine.h': '',
@@ -131,7 +132,7 @@ await test('C1 enforces the direct matrix including relative paths, SDKs and pac
     'engine/memory/m.c': '#include "engine/models/load.cpp"',
     'engine/tensor/t.m': '#include <cuda_runtime_api.h>',
     'engine/requests/processor.cpp': '#include "engine/weights/load.cpp"',
-    'transport/rpc/server.cpp': '#include "engine/requests/text/private.h"\n#include <httplib.h>',
+    'transport/rpc/server.cpp': '#include "engine/requests/chat/private.h"\n#include <httplib.h>',
     'plugins/loader.cpp': '#include <mlx/mlx.h>\n#include <hip/hip_runtime.h>',
     'optimizations/fast/kernel.cu':
       '#include "optimizations/other/f.h"\n#include "engine/engine.h"',
@@ -307,10 +308,11 @@ await test('C3 finds the shortest header leaks through wrappers and applies priv
   const { scan } = fixture(t, {
     'engine/requests/request.h': '#include "long.h"\n#include "bridge.h"',
     'engine/requests/long.h': '#include "bridge.h"',
-    'engine/requests/bridge.h': '#include "text/parser.h"\n#include "long.h"',
-    'engine/requests/text/parser.h': '#include <nlohmann/json_fwd.hpp>\n#include <fstream>',
+    'engine/requests/bridge.h': '#include "chat/parser.h"\n#include "long.h"',
+    'engine/requests/chat/parser.h': '#include <nlohmann/json_fwd.hpp>\n#include <fstream>',
     'transport/rpc/x.h': '#include "engine/requests/request.h"\n#include "helper.h"',
-    'transport/rpc/helper.h': '#include "engine/engine.h"\n#include "engine/requests/processor.h"',
+    'transport/rpc/helper.h':
+      '#include "engine/engine.h"\n#include "engine/requests/pipeline/processor.h"',
     'engine/backends/cuda/private.cuh': '#include <cudnn.h>',
     'engine/public.hpp': '#include "backends/cuda/private.cuh"',
     'engine/tensor/types.h': '#include <ostream>\n#include <vector>',
@@ -333,14 +335,14 @@ await test('C3 finds the shortest header leaks through wrappers and applies priv
   assert.equal(
     json.evidence?.[0],
     request +
-      ' -> engine/requests/bridge.h -> engine/requests/text/parser.h -> nlohmann/json_fwd.hpp',
+      ' -> engine/requests/bridge.h -> engine/requests/chat/parser.h -> nlohmann/json_fwd.hpp',
   );
   assert.deepEqual(targets(request), [
-    'engine/requests/text/parser.h',
+    'engine/requests/chat/parser.h',
     'fstream',
     'nlohmann/json_fwd.hpp',
   ]);
-  assert.deepEqual(targets('engine/requests/text/parser.h'), ['nlohmann/json_fwd.hpp']);
+  assert.deepEqual(targets('engine/requests/chat/parser.h'), ['nlohmann/json_fwd.hpp']);
   assert.deepEqual(targets('engine/backends/cuda/private.cuh'), []);
   assert.deepEqual(targets('engine/public.hpp'), ['cudnn.h']);
   assert.deepEqual(targets('engine/tensor/types.h'), ['ostream', 'vector']);
@@ -349,8 +351,8 @@ await test('C3 finds the shortest header leaks through wrappers and applies priv
   assert.deepEqual(targets('tools/a.cpp'), ['httplib.h']);
   assert.deepEqual(targets('transport/rpc/x.h'), [
     'engine/engine.h',
-    'engine/requests/processor.h',
-    'engine/requests/text/parser.h',
+    'engine/requests/chat/parser.h',
+    'engine/requests/pipeline/processor.h',
     'nlohmann/json_fwd.hpp',
   ]);
 });
@@ -487,17 +489,16 @@ await test('C3 and C5 distinguish public chat DTOs from the private Jinja and PE
   const { scan, write } = fixture(t, {
     'engine/requests/request.h': '#include "chat.h"',
     'engine/requests/chat.h': '#include <string>',
-    'engine/requests/text/chat/chat.h': '#include "jinja/runtime.h"\n#include "peg-parser.h"',
-    'engine/requests/text/chat/jinja/runtime.h': '',
-    'engine/requests/text/chat/peg-parser.h': '',
+    'engine/requests/chat/format.h': '#include "engine/requests/jinja/runtime.h"\n#include "peg.h"',
+    'engine/requests/jinja/runtime.h': '',
+    'engine/requests/chat/peg.h': '',
   });
   for (let i = 0; i < 21; i++) write('tests/u' + i + '.cpp', '#include "requests/request.h"');
   assert.deepEqual(scan(0).diagnostics, []);
-  write('engine/requests/request.h', '#include "text/chat/chat.h"');
+  write('engine/requests/request.h', '#include "chat/format.h"');
   const { diagnostics } = scan(1);
-  for (const name of ['jinja/runtime.h', 'peg-parser.h']) {
-    const header = 'engine/requests/text/chat/' + name;
-    const chain = 'engine/requests/request.h -> engine/requests/text/chat/chat.h -> ' + header;
+  for (const header of ['engine/requests/jinja/runtime.h', 'engine/requests/chat/peg.h']) {
+    const chain = 'engine/requests/request.h -> engine/requests/chat/format.h -> ' + header;
     const leak = diagnostics.find((d) => d.rule === 'C3' && d.summary === 'leaks ' + header);
     assert.deepEqual(leak?.evidence, [chain]);
     const budget = diagnostics.find((d) => d.rule === 'C5' && d.file === 'csrc/' + header);

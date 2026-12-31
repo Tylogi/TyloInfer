@@ -96,7 +96,7 @@ void check_sampled_tree() {
 
 void check_compact_sampling() {
     namespace mtp = tyloi::engine::mtp;
-    MfqSamplingParams params;
+    engine::SamplingParams params;
     params.temperature = 1.;
     params.top_p = .95;
     for (int k : {64, 65, 100, 128, 129}) {
@@ -110,7 +110,7 @@ void check_compact_sampling() {
     for (int i = 0; i < rows * vocab; ++i)
         data[i] = float((i * 97 + i / 31) % 997) / 64;
     const std::array<int, rows> widths{64, 100, 128};
-    std::array<MfqSamplingParams, rows> sampling;
+    std::array<engine::SamplingParams, rows> sampling;
     for (int r = 0; r < rows; ++r) {
         sampling[r] = params;
         sampling[r].top_k = widths[r];

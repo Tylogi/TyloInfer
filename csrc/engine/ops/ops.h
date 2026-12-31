@@ -2,7 +2,7 @@
 
 #include "engine/tensor/tensor.h"
 #include "engine/executor.h"
-#include "engine/requests/constraint.h"
+#include "engine/requests/sampling.h"
 #include "engine/state/kv/view.h"
 #include "engine/ops/kv_storage.h"
 
@@ -398,7 +398,7 @@ Tensor sample_stochastic(const Tensor& logits, const Tensor& random, double temp
                          double top_p);
 void add_token_counts(Tensor& counts, const Tensor& ids);
 void apply_penalties(Tensor& logits, const Tensor& counts, double presence, double frequency, double repetition);
-Tensor constrain(const Tensor& logits, const MfqTokenConstraintPtr& constraint);
+Tensor constrain(const Tensor& logits, const engine::TokenConstraintPtr& constraint);
 std::int64_t item(const Tensor& value);
 Tensor select(const Tensor& input, std::int64_t dim, std::int64_t index);
 Tensor unsqueeze(const Tensor& input, std::int64_t dim);

@@ -65,9 +65,9 @@ class Decode {
     void initialize_inputs(const Tensor& pending, std::int64_t position, Tensor& random_host);
     void upload_random(const Tensor& random_host);
     void capture_next(Tensor next);
-    bool matches(std::int64_t planned, const MfqSamplingParams& sampling, bool greedy,
+    bool matches(std::int64_t planned, const SamplingParams& sampling, bool greedy,
                  std::span<const Tensor> owners) const;
-    void set_key(std::int64_t planned, const MfqSamplingParams& sampling, bool greedy);
+    void set_key(std::int64_t planned, const SamplingParams& sampling, bool greedy);
     void invalidate();
 
     Device device;

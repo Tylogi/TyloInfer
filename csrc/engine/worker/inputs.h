@@ -10,7 +10,7 @@
 namespace tyloi::worker {
 
 std::string decision_request_json(const DecideRequest& request);
-void merge_media(MfqMultimodalInput& destination, MfqMultimodalInput source);
+void merge_media(engine::MultimodalInput& destination, engine::MultimodalInput source);
 void apply_kv_input(const KvCacheSpec& spec, engine::KvLoadOptions& options);
 
 } // namespace tyloi::worker

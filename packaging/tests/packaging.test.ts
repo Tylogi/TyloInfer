@@ -84,8 +84,7 @@ void test('macOS checks both native layouts and rejects stray or corrupted Metal
   for (const dir of [metal, frameworks, stage, bundle]) await mkdir(dir, { recursive: true });
   await writeFile(join(resources, 'app.asar'), '');
   await writeFile(join(bundle, 'TyloInfer Agent'), '');
-  for (const name of ['libmlx.dylib', 'libmfq_avfoundation_video.dylib'])
-    await writeFile(join(frameworks, name), name);
+  await writeFile(join(frameworks, 'libmlx.dylib'), 'libmlx.dylib');
   const verifyStage = () => verifyMacRuntime(context, stage);
   const verifyBundle = () => verifyDesktop(context, root);
   for (const [dir, verify] of [

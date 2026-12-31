@@ -30,7 +30,7 @@ using ::tyloi::indexing::Slice;
 namespace tyloi::cuda::glm_dsa {
 
 tyloi::models::Info Model::info() const { return tyloi::models::model_info(metadata); }
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     return {graph.architecture, graph.has_component("text"), false, false, false, false, false, false, "model-graph"};
 }
 tyloi::engine::Metrics Model::metrics() const {
@@ -456,7 +456,7 @@ Tensor Model::logits(const Tensor& hidden, bool capped, tyloi::models::LogitPrec
                                      [&] { return tyloi::ops::project(projection_input, lm_head); });
     return capped ? softcap(value) : value;
 }
-tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
                                                             tyloi::models::State&) const {
     throw std::invalid_argument("model has no multimodal component");
 }

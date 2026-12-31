@@ -270,14 +270,14 @@ void Decode::capture_next(Tensor next) {
     static_next = std::move(next);
     ops::decode_commit(static_next, generated, static_step, static_input, static_pos, static_len);
 }
-bool Decode::matches(std::int64_t planned, const MfqSamplingParams& sampling, bool greedy,
+bool Decode::matches(std::int64_t planned, const SamplingParams& sampling, bool greedy,
                      std::span<const Tensor> owners) const {
     return valid_ && planned_len == planned && greedy_ == greedy &&
            (greedy || (temperature_ == sampling.temperature && top_k_ == sampling.top_k && top_p_ == sampling.top_p)) &&
            presence_ == sampling.presence_penalty && frequency_ == sampling.frequency_penalty &&
            repetition_ == sampling.repetition_penalty && graph->matches(owners);
 }
-void Decode::set_key(std::int64_t planned, const MfqSamplingParams& sampling, bool greedy) {
+void Decode::set_key(std::int64_t planned, const SamplingParams& sampling, bool greedy) {
     planned_len = planned;
     greedy_ = greedy;
     temperature_ = sampling.temperature;

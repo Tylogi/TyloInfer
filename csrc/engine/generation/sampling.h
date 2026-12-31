@@ -1,6 +1,5 @@
 #pragma once
 
-#include "engine/requests/constraint.h"
 #include "engine/ops/ops.h"
 #include "engine/requests/sampling.h"
 
@@ -71,7 +70,7 @@ std::int64_t sample_top_k_top_p(std::span<const float> logits, std::int64_t top_
 
 class Sampler {
   public:
-    using Params = MfqSamplingParams;
+    using Params = SamplingParams;
 
     explicit Sampler(Params params, Device device)
         : params_(std::move(params)), rng_(params_.seed),
@@ -129,7 +128,7 @@ class Sampler {
 };
 
 inline Tensor sample_logits(Sampler& sampler, Tensor logits, const Tensor& counts,
-                            const MfqTokenConstraintPtr& token_constraint = {}) {
+                            const TokenConstraintPtr& token_constraint = {}) {
     logits = ops::reshape(ops::contiguous(logits), {1, -1});
     if (sampler.has_penalties())
         sampler.apply_penalties(logits, counts);
@@ -160,7 +159,7 @@ inline Tensor sample_logits(Sampler& sampler, Tensor logits, const Tensor& count
 // acceptance and residual probabilities. Only the verifier advances the live
 // cursor. Transfer the whole window once, including the bonus row.
 inline Tensor constrain_verification(const Tensor& logits, std::span<const std::int32_t> drafts,
-                                     const MfqTokenConstraintPtr& constraint) {
+                                     const TokenConstraintPtr& constraint) {
     if (logits.dim() != 2 || logits.size(0) != std::int64_t(drafts.size()) + 1 || logits.size(1) <= 0)
         throw std::invalid_argument("invalid constrained verification window");
     const auto vocab = logits.size(1);

@@ -1,6 +1,8 @@
 #include "request.h"
 #include "../generation/mtp/policy.h"
-#include "../requests/processor.h"
+#include "engine/generation/policy.h"
+#include "engine/models/prompt.h"
+#include "engine/requests/pipeline/processor.h"
 #include "engine/error.h"
 
 #include <algorithm>
@@ -8,13 +10,13 @@
 namespace tyloi::engine {
 
 void prepare_request(Request& current, const TextProcessor* text, const EngineInfo& info, bool batched,
-                     bool mtp_available) {
+                     bool mtp_available, const models::DecisionSpec* decision) {
     if (current.submitted.decision) {
         if (!text || !info.decisions)
             throw InferenceInputError(InferenceInputErrorCode::Unsupported,
                                       "decision reads are unavailable for this model");
-        current.decisions =
-            text->prepare_decisions(*current.submitted.decision, info.max_context, current.submitted.input.prompt);
+        current.decisions = models::prepare_decisions(*text, decision, *current.submitted.decision, info.max_context,
+                                                      current.submitted.input.prompt);
         current.input.sampling.max_tokens = 1;
         current.output.emplace(current.input, nullptr, current.submitted.id);
         return;
@@ -22,7 +24,7 @@ void prepare_request(Request& current, const TextProcessor* text, const EngineIn
     auto request = current.submitted;
     const bool raw = !request.token_ids.empty();
     InferenceRequest input;
-    const MfqTokenizer* tokenizer = nullptr;
+    const Tokenizer* tokenizer = nullptr;
     if (raw) {
         input.prompt = std::move(request.token_ids);
         input.sampling = request.input.sampling;
@@ -39,7 +41,14 @@ void prepare_request(Request& current, const TextProcessor* text, const EngineIn
         if (!text)
             throw std::invalid_argument("text input requires a tokenizer");
         tokenizer = &text->tokenizer();
-        input = text->prepare(std::move(request.input), info.max_context);
+        const bool chat = request.input.chat;
+        const bool add_generation_prompt =
+            request.input.chat_input && request.input.chat_input->template_inputs.add_generation_prompt;
+        const bool default_output_limit = request.input.default_output_limit;
+        input = text->prepare(std::move(request.input), info.max_context, nullptr,
+                              models::captures_system_prefix(info.model_type));
+        models::prepare_prompt(info.model_type, *tokenizer, info.vocab_size, info.max_context, chat,
+                               add_generation_prompt, default_output_limit, input);
     }
     const auto plan = plan_generation(input.prompt, info.vocab_size, info.max_context, input.sampling.max_tokens,
                                       input.cache_plan.stable_prefix_tokens);

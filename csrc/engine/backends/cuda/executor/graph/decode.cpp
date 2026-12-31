@@ -340,7 +340,7 @@ DecodeGraphCache::graph_participant_streams(const tyloi::cuda::Collectives& coll
     return cuda_graph_participant_streams(compute_streams, collectives);
 }
 
-bool DecodeGraphCache::matches(int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy,
+bool DecodeGraphCache::matches(int64_t candidate_len, const tyloi::engine::SamplingParams& sampling, bool candidate_greedy,
                                const std::vector<::tyloi::Tensor>& candidate_storage) const {
     return valid && planned_len == candidate_len && greedy == candidate_greedy &&
            same_storage(storage_layout, candidate_storage) &&
@@ -411,7 +411,7 @@ void DecodeGraphCache::invalidate() {
     valid = false;
 }
 
-void DecodeGraphCache::set_key(int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy,
+void DecodeGraphCache::set_key(int64_t candidate_len, const tyloi::engine::SamplingParams& sampling, bool candidate_greedy,
                                const std::vector<::tyloi::Tensor>& candidate_storage) {
     planned_len = candidate_len;
     greedy = candidate_greedy;

@@ -16,7 +16,7 @@
 #include "engine/models/source/decision.h"
 #include "engine/models/session/cache.h"
 #include "engine/models/input.h"
-#include "engine/requests/processor.h"
+#include "engine/requests/pipeline/processor.h"
 #include "engine/state/session/sessions.h"
 
 #include "engine/backends/cuda/native/device.h"
@@ -248,8 +248,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         config.continuous_batch.preallocate = config.preallocate_kv;
         const auto model_info = model->info();
         const auto vocab_size = static_cast<std::int32_t>(model_info.vocab_size);
-        auto text = engine::TextProcessor::load(*source, options.tokenizer_model, vocab_size, model_info.model_type,
-                                                model->decisions());
+        auto text = engine::TextProcessor::load(*source, options.tokenizer_model, vocab_size);
         config.stop_token_ids = models::stop_token_ids(models::config_json(*source, options.config_path), vocab_size);
         models::ForwardOptions forward{mode.kv_capacity, mode.trace, mode.trace_layer, mode.primary,
                                        mode.ffn.batch_serial};

@@ -1,7 +1,7 @@
 #pragma once
 #include "../step.h"
 #include "../prefill/activity.h"
-#include "../../requests/policy.h"
+#include "../policy.h"
 #include "../../config.h"
 #include "engine/error.h"
 #include <chrono>
@@ -72,13 +72,13 @@ struct BatchRequest {
           generation_limit(input.sampling.max_tokens), cache_plan(input.cache_plan), history(input.prompt) {}
     std::string id;
     std::vector<int64_t> prompt;
-    MfqSamplingParams sampling;
-    MfqTokenConstraintPtr token_constraint;
+    SamplingParams sampling;
+    TokenConstraintPtr token_constraint;
     int32_t generation_limit = 0, produced = 0;
     int64_t pending_token = 0;
     bool eligible = false;
     int64_t prefill_offset = 0, cache_length = 0;
-    MfqPromptCachePlan cache_plan;
+    PromptCachePlan cache_plan;
     std::vector<std::int64_t> history;
     std::size_t prefix = 0, checkpoint = 0;
     bool completed = false;

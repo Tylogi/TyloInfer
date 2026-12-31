@@ -102,7 +102,7 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> unpack_topk(const Tenso
     return {std::move(values), std::move(indices)};
 }
 
-Tensor constrain(const Tensor& logits_tensor, const MfqTokenConstraintPtr& constraint) {
+Tensor constrain(const Tensor& logits_tensor, const engine::TokenConstraintPtr& constraint) {
 #if TYLOINFER_HAS_METAL
     if (logits_tensor.defined() && logits_tensor.device().is_metal()) {
         if (!constraint)

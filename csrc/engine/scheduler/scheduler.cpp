@@ -146,11 +146,11 @@ void ScheduledEngine::shutdown() {
     if (failure)
         std::rethrow_exception(failure);
 }
-void ScheduledEngine::prepare_duplex_session(const std::string& prompt, MfqDuplexSessionParams& params) const {
-    params = std::get<MfqDuplexSessionParams>(control(PrepareDuplex{prompt, params}));
+void ScheduledEngine::prepare_duplex_session(const std::string& prompt, DuplexSessionParams& params) const {
+    params = std::get<DuplexSessionParams>(control(PrepareDuplex{prompt, params}));
 }
-void ScheduledEngine::prepare_duplex_step(const std::string& text, MfqDuplexStepInput& input) const {
-    input = std::get<MfqDuplexStepInput>(control(PrepareDuplexStep{text, input}));
+void ScheduledEngine::prepare_duplex_step(const std::string& text, DuplexStepInput& input) const {
+    input = std::get<DuplexStepInput>(control(PrepareDuplexStep{text, input}));
 }
 std::string ScheduledEngine::decode_tokens(const std::vector<std::int64_t>& tokens,
                                            const std::unordered_set<std::int64_t>& excluded) const {
@@ -750,12 +750,12 @@ void Scheduler::loop() noexcept {
                                  std::holds_alternative<ScoreTokens>(value.request)) &&
                                 (duplex_active || !requests_.empty()))
                                 throw std::runtime_error("probability scoring requires an idle runtime");
-                            const bool start_duplex = std::holds_alternative<MfqDuplexSessionParams>(value.request);
+                            const bool start_duplex = std::holds_alternative<DuplexSessionParams>(value.request);
                             const bool stop_duplex = std::holds_alternative<StopDuplex>(value.request);
                             if (reload)
                                 throw std::runtime_error("reload is pending");
-                            if ((std::holds_alternative<MfqDuplexSessionParams>(value.request) ||
-                                 std::holds_alternative<MfqDuplexStepInput>(value.request) ||
+                            if ((std::holds_alternative<DuplexSessionParams>(value.request) ||
+                                 std::holds_alternative<DuplexStepInput>(value.request) ||
                                  std::holds_alternative<StopDuplex>(value.request)) &&
                                 !requests_.empty())
                                 throw std::runtime_error("duplex conflicts with active generation");

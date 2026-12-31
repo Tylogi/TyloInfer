@@ -17,7 +17,7 @@
 #include "engine/generation/batch/plan_cache.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/mtp/generation.h"
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
 #include "engine/generation/mtp/cohort_policy.h"
 #include "engine/generation/mtp/history_lookup.h"
 #include "engine/generation/mtp/tree_policy.h"
@@ -1187,8 +1187,8 @@ class Ops {
             }
         }
     }
-    static MfqTokenConstraintPtr cursor(const std::shared_ptr<Request>& request) {
-        auto value = request->token_constraint ? request->token_constraint->clone() : MfqTokenConstraintPtr{};
+    static TokenConstraintPtr cursor(const std::shared_ptr<Request>& request) {
+        auto value = request->token_constraint ? request->token_constraint->clone() : TokenConstraintPtr{};
         if (request->token_constraint && !value)
             throw std::logic_error("batch constraint cursor is unavailable");
         return value;
@@ -1323,7 +1323,7 @@ class Ops {
         if (predictor(request).position() != request->state->position() - 1)
             throw std::logic_error("batch MTP prompt history boundary mismatch");
     }
-    Tensor probability_logits(Tensor logits, Tensor counts, const MfqSamplingParams& sampling) const {
+    Tensor probability_logits(Tensor logits, Tensor counts, const SamplingParams& sampling) const {
         logits = ops::reshape(ops::contiguous(logits), {1, -1});
         if (counts) {
             logits = ops::clone(logits);
@@ -1794,7 +1794,7 @@ class Ops {
                                       {std::int64_t(active.size()), vocab_size()});
             }
             std::vector<Tensor> adjusted;
-            std::vector<MfqSamplingParams> parameters;
+            std::vector<SamplingParams> parameters;
             adjusted.reserve(active.size());
             parameters.reserve(active.size());
             for (std::size_t i = 0; i < active.size(); ++i) {
@@ -1854,7 +1854,7 @@ class Ops {
                            adjusted[i].device() == adjusted[unranked.front()].device();
                 })) {
                 std::vector<Tensor> pending_logits;
-                std::vector<MfqSamplingParams> pending_parameters;
+                std::vector<SamplingParams> pending_parameters;
                 for (const auto i : unranked) {
                     pending_logits.push_back(adjusted[i]);
                     pending_parameters.push_back(parameters[i]);
@@ -1928,7 +1928,7 @@ class Ops {
         for (const bool greedy : {true, false}) {
             std::vector<std::size_t> lanes;
             std::vector<Tensor> logits;
-            std::vector<MfqSamplingParams> parameters;
+            std::vector<SamplingParams> parameters;
             for (std::size_t lane = 0; lane < requests.size(); ++lane) {
                 const auto& request = *requests[lane];
                 if (!ranks[lane].compact.empty() || request.counts || request.token_constraint ||

@@ -1,7 +1,8 @@
 #include "engine/engine.h"
 #include "engine/plugins/loader.h"
 #include "engine/scheduler/scheduler.h"
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
+#include "engine/models/prompt.h"
 #include "engine/generation/batch/batch.h"
 #include "engine/generation/batch/ops.h"
 #include "engine/generation/mtp/metrics.h"
@@ -32,8 +33,8 @@
 #include "engine/models/prepare.h"
 #include "engine/models/source/model.h"
 #include "engine/scheduler/request.h"
-#include "engine/requests/processor.h"
-#include "engine/requests/tokenizer.h"
+#include "engine/requests/pipeline/processor.h"
+#include "engine/requests/tokenizer/tokenizer.h"
 #include <stdexcept>
 #include <type_traits>
 
@@ -199,7 +200,10 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         info.reload = true;
         if (text_)
             info.chat = text_->chat_template_capabilities();
-        info.decisions = model_info_.decision_readout && text_ && text_->supports_decisions();
+        decision_spec_.reset();
+        if (text_ && model_->decisions())
+            decision_spec_ = models::configure_decision(*text_, *model_->decisions());
+        info.decisions = model_info_.decision_readout && text_ && text_->has_chat_template();
         if (info.decisions && model_->decisions())
             info.decision_capabilities = caps;
         // Ordinary causal models expose a common hidden-state/readout path for
@@ -349,7 +353,8 @@ void Engine::discard_idle_serial_state() {
 }
 
 void Engine::prepare_request(Request& request, bool batched) try {
-    engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr);
+    engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr,
+                            decision_spec_ ? &*decision_spec_ : nullptr);
     borrow_execution_storage(request);
     if (auto* predictor = model_->predictor();
         predictor && !predictor->weights_ready() && needs_mtp(request.input.sampling)) {
@@ -625,6 +630,7 @@ void Engine::unload_model() {
         cache_.reset();
         model_.reset();
         text_.reset();
+        decision_spec_.reset();
         mtp_state_ = {};
         if (predictor_execution_) {
             auto predictor_scope = predictor_execution_->enter();
@@ -796,10 +802,10 @@ ControlResult Engine::control_command(ControlRequest request) {
                     input.prefix_cache_enabled = false;
                     return engine::TokenCount{text_->prepare(std::move(input), 0).prompt.size(), info_.max_context};
                 } else if constexpr (std::is_same_v<T, engine::PrepareDuplex>) {
-                    text_->prepare_duplex_session(value.prompt, value.parameters);
+                    models::minicpm::prepare_duplex_session(text_->tokenizer(), value.prompt, value.parameters);
                     return std::move(value.parameters);
                 } else {
-                    text_->prepare_duplex_step(value.text, value.input);
+                    models::minicpm::prepare_duplex_step(text_->tokenizer(), value.text, value.input);
                     return std::move(value.input);
                 }
             } else if constexpr (std::is_same_v<T, engine::GetMetrics>) {

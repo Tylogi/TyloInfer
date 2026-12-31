@@ -171,7 +171,7 @@ tyloi::models::Info Model::info() const {
             true};
 }
 
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     return {graph.architecture,
             graph.has_component("text"),
             bool(vision),
@@ -207,7 +207,7 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 }
 
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>& tokens,
-                                                            const MfqMultimodalInput& media,
+                                                            const engine::MultimodalInput& media,
                                                             tyloi::models::State& value) const {
     auto* state = dynamic_cast<State*>(&value);
     if (!state || !state->belongs_to(*this))

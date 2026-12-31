@@ -12,7 +12,9 @@
 #include <memory>
 #include <vector>
 
-struct MfqMultimodalInput;
+namespace tyloi::engine {
+struct MultimodalInput;
+}
 
 namespace tyloi::models {
 
@@ -24,13 +26,13 @@ class CausalModel {
   public:
     virtual ~CausalModel() = default;
     virtual Info info() const = 0;
-    virtual MfqModelCapabilities capabilities() const = 0;
+    virtual ModelCapabilities capabilities() const = 0;
     virtual tyloi::engine::Metrics metrics() const = 0;
     // Borrowed from this model; predictor state belongs to the request.
     virtual Mtp* predictor() const noexcept { return nullptr; }
     virtual std::unique_ptr<State> make_state() const = 0;
     virtual tyloi::StepSequence<Prepared> prepare(const std::vector<std::int64_t>& tokens,
-                                                  const MfqMultimodalInput& media, State& state) const = 0;
+                                                  const engine::MultimodalInput& media, State& state) const = 0;
     virtual Tensor embedding(const Tensor& ids, int primary = 0) const = 0;
     virtual Tensor normalize(const Tensor& hidden, std::int64_t batch, std::int64_t tokens) const = 0;
     virtual Tensor softcap(const Tensor& logits) const = 0;

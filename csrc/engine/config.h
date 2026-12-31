@@ -1,7 +1,7 @@
 #pragma once
 #include "engine/memory/policy.h"
 
-#include "requests/policy.h"
+#include "generation/policy.h"
 #include "state/session/snapshot.h"
 #include "tensor/types.h"
 #include "state/kv/layout.h"

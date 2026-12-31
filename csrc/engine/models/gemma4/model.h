@@ -36,7 +36,7 @@ struct Model : public tyloi::models::CausalModel {
     /** Return model dimensions and decode capabilities. */
     tyloi::models::Info info() const override;
     /** Return the model graph's supported capabilities. */
-    MfqModelCapabilities capabilities() const override;
+    models::ModelCapabilities capabilities() const override;
     /** Return model capability metrics. */
     tyloi::engine::Metrics metrics() const override;
     using Options = tyloi::models::ForwardOptions;
@@ -44,7 +44,7 @@ struct Model : public tyloi::models::CausalModel {
     std::unique_ptr<tyloi::models::State> make_state() const override;
     /** Reject multimodal preparation, which Gemma4 does not support here. */
     tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>& tokens,
-                                                         const MfqMultimodalInput& media,
+                                                         const engine::MultimodalInput& media,
                                                          tyloi::models::State& state) const override;
     /** Embed token IDs on the selected primary device. */
     ::tyloi::Tensor embedding(const tyloi::Tensor& ids, int primary = 0) const override;

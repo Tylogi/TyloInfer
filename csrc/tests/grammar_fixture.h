@@ -1,8 +1,8 @@
 #pragma once
 
 #include "gguf.h"
-#include "engine/requests/constraint.h"
-#include "engine/requests/tokenizer.h"
+#include "engine/requests/sampling.h"
+#include "engine/requests/tokenizer/tokenizer.h"
 
 #include <map>
 #include <memory>
@@ -36,11 +36,11 @@ inline std::vector<uint8_t> tokenizer_bytes(int vocab) {
 }
 
 // Exercise the real engine-owned grammar cursor, including independent clones.
-inline MfqTokenConstraintPtr grammar_constraint(int vocab, const std::string& grammar) {
-    static std::map<int, std::unique_ptr<tyloi::engine::MfqTokenizer>> tokenizers;
+inline tyloi::engine::TokenConstraintPtr grammar_constraint(int vocab, const std::string& grammar) {
+    static std::map<int, std::unique_ptr<tyloi::engine::Tokenizer>> tokenizers;
     auto& tokenizer = tokenizers[vocab];
     if (!tokenizer) {
-        tokenizer = std::make_unique<tyloi::engine::MfqTokenizer>(tokenizer_bytes(vocab));
+        tokenizer = std::make_unique<tyloi::engine::Tokenizer>(tokenizer_bytes(vocab));
     }
     return tyloi::engine::make_grammar_constraint(*tokenizer, grammar);
 }

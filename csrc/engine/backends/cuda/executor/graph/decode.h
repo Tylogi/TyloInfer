@@ -70,14 +70,14 @@ struct DecodeGraphCache {
     explicit DecodeGraphCache(int64_t context_capacity);
     void ensure_compute_streams(const tyloi::cuda::Collectives& collectives);
     std::vector<MfqCudaStream> graph_participant_streams(const tyloi::cuda::Collectives& collectives) const;
-    bool matches(int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy,
+    bool matches(int64_t candidate_len, const tyloi::engine::SamplingParams& sampling, bool candidate_greedy,
                  const std::vector<::tyloi::Tensor>& candidate_storage) const;
     void ensure_storage(int64_t vocab_size);
     void initialize_inputs(const ::tyloi::Tensor& pending, int64_t position, ::tyloi::Tensor& random_host);
     void upload_random(const ::tyloi::Tensor& random_host);
     void capture_next(::tyloi::Tensor next);
     void invalidate();
-    void set_key(int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy,
+    void set_key(int64_t candidate_len, const tyloi::engine::SamplingParams& sampling, bool candidate_greedy,
                  const std::vector<::tyloi::Tensor>& candidate_storage);
 };
 

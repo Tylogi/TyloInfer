@@ -19,7 +19,7 @@ namespace tyloi::cuda {
 class SamplingOps {
   public:
     using DenseTensor = ::tyloi::DenseTensor;
-    using Params = ::MfqSamplingParams;
+    using Params = engine::SamplingParams;
 
     SamplingOps()
         : random_host_(::tyloi::cuda::empty(
@@ -58,7 +58,7 @@ class SamplingOps {
                                              params.frequency_penalty, params.repetition_penalty);
     }
 
-    static DenseTensor constrain(const DenseTensor& logits, const MfqTokenConstraintPtr& token_constraint) {
+    static DenseTensor constrain(const DenseTensor& logits, const engine::TokenConstraintPtr& token_constraint) {
         auto masked = logits.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
         token_constraint->apply(masked.data_ptr<float>(), static_cast<std::size_t>(masked.numel()));
         return masked;

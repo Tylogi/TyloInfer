@@ -20,7 +20,7 @@ class Vision {
     tyloi::StepSequence<tyloi::models::Prepared> prepare(const deepseek_v41::Model& language,
                                                          tyloi::cache::Media& images,
                                                          const std::vector<int64_t>& tokens,
-                                                         const MfqMultimodalInput& media) const;
+                                                         const engine::MultimodalInput& media) const;
 
   private:
     Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights, CommonConfig config);

@@ -14,7 +14,7 @@ class Engine {
     Engine(Input& input, bool fused_projections, bool stream_weights = false);
     ~Engine();
     Metadata ready() const;
-    VisualInput prepare_media(const MfqMultimodalInput& input, std::span<const int> prefix) const;
+    VisualInput prepare_media(const engine::MultimodalInput& input, std::span<const int> prefix) const;
     Metadata evaluate(const Request& request, const VisualInput* media = nullptr);
     std::size_t workspace_bytes(std::size_t tokens) const;
     void release();

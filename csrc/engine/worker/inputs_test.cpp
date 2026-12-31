@@ -25,7 +25,7 @@ void check_decisions() {
 }
 
 void check_video_alignment() {
-    MfqMultimodalInput video;
+    engine::MultimodalInput video;
     video.processor_name = "grid_vision";
     video.video_grid = {1, 2, 3};
     video.video_grid_shape = {1, 3};

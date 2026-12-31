@@ -175,7 +175,7 @@ struct Model final : CausalModel {
             result.raw_row_bytes = std::size_t(metadata().hidden_size) * draft->target_layers().size() * sizeof(float);
         return result;
     }
-    MfqModelCapabilities capabilities() const override {
+    ModelCapabilities capabilities() const override {
         return {graph.architecture, true, false, false, false, false, false, supports_speculation(), "model"};
     }
     tyloi::engine::Metrics metrics() const override {
@@ -188,7 +188,7 @@ struct Model final : CausalModel {
     Mtp* predictor() const noexcept override { return draft.get(); }
     bool supports_speculation() const override { return draft != nullptr; }
     std::unique_ptr<State> make_state() const override { return std::make_unique<Request>(*this); }
-    StepSequence<Prepared> prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&, State&) const override {
+    StepSequence<Prepared> prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&, State&) const override {
         throw std::invalid_argument("Inkling supports text input only");
     }
     Tensor embedding(const Tensor& ids, int) const override {

@@ -8,7 +8,7 @@
 #include "vision.h"
 #include <stdexcept>
 #include <random>
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
 #include "engine/generation/sampling.h"
 #include "engine/models/common/load.h"
 #include "engine/models/input.h"

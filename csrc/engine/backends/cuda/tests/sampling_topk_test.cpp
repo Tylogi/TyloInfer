@@ -20,7 +20,7 @@ void check_constrained_sampling(tyloi::Device device) {
     const auto logits = ops::reshape(ops::tensor(std::vector<float>{0, 0, 0, -20}, device), {1, 4});
     const auto masked = ops::copy(ops::constrain(logits, cursor), device);
     for (const auto [k, p] : {std::pair{2, 1.}, std::pair{3, .6}}) {
-        MfqSamplingParams params;
+        tyloi::engine::SamplingParams params;
         params.temperature = 1.;
         params.top_k = k;
         params.top_p = p;
@@ -69,7 +69,7 @@ void check_verification_rows(tyloi::Device device) {
     constexpr int vocabulary = 257;
     for (const int rows : {2, 33}) {
         std::vector<float> logits(rows * vocabulary);
-        std::vector<MfqSamplingParams> parameters(rows);
+        std::vector<tyloi::engine::SamplingParams> parameters(rows);
         for (int row = 0; row < rows; ++row) {
             parameters[row].top_k = row % 3 == 0 ? 100 : row % 3 == 1 ? 128 : 41;
             parameters[row].temperature = row % 2 ? 0.6 : 0.8;
@@ -99,11 +99,11 @@ void check_nonfinite_logits(tyloi::Device device) {
     namespace mtp = tyloi::engine::mtp;
     namespace ops = tyloi::ops;
     const float nan = std::numeric_limits<float>::quiet_NaN();
-    MfqSamplingParams params;
+    tyloi::engine::SamplingParams params;
     params.top_k = 2;
     params.top_p = 1;
     auto logits = ops::reshape(ops::tensor(std::vector<float>{nan, 2, 3, 1, nan, nan, 1, nan}, device), {2, 4});
-    const auto result = mtp::compact_rows(logits, std::vector<MfqSamplingParams>(2, params));
+    const auto result = mtp::compact_rows(logits, std::vector<tyloi::engine::SamplingParams>(2, params));
     if (result.at(0).tokens != std::vector<std::int32_t>{1, 2})
         throw std::runtime_error("NaN displaced a valid top-k candidate");
     if (result.at(1).probability(2) != 1.0f)
@@ -131,7 +131,7 @@ void check_compact_rankings(tyloi::Device device) {
                 const auto actual = ops::read_topk(logits, count);
                 if (actual != expected)
                     throw std::runtime_error("compact top-k differs from the full ranking, including tied logits");
-                MfqSamplingParams parameters;
+                tyloi::engine::SamplingParams parameters;
                 parameters.temperature = 0.6;
                 parameters.top_k = count;
                 if (!tyloi::engine::mtp::compact_sampling(parameters, device))

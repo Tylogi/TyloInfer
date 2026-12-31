@@ -25,10 +25,10 @@ struct Span {
     int64_t begin, end, height, width, rows, columns;
 };
 std::vector<Span> validate_media(const CommonConfig& config, const std::vector<int64_t>& tokens,
-                                 const MfqMultimodalInput& media) {
+                                 const engine::MultimodalInput& media) {
     const auto count = media.image_bounds.size() / 4;
     const auto patch_width = 3 * config.vision.patch_size * config.vision.patch_size;
-    if (media.processor != MfqMultimodalProcessor::deepseek_v41 || media.processor_name != "deepseek_v41" || !count ||
+    if (media.processor != engine::MultimodalProcessor::deepseek_v41 || media.processor_name != "deepseek_v41" || !count ||
         media.image_bounds.size() % 4 || media.vision_grid.size() != count * 4 || media.pixel_shape.size() != 3 ||
         media.pixel_shape[0] != int64_t(count) || media.pixel_shape[1] <= 0 || media.pixel_shape[2] != patch_width ||
         media.vision_grid_shape != std::vector<int64_t>{int64_t(count), 4} || !media.video_grid.empty() ||
@@ -102,7 +102,7 @@ tyloi::StepSequence<::tyloi::Tensor> Vision::encode(std::span<const float> pixel
 tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41::Model& language,
                                                              tyloi::cache::Media& images,
                                                              const std::vector<int64_t>& tokens,
-                                                             const MfqMultimodalInput& media) const {
+                                                             const engine::MultimodalInput& media) const {
     auto spans = validate_media(config_, tokens, media);
     const tyloi::Device device{tyloi::DeviceType::cuda, language.primary_device};
     auto prepared = vision::embed(language, tokens, device);

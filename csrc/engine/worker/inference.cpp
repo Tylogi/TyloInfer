@@ -28,7 +28,6 @@
 namespace tyloi::worker {
 namespace {
 using json = nlohmann::ordered_json;
-using ::MfqSamplingParams;
 
 constexpr std::size_t max_request_text = 262144;
 constexpr std::size_t max_continuations = 64;
@@ -74,7 +73,7 @@ template <class Proto> void validate_nonempty_bounded(const Proto& value, std::s
                                     " bytes");
 }
 
-void apply_sampling(const SamplingParams& source, MfqSamplingParams& target) {
+void apply_sampling(const SamplingParams& source, engine::SamplingParams& target) {
     if (source.has_max_tokens()) {
         if (source.max_tokens() < 1)
             throw std::invalid_argument("max_tokens must be positive");
@@ -239,7 +238,7 @@ engine::Continuation continuation(bool enabled) {
     return enabled ? engine::Continuation::Auto : engine::Continuation::None;
 }
 
-engine::ChatInput parse_chat(const ChatInput& source, const MfqSamplingParams& sampling) {
+engine::ChatInput parse_chat(const ChatInput& source, const engine::SamplingParams& sampling) {
     if (source.messages_size() == 0)
         throw std::invalid_argument("chat.messages must be nonempty");
     engine::ChatInput result;
@@ -283,8 +282,8 @@ engine::ChatInput parse_chat(const ChatInput& source, const MfqSamplingParams& s
     return result;
 }
 
-MfqPromptCachePlan parse_cache_plan(const GenerateRequest& source, bool& enabled) {
-    MfqPromptCachePlan result;
+engine::PromptCachePlan parse_cache_plan(const GenerateRequest& source, bool& enabled) {
+    engine::PromptCachePlan result;
     enabled = true;
     if (!source.has_cache_plan())
         return result;
@@ -542,7 +541,7 @@ class InferenceService final : public MediaService {
                     return invalid(*context, "raw_prompt is too long", "raw_prompt");
                 count.prompt = request->raw_prompt();
             } else if (request->input_case() == CountTokensRequest::kChat) {
-                MfqSamplingParams sampling;
+                engine::SamplingParams sampling;
                 count.chat = parse_chat(request->chat(), sampling);
             } else {
                 return invalid(*context, "CountTokens input is required");

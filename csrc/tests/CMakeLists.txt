@@ -124,11 +124,6 @@ target_compile_definitions(tyloinfer-prefill-budget-test PRIVATE
 tyloinfer_test(cpu tyloinfer-prefill-budget-test)
 
 if(TARGET mfq-tokenizer)
-    add_executable(tyloinfer-tokenizer-identity-test tokenizer_identity_test.cpp)
-    target_link_libraries(tyloinfer-tokenizer-identity-test PRIVATE mfq-engine mfq-ggml)
-    target_compile_features(tyloinfer-tokenizer-identity-test PRIVATE cxx_std_20)
-    tyloinfer_test(cpu tyloinfer-tokenizer-identity-test)
-
     add_executable(tyloinfer-text-processor-test text_processor_test.cpp)
     target_link_libraries(tyloinfer-text-processor-test PRIVATE mfq-engine mfq::json)
     target_compile_features(tyloinfer-text-processor-test PRIVATE cxx_std_20)
@@ -224,8 +219,14 @@ target_link_libraries(tyloinfer-moe-host-memory-test PRIVATE mfq-host-parallel m
 tyloinfer_test(cpu tyloinfer-moe-host-memory-test)
 
 if(TARGET mfq-tokenizer)
-add_executable(tyloinfer-inference-test inference_test.cpp)
-target_link_libraries(tyloinfer-inference-test PRIVATE mfq-engine mfq-text-test-parser mfq::json)
+add_executable(tyloinfer-tokenizer-test tokenizer_test.cpp)
+target_include_directories(tyloinfer-tokenizer-test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(tyloinfer-tokenizer-test PRIVATE mfq-text mfq-tokenizer mfq::json)
+target_compile_features(tyloinfer-tokenizer-test PRIVATE cxx_std_20)
+tyloinfer_test(cpu tyloinfer-tokenizer-test)
+
+add_executable(tyloinfer-inference-test inference_test.cpp support/chat_fixture.cpp)
+target_link_libraries(tyloinfer-inference-test PRIVATE mfq-engine mfq-text mfq-tokenizer mfq::json)
 tyloinfer_test(cpu tyloinfer-inference-test)
 
 add_executable(tyloinfer-request-executor-test request_executor_test.cpp)

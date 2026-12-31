@@ -1,7 +1,7 @@
 #pragma once
 namespace tyloi { class Residency; }
 
-#include "engine/requests/result.h"
+#include "engine/control.h"
 #include "engine/state/session/media.h"
 #include "engine/tensor/tensor.h"
 

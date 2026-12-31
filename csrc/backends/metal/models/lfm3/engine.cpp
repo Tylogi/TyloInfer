@@ -423,7 +423,7 @@ tyloi::Metadata Engine::ready() const {
                            {"tensors", m.manifest}};
 }
 
-tyloi::models::lfm3::d1::VisualInput Engine::prepare_media(const MfqMultimodalInput&, std::span<const int>) const {
+tyloi::models::lfm3::d1::VisualInput Engine::prepare_media(const engine::MultimodalInput&, std::span<const int>) const {
     throw std::invalid_argument("Metal native d1 does not support vision input");
 }
 

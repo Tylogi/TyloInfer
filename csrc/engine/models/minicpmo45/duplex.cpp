@@ -33,7 +33,7 @@ void add_growth(Growth& growth, Device device, std::size_t bytes) {
     }
 }
 
-void validate(const text::Model& model, const MfqDuplexSessionParams& parameters) {
+void validate(const text::Model& model, const engine::DuplexSessionParams& parameters) {
     if (parameters.special_ids.size() != 15)
         throw std::invalid_argument("MiniCPM-o duplex requires 15 special token IDs");
     if ((!parameters.greedy && (!std::isfinite(parameters.temperature) || parameters.temperature <= 0.0)) ||
@@ -60,7 +60,7 @@ void validate(const text::Model& model, const MfqDuplexSessionParams& parameters
         throw std::invalid_argument("MiniCPM-o reference Mel geometry is invalid");
 }
 
-void validate(const MfqDuplexStepInput& input) {
+void validate(const engine::DuplexStepInput& input) {
     const bool has_audio = input.audio_frames > 0;
     if (has_audio && input.audio_features.size() != std::size_t(input.audio_frames) * 80)
         throw std::invalid_argument("MiniCPM-o duplex Mel geometry is invalid");
@@ -77,7 +77,7 @@ Duplex::Duplex(const text::Model& model) : model_(model) {
         throw std::invalid_argument("MiniCPM-o duplex components are unavailable");
 }
 
-Growth Duplex::growth(const MfqDuplexSessionParams& params, const ForwardOptions& mode) const {
+Growth Duplex::growth(const engine::DuplexSessionParams& params, const ForwardOptions& mode) const {
     validate(model_, params);
     Growth result;
     const bool preallocate = model_.preallocate_kv;
@@ -104,7 +104,7 @@ Growth Duplex::growth(const MfqDuplexSessionParams& params, const ForwardOptions
     return result;
 }
 
-Growth Duplex::growth(const MfqDuplexStepInput& input, const ForwardOptions& mode) const {
+Growth Duplex::growth(const engine::DuplexStepInput& input, const ForwardOptions& mode) const {
     validate(input);
     if (!session_)
         throw std::runtime_error("MiniCPM-o duplex session is not prepared");
@@ -168,7 +168,7 @@ Growth Duplex::growth(const MfqDuplexStepInput& input, const ForwardOptions& mod
     return result;
 }
 
-void Duplex::start(const MfqDuplexSessionParams& parameters, const ForwardOptions& mode) {
+void Duplex::start(const engine::DuplexSessionParams& parameters, const ForwardOptions& mode) {
     validate(model_, parameters);
     auto policy = Executor::current_ffn();
     policy.independent |= model_.info().separate_projections;
@@ -196,7 +196,7 @@ void Duplex::start(const MfqDuplexSessionParams& parameters, const ForwardOption
     prepare();
     mfq_cuda_synchronize();
 }
-MfqDuplexStepResult Duplex::step(const MfqDuplexStepInput& input, const ForwardOptions& mode) {
+engine::DuplexStepResult Duplex::step(const engine::DuplexStepInput& input, const ForwardOptions& mode) {
     validate(input);
     StepInput value;
     value.audio_prefix_extra_frames = input.audio_prefix_extra_frames;

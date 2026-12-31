@@ -4,7 +4,7 @@
 #include "engine/models/deepseek_v41/vision.h"
 #include "engine/models/deepseek_v41/state.h"
 #include "engine/generation/prefill/prefill.h"
-#include "engine/requests/output.h"
+#include "engine/requests/pipeline/output.h"
 #include "engine/weights/loader.h"
 #include <iostream>
 
@@ -40,8 +40,8 @@ void test() {
     auto source = tyloi::tests::axial_vision::fixture();
     auto vision = Vision::load(source, tyloi::weights::Loader(*source, execution.weights, {}, {.target = execution.device}), config);
     check(source->reads == 0, "text-only loading materialized vision weights");
-    MfqMultimodalInput media;
-    media.processor = MfqMultimodalProcessor::deepseek_v41;
+    engine::MultimodalInput media;
+    media.processor = engine::MultimodalProcessor::deepseek_v41;
     media.processor_name = "deepseek_v41";
     media.pixel_shape = {1, 20, 12};
     media.pixel_values.assign(240, .3f);

@@ -75,7 +75,7 @@ std::string decision_request_json(const DecideRequest& request) {
     return body.dump();
 }
 
-void merge_media(MfqMultimodalInput& destination, MfqMultimodalInput source) {
+void merge_media(engine::MultimodalInput& destination, engine::MultimodalInput source) {
     if (destination.processor_name.empty()) {
         destination = std::move(source);
         return;

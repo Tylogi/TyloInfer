@@ -387,7 +387,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                                                                   tyloi::engine::mtp::DepthCost) const override {
         return std::make_unique<tyloi::models::deepseek_v41::Policy>(maximum_depth);
     }
-    MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool compact) const override {
+    engine::SamplingParams draft_sampling(engine::SamplingParams sampling, bool compact) const override {
         if (compact) {
             sampling.temperature = 0.6;
             sampling.top_p = 0.95;

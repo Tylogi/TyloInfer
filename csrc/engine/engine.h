@@ -3,12 +3,14 @@ namespace tyloi {
 class Residency;
 }
 
+#include "control.h"
 #include "models/metadata.h"
-#include "requests/capabilities.h"
+#include "models/source/decision.h"
+#include "scheduler/activity.h"
 #include "scheduler/admission.h"
+#include "scheduler/outbox.h"
 #include "requests/request.h"
 #include "requests/result.h"
-#include "requests/progress.h"
 #include "engine/weights/moe/metrics.h"
 #include "executor.h"
 #include "generation/sequence.h"
@@ -59,11 +61,11 @@ struct EngineInfo {
     bool multimodal = false, duplex = false, reload = false;
     ChatTemplateCapabilities chat;
     std::string model_type;
-    MfqModelCapabilities capabilities;
+    models::ModelCapabilities capabilities;
     bool probability = false;
     std::unordered_set<std::int64_t> stop_token_ids;
     bool decisions = false;
-    MfqModelCapabilities decision_capabilities;
+    models::ModelCapabilities decision_capabilities;
     bool mtp_available = false;
 };
 struct EngineStatus {
@@ -110,8 +112,8 @@ class ScheduledEngine {
     bool supports_reload() const { return info().reload; }
     auto chat_template_capabilities() const { return info().chat; }
     std::int32_t vocab_size() const { return info().vocab_size; }
-    void prepare_duplex_session(const std::string& prompt, MfqDuplexSessionParams& params) const;
-    void prepare_duplex_step(const std::string& text, MfqDuplexStepInput& input) const;
+    void prepare_duplex_session(const std::string& prompt, DuplexSessionParams& params) const;
+    void prepare_duplex_step(const std::string& text, DuplexStepInput& input) const;
     std::string decode_tokens(const std::vector<std::int64_t>& tokens,
                               const std::unordered_set<std::int64_t>& excluded = {}) const;
 
@@ -212,6 +214,7 @@ class Engine : public ScheduledEngine {
     std::unique_ptr<state::Sessions> cache_;
     std::unique_ptr<Batch> batch_;
     std::unique_ptr<TextProcessor> text_;
+    std::optional<models::DecisionSpec> decision_spec_;
     EngineInfo info_;
     bool ready_ = false;
 };

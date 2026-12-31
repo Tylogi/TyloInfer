@@ -18,7 +18,7 @@ Model& Model::operator=(Model&&) noexcept = default;
 
 tyloi::models::Info Model::info() const { return tyloi::models::model_info(metadata); }
 
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     const bool vision = parts && parts->vision.has_value();
     return {graph.architecture,
             graph.has_component("text"),
@@ -58,7 +58,7 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 }
 
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>& tokens,
-                                                            const MfqMultimodalInput& media,
+                                                            const engine::MultimodalInput& media,
                                                             tyloi::models::State& state_value) const {
     auto* state = dynamic_cast<State*>(&state_value);
     if (!state || !state->belongs_to(*this))

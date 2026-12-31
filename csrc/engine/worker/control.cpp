@@ -89,7 +89,7 @@ std::uint64_t host_ram(const engine::ScheduledEngine::Snapshot& snapshot) {
            nonnegative_metric(snapshot.session, "prefix_cache_ram_bytes");
 }
 
-void capabilities(const MfqModelCapabilities& input, RuntimeCapabilities& output) {
+void capabilities(const models::ModelCapabilities& input, RuntimeCapabilities& output) {
     output.set_family(input.family);
     output.set_text(input.text);
     output.set_image_input(input.image_input);

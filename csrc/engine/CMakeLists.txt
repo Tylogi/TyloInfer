@@ -44,6 +44,7 @@ add_library(mfq-engine STATIC
     generation/decode.cpp
     generation/generation.cpp
     generation/decision.cpp
+    generation/policy.cpp
     generation/prefill/prefill.cpp
     generation/prefill/preparation.cpp
     generation/mtp/metrics.cpp
@@ -74,11 +75,13 @@ add_library(mfq-engine STATIC
     models/common/vision/grid_vision.cpp
     models/common/vision/grid_encoder.cpp
     models/deepseek_v4/config.cpp
+    models/deepseek_v4/prompt.cpp
     models/deepseek_v41/config.cpp
     models/gemma4/config.cpp
     models/glm5_next/config.cpp
     models/glm_dsa/config.cpp
     models/minicpmo45/config.cpp
+    models/minicpmo45/prompt.cpp
     models/nemotron_h/config.cpp
     models/nemotron_h/vision_config.cpp
     models/qwen35/config.cpp
@@ -92,6 +95,7 @@ add_library(mfq-engine STATIC
     models/qwen4_exp/config.cpp
     models/qwen4/config.cpp
     models/source/tokenizer.cpp
+    scheduler/activity.cpp
     scheduler/scheduler.cpp
     scheduler/request.cpp
     state/session/paged.cpp
@@ -143,7 +147,7 @@ target_link_libraries(mfq-engine PUBLIC
 )
 set_target_properties(mfq-engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-target_link_libraries(mfq-engine PRIVATE mfq-requests-text mfq-tokenizer mfq-io)
+target_link_libraries(mfq-engine PRIVATE mfq-text mfq-tokenizer mfq-io)
 
 if(NOT TYLOINFER_BUILD_CUDA_ENGINE AND NOT TYLOINFER_BUILD_METAL_RUNTIME)
     target_sources(mfq-engine PRIVATE backends/cpu/executor/executor.cpp)

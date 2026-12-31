@@ -16,7 +16,7 @@ function matchingFiles(directory: string, pattern: RegExp): string[] {
 }
 
 export function macLibraries(context: Pick<ReleaseContext, 'nativeBuild'>): string[] {
-  const libraries = ['libmlx.dylib', 'libmfq_avfoundation_video.dylib'];
+  const libraries = ['libmlx.dylib'];
   if (
     statSync(join(context.nativeBuild, 'metal/lib/libjaccl.dylib'), {
       throwIfNoEntry: false,

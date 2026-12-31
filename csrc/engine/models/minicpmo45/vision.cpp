@@ -9,7 +9,7 @@ namespace tyloi::cuda::minicpmo45::text {
 namespace vision = tyloi::models::vision;
 namespace {
 
-StepSequence<Tensor> encode(const Model& model, const MfqMultimodalInput& media, Device device) {
+StepSequence<Tensor> encode(const Model& model, const engine::MultimodalInput& media, Device device) {
     auto pixels = tyloi::ops::reshape(tyloi::ops::tensor(media.pixel_values, device), media.pixel_shape);
     auto mask = cuda::tensor(media.patch_mask).reshape(media.patch_mask_shape).to(kBool);
     auto sizes = cuda::tensor(media.target_sizes).reshape(media.target_sizes_shape);
@@ -26,7 +26,7 @@ StepSequence<Tensor> encode(const Model& model, const MfqMultimodalInput& media,
 
 } // namespace
 
-StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens, const MfqMultimodalInput& media,
+StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens, const engine::MultimodalInput& media,
                                               models::State& value) const {
     auto* state = dynamic_cast<State*>(&value);
     if (!state || !state->belongs_to(*this))

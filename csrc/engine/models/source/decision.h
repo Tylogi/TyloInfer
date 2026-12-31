@@ -2,7 +2,6 @@
 
 #include "engine/models/source/model.h"
 #include "engine/tensor/types.h"
-#include "engine/requests/decision.h"
 
 #include <array>
 #include <cstddef>
@@ -10,10 +9,27 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace tyloi::models {
+
+enum class DecisionAttention { causal, bidirectional, prefix_bidirectional };
+
+struct DecisionSpec {
+    std::vector<std::string> codes;
+    std::vector<std::int64_t> token_ids;
+    DecisionAttention attention = DecisionAttention::causal;
+    double temperature = 1.0;
+    std::array<double, 3> primitive_temperatures{1.0, 1.0, 1.0};
+    std::vector<std::pair<std::size_t, double>> question_temperatures;
+    std::optional<std::size_t> max_tokens;
+    bool vocabulary_readout = false;
+    bool question_header = false;
+
+    double temperature_for(std::string_view primitive, std::size_t questions) const;
+};
 
 inline constexpr char decision_config_asset[] = "__mfq_asset__/decision_config.json";
 inline constexpr char decision_readout_asset[] = "__mfq_asset__/readout.safetensors";

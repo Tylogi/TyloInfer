@@ -293,7 +293,7 @@ StepSequence<Tensor> Vision::encode(std::span<const float> pixels, GridShape gri
 }
 
 StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media& images, Device target,
-                                       const std::vector<int64_t>& token_ids, const MfqMultimodalInput& media) const {
+                                       const std::vector<int64_t>& token_ids, const engine::MultimodalInput& media) const {
     const auto capabilities = language.capabilities();
     const bool interleaved = capabilities.interleaved_vision;
     const auto merge = encoder_.config().spatial_merge_size;

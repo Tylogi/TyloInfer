@@ -293,10 +293,10 @@ struct Model : tyloi::models::CausalModel {
     tyloi::models::Info info() const override;
     tyloi::models::Mtp* predictor() const noexcept override { return mtp.get(); }
     bool supports_speculation() const noexcept override;
-    MfqModelCapabilities capabilities() const override;
+    models::ModelCapabilities capabilities() const override;
     tyloi::engine::Metrics metrics() const override;
     std::unique_ptr<tyloi::models::State> make_state() const override;
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
                                                          tyloi::models::State&) const override;
     ::tyloi::Tensor embedding(const ::tyloi::Tensor&, int primary = 0) const override;
     ::tyloi::Tensor normalize(const ::tyloi::Tensor&, std::int64_t, std::int64_t) const override;

@@ -72,7 +72,7 @@ class Draft : public Mtp, public ConditionalBlockDraft {
     }
     int maximum_draft_depth() const noexcept override;
     Tensor conditional_scores(MtpState&, const Tensor&, int, bool greedy = false) const override;
-    MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool compact) const override {
+    engine::SamplingParams draft_sampling(engine::SamplingParams sampling, bool compact) const override {
         if (compact && sampling.temperature > 0.0) {
             sampling.temperature *= 0.4;
             sampling.top_p = 1.0;

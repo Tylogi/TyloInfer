@@ -42,7 +42,7 @@ struct Request {
 };
 
 void prepare_request(Request& current, const TextProcessor* text, const EngineInfo& info, bool batched,
-                     bool mtp_available);
+                     bool mtp_available, const models::DecisionSpec* decision = nullptr);
 void finish_request(const RequestId& id, Request& request, bool& healthy, std::vector<EngineEvent>& events);
 
 } // namespace tyloi::engine

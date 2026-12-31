@@ -4,8 +4,8 @@
 #include "engine/models/minicpmo45/text/state.h"
 #include "engine/models/minicpmo45/audio.h"
 #include "engine/models/minicpmo45/tts.h"
+#include "engine/control.h"
 #include "engine/requests/media.h"
-#include "engine/requests/result.h"
 
 #include <optional>
 
@@ -434,16 +434,16 @@ class Duplex {
         Tensor pixels, patch_mask, target_sizes, image_slice_counts, audio_features, text_ids;
     };
     struct StepOutput {
-        MfqDuplexStepResult result;
+        engine::DuplexStepResult result;
         Tensor decision_logits, audio_embeddings, generated_ids, tts_codes;
     };
 
     explicit Duplex(const text::Model& model);
-    std::vector<std::pair<Device, std::size_t>> growth(const MfqDuplexSessionParams&,
+    std::vector<std::pair<Device, std::size_t>> growth(const engine::DuplexSessionParams&,
                                                        const models::ForwardOptions&) const;
-    std::vector<std::pair<Device, std::size_t>> growth(const MfqDuplexStepInput&, const models::ForwardOptions&) const;
-    void start(const MfqDuplexSessionParams&, const models::ForwardOptions&);
-    MfqDuplexStepResult step(const MfqDuplexStepInput&, const models::ForwardOptions&);
+    std::vector<std::pair<Device, std::size_t>> growth(const engine::DuplexStepInput&, const models::ForwardOptions&) const;
+    void start(const engine::DuplexSessionParams&, const models::ForwardOptions&);
+    engine::DuplexStepResult step(const engine::DuplexStepInput&, const models::ForwardOptions&);
     StepOutput step(StepInput, const models::ForwardOptions&);
     void reset(const models::ForwardOptions&);
     void stop();
@@ -452,7 +452,7 @@ class Duplex {
     void prepare();
     const text::Model& model_;
     std::optional<MiniCPMO45DuplexSession> session_;
-    std::optional<MfqDuplexSessionParams> parameters_;
+    std::optional<engine::DuplexSessionParams> parameters_;
 };
 
 } // namespace tyloi::cuda::minicpmo45

@@ -43,12 +43,12 @@ struct Model : tyloi::models::CausalModel {
 
     // ---- tyloi::models::CausalModel
     tyloi::models::Info info() const override;
-    MfqModelCapabilities capabilities() const override;
+    ModelCapabilities capabilities() const override;
     tyloi::engine::Metrics metrics() const override;
     tyloi::models::Mtp* predictor() const noexcept override;
     std::unique_ptr<tyloi::models::State> make_state() const override;
     tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>& tokens,
-                                                         const MfqMultimodalInput& media,
+                                                         const engine::MultimodalInput& media,
                                                          tyloi::models::State& state) const override;
     ::tyloi::Tensor embedding(const ::tyloi::Tensor& ids, int primary = 0) const override;
     ::tyloi::Tensor normalize(const ::tyloi::Tensor& hidden, std::int64_t batch, std::int64_t tokens) const override;

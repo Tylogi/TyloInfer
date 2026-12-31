@@ -19,13 +19,13 @@ std::int32_t GridShape::patch_count(std::int32_t merge, bool image) const {
     return temporal * height * width;
 }
 
-GridMedia split_grid_media(const MfqMultimodalInput& media, int merge, std::int64_t width) {
+GridMedia split_grid_media(const engine::MultimodalInput& media, int merge, std::int64_t width) {
     const auto valid_grid = [](const auto& grid, const auto& shape) {
         return grid.size() % 3 == 0 && shape.size() == 2 && shape[1] == 3 && shape[0] >= 0 &&
                std::size_t(shape[0]) == grid.size() / 3;
     };
     const auto count = media.vision_types.size();
-    if (media.processor != MfqMultimodalProcessor::grid_vision || media.processor_name != kGridVisionInputContract ||
+    if (media.processor != engine::MultimodalProcessor::grid_vision || media.processor_name != kGridVisionInputContract ||
         !count || !valid_grid(media.vision_grid, media.vision_grid_shape) ||
         !valid_grid(media.image_grid, media.image_grid_shape) ||
         !valid_grid(media.video_grid, media.video_grid_shape) || media.vision_grid.size() / 3 != count)

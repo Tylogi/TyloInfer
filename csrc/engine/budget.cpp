@@ -6,7 +6,7 @@
 #include "engine/memory/host.h"
 #include "engine/memory/policy.h"
 #include "engine/state/session/sessions.h"
-#include "engine/requests/processor.h"
+#include "engine/requests/pipeline/output.h"
 #include "engine/engine.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/layout/prefetch.h"

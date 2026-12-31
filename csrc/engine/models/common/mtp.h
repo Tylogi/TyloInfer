@@ -242,7 +242,7 @@ struct Mtp {
                                                                     false, 0, blockwise_drafting(),
                                                                     cost.periodic_transfers);
     }
-    virtual MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool) const { return sampling; }
+    virtual engine::SamplingParams draft_sampling(engine::SamplingParams sampling, bool) const { return sampling; }
     virtual bool split_target_verification() const noexcept { return false; }
     virtual bool retains_partial_target_prefix() const noexcept { return false; }
     virtual bool supports_session_state(const MtpState&) const noexcept { return false; }

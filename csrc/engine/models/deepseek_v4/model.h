@@ -53,13 +53,13 @@ struct Model : public tyloi::models::CausalModel {
     /** Return the model's dimensions and execution capabilities. */
     tyloi::models::Info info() const override;
     /** Return the capabilities of the assembled text model. */
-    MfqModelCapabilities capabilities() const override;
+    models::ModelCapabilities capabilities() const override;
     /** Return declared and available component metrics. */
     tyloi::engine::Metrics metrics() const override;
     /** Create a request state; this model must outlive it and stay at the same address. */
     std::unique_ptr<tyloi::models::State> make_state() const override;
     /** Reject media preparation, which is unavailable for this model. */
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
                                                          tyloi::models::State&) const override;
     /** Embed token IDs on the primary device. */
     ::tyloi::Tensor embedding(const ::tyloi::Tensor& ids, int primary = 0) const override;

@@ -326,7 +326,7 @@ DenseTensor normalize_ids(Collectives& collectives, int primary, DenseTensor ids
 } // namespace
 
 tyloi::models::Info Model::info() const { return tyloi::models::model_info(metadata); }
-MfqModelCapabilities Model::capabilities() const {
+models::ModelCapabilities Model::capabilities() const {
     return {graph.architecture, graph.has_component("text"), false, false, false, false, false, false, "model-graph"};
 }
 tyloi::engine::Metrics Model::metrics() const {
@@ -340,7 +340,7 @@ tyloi::engine::Metrics Model::metrics() const {
             {"mtp_available", 0.0}};
 }
 std::unique_ptr<tyloi::models::State> Model::make_state() const { return std::make_unique<State>(*this); }
-tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
                                                             tyloi::models::State&) const {
     throw std::invalid_argument("model has no multimodal component");
 }

@@ -36,7 +36,7 @@ struct BatchConfig {
 struct BatchSample {
     ::tyloi::Tensor next;
     int64_t token = 0;
-    MfqPrefillTiming timing;
+    engine::PrefillTiming timing;
     // A non-empty value is a complete candidate round (for example, an MTP
     // accepted prefix followed by its next token). Ordinary sampling keeps
     // this empty and uses token above.

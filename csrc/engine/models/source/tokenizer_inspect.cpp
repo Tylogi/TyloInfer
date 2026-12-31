@@ -1,7 +1,6 @@
 #include "tokenizer_inspect.h"
 
-#include "engine/requests/hf_tokenizer.h"
-#include "engine/requests/tokenizer.h"
+#include "engine/requests/tokenizer/tokenizer.h"
 #include "model.h"
 
 #include <cstring>
@@ -40,15 +39,15 @@ std::vector<std::uint8_t> embedded_hf_tokenizer_gguf(const ModelSource& source) 
 }
 
 namespace {
-std::unique_ptr<engine::MfqTokenizer> load_tokenizer(const ModelSource& source) {
+std::unique_ptr<engine::Tokenizer> load_tokenizer(const ModelSource& source) {
     if (source.has_asset(kTokenizerGgufAsset)) {
         const auto bytes = source.read_asset(kTokenizerGgufAsset);
         std::vector<std::uint8_t> tokenizer(bytes.size());
         if (!bytes.empty())
             std::memcpy(tokenizer.data(), bytes.data(), bytes.size());
-        return std::make_unique<engine::MfqTokenizer>(tokenizer);
+        return std::make_unique<engine::Tokenizer>(tokenizer);
     }
-    return std::make_unique<engine::MfqTokenizer>(embedded_hf_tokenizer_gguf(source));
+    return std::make_unique<engine::Tokenizer>(embedded_hf_tokenizer_gguf(source));
 }
 
 constexpr char kReplacement[] = "\xEF\xBF\xBD";

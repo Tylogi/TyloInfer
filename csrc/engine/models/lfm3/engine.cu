@@ -736,7 +736,7 @@ Metadata Engine::ready() const {
         {"vision_available", bool(impl_->vision)},
         {"tensors", impl_->tensor_manifest}};
 }
-VisualInput Engine::prepare_media(const MfqMultimodalInput& input, std::span<const int> prefix) const {
+VisualInput Engine::prepare_media(const engine::MultimodalInput& input, std::span<const int> prefix) const {
     if (!impl_->vision)
         throw std::invalid_argument("D1 visual input requires vision weights");
     return impl_->vision->prepare(input, prefix);

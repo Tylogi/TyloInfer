@@ -4,7 +4,9 @@
 #include <string>
 #include <vector>
 
-enum class MfqMultimodalProcessor {
+namespace tyloi::engine {
+
+enum class MultimodalProcessor {
     minicpmo,
     deepseek_v4,
     deepseek_v41,
@@ -14,8 +16,8 @@ enum class MfqMultimodalProcessor {
 // Architecture-neutral named media payload. Family-specific fields are
 // validated before this reaches a runtime; prompt-position dependent metadata
 // is produced after tokenizing.
-struct MfqMultimodalInput {
-    MfqMultimodalProcessor processor = MfqMultimodalProcessor::minicpmo;
+struct MultimodalInput {
+    MultimodalProcessor processor = MultimodalProcessor::minicpmo;
     std::string processor_name;
     std::vector<float> pixel_values;
     std::vector<int64_t> pixel_shape;
@@ -39,36 +41,4 @@ struct MfqMultimodalInput {
     std::vector<int64_t> audio_bounds;
 };
 
-// Source compatibility for out-of-tree MiniCPM-o integrations.
-using MfqVisionInput = MfqMultimodalInput;
-
-struct MfqDuplexSessionParams {
-    std::vector<int64_t> system_prefix;
-    std::vector<int64_t> system_suffix;
-    std::vector<float> reference_audio_features;
-    int32_t reference_audio_frames = 0;
-    std::vector<int64_t> special_ids;
-    std::vector<int64_t> forbidden_ids;
-    bool greedy = false;
-    double temperature = 0.7;
-    int32_t top_k = 100;
-    double top_p = 0.8;
-    double listen_probability_scale = 1.0;
-    double repetition_penalty = 1.05;
-    int32_t repetition_window = 512;
-    double length_penalty = 1.0;
-    double tts_temperature = 0.8;
-    double tts_repetition_penalty = 1.05;
-    uint64_t seed = 0;
-};
-
-struct MfqDuplexStepInput {
-    std::vector<float> audio_features;
-    std::vector<int64_t> text_tokens;
-    int32_t audio_frames = 0;
-    int64_t audio_prefix_extra_frames = 0;
-    int64_t audio_suffix_extra_frames = 0;
-    int32_t max_new_speak_tokens = 20;
-    bool force_listen = false;
-    bool force_speak = false;
-};
+} // namespace tyloi::engine

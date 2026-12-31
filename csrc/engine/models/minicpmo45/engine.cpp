@@ -1,7 +1,7 @@
 #include "engine/models/minicpmo45/engine.h"
 #include "engine/models/minicpmo45/duplex.h"
 #include "engine/models/minicpmo45/text/model.h"
-#include "engine/requests/processor.h"
+#include "engine/requests/pipeline/processor.h"
 #include "engine/state/session/sessions.h"
 
 #include <exception>
@@ -36,8 +36,8 @@ Engine::~Engine() {
 }
 
 tyloi::engine::ControlResult Engine::control_command(tyloi::engine::ControlRequest request) {
-    const bool start = std::holds_alternative<MfqDuplexSessionParams>(request);
-    const bool step = std::holds_alternative<MfqDuplexStepInput>(request);
+    const bool start = std::holds_alternative<engine::DuplexSessionParams>(request);
+    const bool step = std::holds_alternative<engine::DuplexStepInput>(request);
     const bool stop = std::holds_alternative<tyloi::engine::StopDuplex>(request);
     if (!start && !step && !stop)
         return tyloi::engine::Engine::control_command(std::move(request));
@@ -51,14 +51,14 @@ tyloi::engine::ControlResult Engine::control_command(tyloi::engine::ControlReque
         duplex_ = std::make_unique<Duplex>(*model);
     drain();
     if (start) {
-        const auto& value = std::get<MfqDuplexSessionParams>(request);
+        const auto& value = std::get<engine::DuplexSessionParams>(request);
         budget_->reserve(duplex_->growth(value, forward_options_));
         duplex_->start(value, forward_options_);
         duplex_active_ = true;
         return std::monostate{};
     }
     if (step) {
-        const auto& value = std::get<MfqDuplexStepInput>(request);
+        const auto& value = std::get<engine::DuplexStepInput>(request);
         budget_->reserve(duplex_->growth(value, forward_options_));
         return duplex_->step(value, forward_options_);
     }

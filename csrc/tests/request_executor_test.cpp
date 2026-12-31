@@ -3,7 +3,7 @@
 #include "engine/load.h"
 #include "engine/generation/step.h"
 #include "engine/generation/mtp/policy.h"
-#include "engine/requests/policy.h"
+#include "engine/generation/policy.h"
 #include "engine/scheduler/request.h"
 
 #include <algorithm>
@@ -351,7 +351,7 @@ static void check_runtime_config() {
 
 void check_draft_eligibility() {
     const auto tokens = request("draft-limit").token_ids;
-    MfqSamplingParams sampling;
+    SamplingParams sampling;
     for (int limit : {0, 1, 2, 7}) {
         sampling.max_tokens = limit;
         sampling.enable_mtp = true;
