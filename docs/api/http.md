@@ -27,8 +27,8 @@ With authentication enabled, every `/api/` and `/v1` request must carry:
 Authorization: Bearer <token>
 ```
 
-Anthropic-style requests (`/v1/messages*`, or `/v1/models` with an `Anthropic-Version` or `X-Api-Key` header)
-may also place the credential in `X-Api-Key` (only under `/v1`). The root token holds `admin`. Access keys are
+Anthropic-style requests (`/v1/messages*`) may also place the credential in `X-Api-Key` (only under `/v1`).
+`/v1/models` uses the Anthropic response shape only when `Anthropic-Version` is present. The root token holds `admin`. Access keys are
 created by `POST /api/keys` with an explicit scope list; the `admin` scope covers everything. An invalid,
 expired, or missing token returns `401 unauthorized`; a valid token without the required scope returns
 `403 forbidden`. `/health` never requires credentials.
@@ -74,12 +74,15 @@ returns `409 server_changed` and the client must reconnect before sending anothe
 | UUID | Standard UUID string; generated server-side for sessions, keys, downloads, and presets |
 
 Route-level JSON validation is strict: when a request declares allowed fields, unknown fields return
-`400 unknown_field`, and a non-object body returns `400 invalid_object`.
+`400 unknown_field`, and a non-object body returns `400 invalid_object`. The OpenAI
+`/v1/chat/completions` route is the explicit forward-compatible exception described in 6.2.
 
-Message validation (applies to every `messages` array): at most 10000 entries; each message accepts only
-`role`, `content`, `name`, `tool_calls`, `tool_call_id`, `reasoning_content`; `role` is `system`|`user`|
-`assistant`|`tool`; `content` is a string, a parts array, or `null`; `name`/`tool_call_id` are non-empty strings
-of at most 256 characters. Accepted content parts:
+Message validation (applies to every `messages` array): at most 10000 entries. `role` is `system`|`user`|
+`developer`|`assistant`|`tool`; assistant `content` may be omitted; content otherwise is a string, parts array,
+or `null`.
+Optional fields may be `null`. OpenAI-only response fields such as `refusal`, `annotations`, `audio`, and
+`tool_calls[].index` are ignored on input. Use `/api/*` for stored `mediaId` parts. `/v1/chat/completions` accepts
+inline media parts. Accepted content parts:
 
 | Part | Fields |
 |---|---|
@@ -101,10 +104,13 @@ Management and `/v1` errors share one shape:
 {"error": {"code": "invalid_field", "message": "topP must be from 0 to 1"}}
 ```
 
-Under `/v1` the same object adds `type` and `param` (`param` is always `null`):
-`{"error": {"code", "message", "type", "param": null}}`.
+OpenAI errors add `type` and `param`. For example, requesting two choices returns HTTP 400.
 
-Anthropic-shaped requests (`/v1/messages*`, or `/v1/models` with an Anthropic header) receive:
+```json
+{"error":{"code":"invalid_request_error","message":"Only n=1 is supported","type":"invalid_request_error","param":"n"}}
+```
+
+Anthropic-shaped requests (`/v1/messages*`, or `/v1/models` with `Anthropic-Version`) receive:
 
 ```json
 {"type": "error", "error": {"type": "invalid_request_error", "message": "..."}}
@@ -115,15 +121,15 @@ Anthropic-shaped requests (`/v1/messages*`, or `/v1/models` with an Anthropic he
 other 4xx → `invalid_request_error`.
 
 Non-`ServerError` failures return `500 internal_error` with a generic message; the stack is written to the
-server's stderr. If a stream has already started when an error occurs, the error object is sent as an SSE
-`error` event frame instead of an HTTP status.
+server's stderr. If an OpenAI stream has already started when an error occurs, it sends a plain
+`data: {"error": ...}` frame instead of an HTTP status. Anthropic streams retain their event-shaped error frame.
 
 Common stable error codes:
 
 | Status | `code` | Trigger |
 |---|---|---|
-| `400` | `invalid_object`, `unknown_field`, `invalid_field`, `invalid_json`, `invalid_messages`, `invalid_message`, `invalid_revision`, `invalid_input`, `empty_messages`, `invalid_output`, `invalid_archive` | Request body or message validation |
-| `400` | `invalid_stream`, `invalid_stream_options`, `unsupported_candidates`, `conflicting_tokens`, `invalid_output_budget`, `invalid_sampling` | Generation request validation |
+| `400` | `invalid_object`, `unknown_field`, `invalid_field`, `invalid_json`, `invalid_messages`, `invalid_message`, `invalid_revision`, `invalid_input`, `empty_messages`, `invalid_output`, `invalid_archive`, `invalid_request_error` | Request body or message validation |
+| `400` | `invalid_stream`, `invalid_stream_options`, `model_adapter`, `conflicting_tokens`, `invalid_sampling`, `invalid_reasoning_effort` | Generation request validation |
 | `400` | `invalid_content`, `invalid_role`, `invalid_image`, `invalid_thinking`, `unsupported_content`, `unsupported_thinking`, `invalid_tools`, `invalid_tool_choice` | Anthropic request validation |
 | `400` | `invalid_provider`, `invalid_filter`, `invalid_paths`, `model_cursor`, `invalid_limit`, `invalid_cache_action`, `invalid_path`, `invalid_filename` | Domain and query validation |
 | `400` | `invalid_scopes`, `invalid_key`, `invalid_expiry`, `invalid_authentication`, `invalid_force` | Auth and admin validation |
@@ -417,7 +423,7 @@ model is not loaded. `GET /api/models/{id}/logs` returns buffered engine logs.
 `topP` (greater than 0 and at most 1), `topK` (0 to 1024), `presencePenalty` and `frequencyPenalty` (-2 to 2),
 `repetitionPenalty` (greater than 0 and at most 10), `seed` (non-negative integer),
 `tools` (function tools only, `{type:"function",function:{name≤256,description,parameters,strict}}`),
-`toolChoice`, `parallelToolCalls` (boolean), `responseFormat`, `reasoningFormat`, `reasoningEffort`, `enableVision`, `enableMtp`,
+`stop` (a non-empty string or up to 16 non-empty strings), `toolChoice`, `parallelToolCalls` (boolean), `responseFormat`, `reasoningEffort`, `enableVision`, `enableMtp`,
 `mtpMaxDraftTokens` (1 to 7), `prefixCache`. When sampling with `temperature > 0` and `topP < 1`, use
 `topK > 0`. Invalid sampling parameters return `400 invalid_sampling`.
 
@@ -657,7 +663,7 @@ generations verify that every referenced media item exists.
 ## 6. The `/v1` compatibility layer
 
 `/v1` serves OpenAI, Anthropic and Jev clients directly. `/v1/messages` is always Anthropic; `/v1/models` and
-`/v1/models/{id}` return the Anthropic shape when the request carries an `Anthropic-Version` or `X-Api-Key`
+`/v1/models/{id}` return the Anthropic shape when the request carries an `Anthropic-Version`
 header, and the OpenAI shape otherwise. `/v1/chat/completions` is always OpenAI. There is no
 `/v1/messages/count_tokens` endpoint and no service-advertisement root; unknown `/v1` paths return
 `404 not_found`.
@@ -686,34 +692,33 @@ If multiple models have the same name, requesting that name returns HTTP 409. As
 
 ### 6.2 `POST /v1/chat/completions`
 
-Accepted fields: `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`,
-`temperature`, `top_p`, `top_k`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `seed`,
-`tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_effort`, `reasoning_format`, `n`,
-`enable_mtp`, `mtp_max_draft_tokens`, `enable_vision`. Unknown fields
-return `400 unknown_field`.
+Accepted fields include `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`,
+`temperature`, `top_p`, `top_k`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `seed`, `stop`,
+`tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_effort`, `n`, `logprobs`,
+`top_logprobs`, `logit_bias`, and `modalities`. Unknown client fields are ignored for forward compatibility.
+All optional fields accept `null` as omission. Use `/api/models/{id}/generate` for runtime controls
+such as MTP and vision. They have no effect on this endpoint.
 
 | Field | Constraint |
 |---|---|
 | `model` | Registered model name or alias |
-| `messages` | Validated as in 1.2 |
-| `n` | Only `1`; otherwise `400 unsupported_candidates` |
-| `max_tokens`, `max_completion_tokens` | Integer ≥1; both together return `400 conflicting_tokens` |
+| `messages` | A non-empty array as in 1.2. The server accepts `name` but does not send it to the model. |
+| `n` | Only `1` or `null`. Other values return `400 invalid_request_error`. |
+| `max_tokens`, `max_completion_tokens` | Integer ≥1; `null` is omission; both non-null together return `400 conflicting_tokens` |
 | `temperature` | 0 to 10 |
 | `top_p` | Greater than 0 and at most 1 |
 | `top_k` | Integer 0 to 1024. Use a positive value when sampling with `top_p < 1`. |
 | `seed` | Non-negative integer |
 | `presence_penalty`, `frequency_penalty` | -2 to 2 |
 | `repetition_penalty` | Greater than 0 and at most 10 |
-| `enable_mtp`, `enable_vision` | Boolean. Model and service settings can disable drafting. |
-| `mtp_max_draft_tokens` | Integer 1 to 7 |
-| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `null`. The internal value `on` returns `400 invalid_reasoning_effort`. |
-| `tools`, `tool_choice`, `response_format`, `reasoning_format` | Mapped to the native options |
-| `parallel_tool_calls` | Set to `false` to allow at most one tool call in a response. Omit to use the model template default. |
-| `stream_options.include_usage` | Boolean; otherwise `400 invalid_stream_options` |
-
-When the engine provides timings, `mfq_metrics` includes prefill and decode rates, first-token latency,
-and available MTP counters. Streaming responses include these metrics in the usage chunk when
-`stream_options.include_usage` is true.
+| `stop` | A non-empty string or up to 16 non-empty strings. Matching text is excluded from the answer. |
+| `tools` | Up to 128 function tools. Optional `description`, `parameters` and `strict` may be `null`. |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `null`. The internal value `on` returns `400 invalid_reasoning_effort`. |
+| `logprobs` | `false` or `null` is accepted; `true` returns `400 invalid_request_error` |
+| `top_logprobs` | Must be `null` or omitted |
+| `logit_bias` | `null`, `{}`, or omitted is accepted; non-empty values return `400 invalid_request_error` |
+| `modalities` | Omitted, `null`, or `["text"]`; other values return `400 invalid_request_error` |
+| `stream_options.include_usage` | Boolean; `null` is omission; otherwise `400 invalid_stream_options` |
 
 The loaded model advertises its levels in `runtime.thinking.levels`. Omitting `reasoning_effort`
 or sending `null` uses `runtime.thinking.default_level`. Use `none` to disable thinking.
@@ -721,15 +726,11 @@ Models with only `none` and `on` map all other valid efforts to `on`. An empty l
 has no thinking mode and accepts only omission, `null` or `none`. Unsupported model levels return
 `400 unsupported_reasoning_effort`.
 
-The `X-TyloInfer-Output-Budget` header overrides the output limit: `default` (no limit) or an integer
-1..2147483647; an invalid value returns `400 invalid_output_budget`. It replaces `max_tokens`/
-`max_completion_tokens`.
-
 **Video input.** Check the loaded model’s `video_available` flag before sending a video in a user message.
 CUDA Qwen4 and Qwen4 Exp allow multiple videos, images and text in any order when
 `model_capabilities.features.interleaved_vision` is true. You can send them together or add new
 attachments on later turns. MiniCPM-o 4.5 allows a single video with text across the entire conversation.
-This endpoint accepts the SGLang `video_url` extension.
+This endpoint accepts the SGLang `video_url` extension. A part with `video_url: null` is skipped.
 Replace the model alias and base64 payload below with your own values.
 
 ```json
@@ -743,14 +744,8 @@ Replace the model alias and base64 payload below with your own values.
 }
 ```
 
-- The request body limit is 8 MiB. Only inline data URLs are accepted. For larger videos upload the bytes
-  once with `POST /api/media` and use `{"type":"video","mediaId":"<id>"}` in place of the video URL.
-  The complete history is limited to 64 media items and 512 MiB of original media. Repeated references
-  count each time. The 512 MiB decoded limit applies to the media decoded in one attempt.
-- Without a session header, send the full conversation on every turn. For persistent history create a session
-  with `POST /api/sessions` and send `X-TyloInfer-Session-Id: <id>` on every chat request. Send only
-  new messages, including just the text question on a follow-up. This TyloInfer extension requires
-  both `generate` and `sessions` scopes. Uploading requires `media`.
+- The request body limit is 8 MiB and `/v1` accepts inline data URLs only. For stored files and
+  persistent history, use `/api/sessions/{id}/generate`.
 - Video cannot be combined with separate audio or document attachments. When the server knows that the
   loaded model rejects a combination, it rejects the turn before saving it. An execution error or cancellation
   after the input is committed keeps that input. Rewind to remove it before sending a replacement.
@@ -758,22 +753,26 @@ Replace the model alias and base64 payload below with your own values.
   Qwen4 samples uniformly at a target of two frames per second, with 4–768 frames limited by the
   source length. A video needs at least two source frames. An unpaired last frame is repeated.
   MiniCPM samples about once per second from the start and stops at 64 frames.
-- In a Qwen4 session, a matching KV prefix lets the server skip decoding earlier videos. If the
+- In a native Qwen4 session, a matching KV prefix lets the server skip decoding earlier videos. If the
   prefix is missing or incomplete, the server retries with the original media before streaming any
   output. The full history must then fit the decoded limit.
 
-Streaming responses are plain SSE data frames (no event line). Each chunk:
+The following example shows the first SSE frame with usage reporting enabled.
 
 ```text
-data: {"id":"chatcmpl-<uuid>","created":<unix seconds>,"model":"<registered name>",
-       "object":"chat.completion.chunk",
-       "choices":[{"index":0,"delta":{...},"finish_reason":null}]}
+data: {"id":"chatcmpl-<uuid>","created":1750000000,"model":"qwen4","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Hi"},"logprobs":null,"finish_reason":null}],"usage":null}
 
 ```
 
-`delta` carries `content`, `reasoning_content`, and/or `tool_calls` increments. The final chunk has an empty
-`delta` and the `finish_reason`; with `stream_options.include_usage` one extra chunk with an empty `choices`
-array and a `usage` block follows; the stream ends with `data: [DONE]`.
+The first chunk carries `delta.role: "assistant"` and may also contain output. All choices have
+`logprobs: null`. Deltas may include `content`, `reasoning_content`, and `tool_calls`. The final choice
+has an empty `delta` and a `finish_reason`. With `stream_options.include_usage: true`, ordinary chunks have
+`usage: null` and an extra chunk with `choices: []` reports usage before `data: [DONE]`.
+
+Group tool fragments by `index`. Keep the ID and concatenate function name and argument fragments.
+Only execute calls after `finish_reason: "tool_calls"` and a successful stream end. Discard fragments
+on `length`, cancellation or error. After streaming starts, errors use a plain `data: {"error": ...}`
+frame and end the stream without `[DONE]`.
 
 Non-streaming response:
 
@@ -781,13 +780,14 @@ Non-streaming response:
 {"id": "chatcmpl-<uuid>", "created": 1750000000, "model": "Qwen4-35B-A3B-Q8_0",
  "object": "chat.completion",
  "choices": [{"index": 0,
-              "message": {"role": "assistant", "content": "..."},
+              "message": {"role": "assistant", "content": "...", "refusal": null},
+              "logprobs": null,
               "finish_reason": "stop"}],
  "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
 ```
 
 `message` additionally carries `reasoning_content` and `tool_calls[]` (`{id, type: "function",
-function: {name, arguments}}`) when the model produces them.
+function: {name, arguments}}`) when the model produces them. For a tool-only response, `content` is `null`.
 
 ### 6.3 `POST /v1/messages`
 
@@ -863,7 +863,5 @@ references and returns one JSON response. The JSON limit is 16 MiB.
 
 ### 6.5 Error envelopes
 
-`/v1` errors use the envelopes in 1.3. For OpenAI-shaped requests the error object is
-`{"error": {"code", "message", "type", "param": null}}`; for Anthropic-shaped requests it is
-`{"type": "error", "error": {"type", "message"}}` with the status mapping in 1.3. When a stream has already
-started, the error object is sent as an SSE `error` event frame instead of an HTTP status.
+See [error envelopes](#13-error-envelopes) for HTTP errors and streaming errors.
+OpenAI validation errors identify the offending field in `error.param` when available.

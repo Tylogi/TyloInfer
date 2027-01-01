@@ -72,8 +72,6 @@ void ChatStream::parse(const std::string& generated, bool partial, const std::st
     auto parsed = chat::common_chat_parse(generated, partial, plan_->params);
     if (chat::message_empty(parsed))
         return;
-    if (partial)
-        parsed.tool_calls.clear();
     chat::set_tool_call_ids(parsed, previous_, request_id);
     auto diffs = chat::compute_diffs(previous_, parsed);
     if (output.diffs.empty())
@@ -84,7 +82,9 @@ void ChatStream::parse(const std::string& generated, bool partial, const std::st
     previous_ = std::move(parsed);
     result.text = previous_.content;
     result.reasoning_text = previous_.reasoning_content;
-    result.tool_calls = previous_.tool_calls;
+    // Fragments can stream immediately, but only a finished call may be executed.
+    if (!partial)
+        result.tool_calls = previous_.tool_calls;
 }
 
 } // namespace tyloi::text

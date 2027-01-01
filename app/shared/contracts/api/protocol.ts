@@ -34,7 +34,7 @@ export interface MessagePart {
 }
 
 export interface Message {
-  role: 'system' | 'user' | 'assistant' | 'tool';
+  role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
   content: string | MessagePart[] | null;
   name?: string;
   tool_call_id?: string;
@@ -80,7 +80,7 @@ export interface GenerationOptions extends GenerationDefaults {
   toolChoice?: string | Record<string, unknown>;
   parallelToolCalls?: boolean;
   responseFormat?: Record<string, unknown>;
-  reasoningFormat?: string;
+  stop?: string[];
   sessionId?: string;
   enableVision?: boolean;
   enableMtp?: boolean;

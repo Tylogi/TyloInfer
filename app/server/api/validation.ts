@@ -1,4 +1,5 @@
 import { ServerError } from '../../shared/inference/errors.ts';
+import { toolSchemas } from '../../shared/inference/model-output.ts';
 import type { GenerationOptions, Message } from '../../shared/inference/types.ts';
 import { messageParts, messages as validateMessages } from '../sessions/validation.ts';
 
@@ -9,7 +10,7 @@ export function object(value: unknown, allowed?: readonly string[]) {
   if (allowed)
     for (const key of Object.keys(result)) {
       if (!allowed.includes(key))
-        throw new ServerError(400, 'unknown_field', `Unknown field: ${key}`);
+        throw new ServerError(400, 'unknown_field', `Unknown field: ${key}`, key);
     }
   return result;
 }
@@ -20,6 +21,7 @@ export function string(value: unknown, name: string, max = 4096) {
       400,
       'invalid_field',
       `${name} must be a non-empty string of at most ${max} characters`,
+      name,
     );
   return value;
 }
@@ -31,13 +33,24 @@ export function integer(
   max = Number.MAX_SAFE_INTEGER,
 ): number {
   if (!Number.isSafeInteger(value) || Number(value) < min || Number(value) > max)
-    throw new ServerError(400, 'invalid_field', `${name} must be an integer from ${min} to ${max}`);
+    throw new ServerError(
+      400,
+      'invalid_field',
+      `${name} must be an integer from ${min} to ${max}`,
+      name,
+    );
   return Number(value);
 }
 
-export function messages(value: unknown): Message[] {
-  validateMessages(value);
-  return value;
+export function messages(value: unknown, options: { allowMediaId?: boolean } = {}): Message[] {
+  try {
+    validateMessages(value, options);
+    return value;
+  } catch (error) {
+    if (error instanceof ServerError)
+      throw new ServerError(error.status, error.code, error.message, 'messages');
+    throw error;
+  }
 }
 
 export function decision(value: unknown) {
@@ -98,16 +111,34 @@ const OPTIONS = [
   'toolChoice',
   'parallelToolCalls',
   'responseFormat',
-  'reasoningFormat',
   'reasoningEffort',
+  'stop',
   'enableVision',
   'enableMtp',
   'mtpMaxDraftTokens',
   'prefixCache',
 ] as const;
 
-export function generationOptions(value: unknown): GenerationOptions {
-  const input = value === undefined ? {} : object(value, OPTIONS);
+export function generationOptions(
+  value: unknown,
+  names: Record<string, string> = {},
+): GenerationOptions {
+  const input = value === undefined ? {} : { ...object(value, OPTIONS) };
+  for (const key of Object.keys(input)) if (input[key] === null) delete input[key];
+  if (input.stop !== undefined) {
+    if (typeof input.stop === 'string') input.stop = [input.stop];
+    if (
+      !Array.isArray(input.stop) ||
+      input.stop.length > 16 ||
+      input.stop.some((stop) => typeof stop !== 'string' || stop.length === 0)
+    )
+      throw new ServerError(
+        400,
+        'invalid_field',
+        'stop must be a string or an array of at most 16 non-empty strings',
+        'stop',
+      );
+  }
   for (const [field, min, max] of [
     ['maxTokens', 1, 2147483647],
     ['topK', 0, 1024],
@@ -122,7 +153,8 @@ export function generationOptions(value: unknown): GenerationOptions {
       throw new ServerError(
         400,
         'invalid_sampling',
-        `${field} must be an integer from ${min} to ${max}`,
+        `${names[field] ?? field} must be an integer from ${min} to ${max}`,
+        names[field] ?? field,
       );
   }
   for (const [field, min, max, exclusive] of [
@@ -140,7 +172,8 @@ export function generationOptions(value: unknown): GenerationOptions {
       throw new ServerError(
         400,
         'invalid_sampling',
-        `${field} must be in ${exclusive ? '(' : '['}${min}, ${max}]`,
+        `${names[field] ?? field} must be in ${exclusive ? '(' : '['}${min}, ${max}]`,
+        names[field] ?? field,
       );
   }
   if (Number(input.temperature) > 0 && input.topK === 0 && Number(input.topP) < 1)
@@ -148,6 +181,7 @@ export function generationOptions(value: unknown): GenerationOptions {
       400,
       'invalid_sampling',
       'Sampling with topP below 1 requires topK above 0',
+      names.topK ?? 'topK',
     );
   if (input.systemPrompt !== undefined && typeof input.systemPrompt !== 'string')
     throw new ServerError(400, 'invalid_field', 'systemPrompt must be text');
@@ -159,25 +193,29 @@ export function generationOptions(value: unknown): GenerationOptions {
     'parallelToolCalls',
   ])
     if (input[field] !== undefined && typeof input[field] !== 'boolean')
-      throw new ServerError(400, 'invalid_field', `${field} must be boolean`);
-  if (input.tools !== undefined && !Array.isArray(input.tools))
-    throw new ServerError(400, 'invalid_tools', 'tools must be an array');
-  if (Array.isArray(input.tools))
-    for (const tool of input.tools) {
-      const definition = object(tool, ['type', 'function']);
-      if (definition.type !== 'function')
-        throw new ServerError(400, 'invalid_tools', 'Only function tools are supported');
-      const fn = object(definition.function, ['name', 'description', 'parameters', 'strict']);
-      string(fn.name, 'tool name', 256);
-      if (fn.parameters !== undefined) object(fn.parameters);
-    }
-  if (input.responseFormat !== undefined) object(input.responseFormat);
+      throw new ServerError(
+        400,
+        'invalid_field',
+        `${names[field] ?? field} must be boolean`,
+        names[field] ?? field,
+      );
+  if (
+    input.tools !== undefined ||
+    input.toolChoice !== undefined ||
+    input.responseFormat !== undefined
+  )
+    toolSchemas(input);
   const effort = input.reasoningEffort;
   if (
     effort !== undefined &&
     (typeof effort !== 'string' ||
       !['none', 'on', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort))
   )
-    throw new ServerError(400, 'invalid_reasoning_effort', 'Invalid reasoning effort');
+    throw new ServerError(
+      400,
+      'invalid_reasoning_effort',
+      'Invalid reasoning effort',
+      'reasoning_effort',
+    );
   return input;
 }

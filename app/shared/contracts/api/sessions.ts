@@ -13,7 +13,7 @@ export type SessionState =
   | 'error'
   | 'closed';
 
-export type MessageRole = 'system' | 'user' | 'assistant' | 'tool';
+export type MessageRole = ProtocolMessage['role'];
 
 export type ContentPart =
   | { type: 'text'; text: string }

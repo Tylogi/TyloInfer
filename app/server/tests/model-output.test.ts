@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { modelOutput, outputDialect } from '../../shared/inference/model-output.ts';
+import { modelOutput, outputDialect, ToolCallBatch } from '../../shared/inference/model-output.ts';
 import type { GenerationEvent } from '../../shared/inference/types.ts';
 
 const tools = [
@@ -21,6 +21,12 @@ const complete: GenerationEvent = {
   metrics: { elapsed: 4 },
 };
 const delta = (content: string): GenerationEvent => ({ event: 'delta', delta: { content } });
+
+function collect(events: GenerationEvent[], reason = 'tool_calls') {
+  const batch = new ToolCallBatch();
+  for (const event of events) batch.append(event.delta);
+  return batch.finish(reason).map(({ call }) => call);
+}
 
 void test('native output stays visible before any reasoning tag and after empty thinking', async () => {
   for (const dialect of ['qwen', 'glm'] as const) {
@@ -103,19 +109,21 @@ for (const [architecture, markup] of Object.entries({
         events.push(...(await prepared.transform(delta(char))));
       assert.equal(events.map((e) => e.delta?.reasoning_content).join(''), '想');
       assert.equal(events.map((e) => e.delta?.content).join(''), 'ok!');
-      assert.ok(events.every((e) => !e.delta?.tool_calls));
-      const [calls, done] = await prepared.transform(complete);
-      assert.deepEqual(done, { ...complete, finish_reason: 'tool_calls' });
-      assert.ok(calls);
-      const callsList = calls.delta!.tool_calls!;
+      const fragments = events.flatMap((e) => e.delta?.tool_calls ?? []);
       assert.deepEqual(
-        callsList.map((call) => call.index),
-        [0, 1],
+        fragments.map((call) => call.index),
+        [0, 0, 1, 1],
       );
+      assert.equal(fragments[0]?.function?.name, 'write');
+      assert.ok(fragments[1]?.function?.arguments);
+      assert.deepEqual(await prepared.transform(complete), [
+        { ...complete, finish_reason: 'tool_calls' },
+      ]);
+      const callsList = collect(events);
       assert.notEqual(callsList[0]?.id, callsList[1]?.id);
       for (const call of callsList) {
         assert.equal(call.function?.name, 'write');
-        assert.deepEqual(JSON.parse(call.function.arguments!), { title: '1', count: 3 });
+        assert.deepEqual(JSON.parse(call.function.arguments), { title: '1', count: 3 });
       }
     },
   );
@@ -154,10 +162,10 @@ void test('reasoning markers in tool parameters survive chunk boundaries and par
       out.push(...(await parser.transform(complete)));
       assert.equal(out.map((e) => e.delta?.reasoning_content).join(''), 'plan');
       assert.equal(out.map((e) => e.delta?.content).join(''), 'visible');
-      const batch = out.flatMap((e) => e.delta?.tool_calls ?? []);
+      const batch = collect(out);
       assert.equal(batch.length, dialect === 'dsml' ? 4 : 2);
       for (const call of batch) {
-        const args = JSON.parse(call.function!.arguments!) as { title?: unknown };
+        const args = JSON.parse(call.function.arguments) as { title?: unknown };
         assert.equal(args.title, title);
       }
     }
@@ -167,10 +175,10 @@ void test('reasoning markers in tool parameters survive chunk boundaries and par
 void test('XML string literals and large integer arguments survive streaming', async () => {
   const { transform } = modelOutput('qwen', { tools, reasoningEffort: 'none' });
   const title = 'a</parameter>b</tool_call>c';
-  await transform(
+  const [out] = await transform(
     delta(qwen.replace('>1<', '>' + title + '<').replace('>3<', '>9007199254740993<')),
   );
-  const [out] = await transform(complete);
+  await transform(complete);
   assert.equal(
     out?.delta?.tool_calls?.[0]?.function?.arguments,
     '{"title":"' + title + '","count":9007199254740993}',
@@ -205,7 +213,10 @@ void test('interrupted tool batches never turn cancellation or token limits into
       for (const suffix of ['', call.slice(0, -1)]) {
         const { transform } = modelOutput(dialect, { tools, reasoningEffort: 'none' });
         const terminal = { ...complete, finish_reason };
-        assert.deepEqual(await transform(delta('before' + call + suffix)), [delta('before')]);
+        const sent = await transform(delta('before' + call + suffix));
+        assert.equal(sent[0]?.delta?.content, 'before');
+        assert.ok(sent[0]?.delta?.tool_calls?.length);
+        assert.deepEqual(collect(sent, finish_reason), []);
         assert.deepEqual(await transform(terminal), [terminal]);
       }
     }
@@ -304,11 +315,12 @@ void test('streaming tool values keep indentation, empty lines and trailing spac
     ] as const) {
       for (const parts of [[wire], [...wire]]) {
         const parser = modelOutput(dialect, { tools, reasoningEffort: 'none' });
-        for (const part of parts) await parser.transform(delta(part));
-        const events = await parser.transform(complete);
-        const call = events[0]?.delta?.tool_calls?.[0];
+        const events: GenerationEvent[] = [];
+        for (const part of parts) events.push(...(await parser.transform(delta(part))));
+        events.push(...(await parser.transform(complete)));
+        const [call] = collect(events);
         assert.equal(call?.function?.name, 'write');
-        const args = JSON.parse(call.function.arguments!) as {
+        const args = JSON.parse(call.function.arguments) as {
           title?: unknown;
           count?: unknown;
         };
@@ -361,11 +373,32 @@ void test('a truncated DSML value cannot absorb another call or parameter', asyn
   }
 });
 
-void test('invalid tool definitions, unknown tools and incomplete arguments fail closed', async () => {
-  assert.throws(() => modelOutput('glm', { tools: [{ function: { name: 'bad name' } }] }), {
-    status: 422,
+void test('function names and descriptions use the HTTP validation limits', () => {
+  const name = '01 tool+新'.padEnd(256, 'x');
+  modelOutput('glm', {
+    tools: [
+      {
+        type: 'function',
+        function: { name, description: 'x'.repeat(8193), parameters: null, strict: null },
+      },
+      { type: 'function', function: { name: 'another', description: null } },
+    ],
   });
-  assert.throws(() => modelOutput('glm', { responseFormat: { type: 'bogus' } }), { status: 422 });
+  for (const invalid of [' ', name + 'x', 'bad\0name'])
+    assert.throws(
+      () => modelOutput('glm', { tools: [{ type: 'function', function: { name: invalid } }] }),
+      {
+        status: 400,
+        param: 'tools[0].function.name',
+      },
+    );
+});
+
+void test('invalid tool definitions, unknown tools and incomplete arguments fail closed', async () => {
+  assert.throws(() => modelOutput('glm', { responseFormat: { type: 'bogus' } }), {
+    status: 400,
+    param: 'response_format',
+  });
   for (const bad of [
     qwen.replace('write', 'unknown'),
     qwen.replace('count', 'title'),
@@ -383,7 +416,7 @@ void test('invalid tool definitions, unknown tools and incomplete arguments fail
         await transform(delta(bad));
         await transform(complete);
       },
-      { status: 422 },
+      { status: 502 },
     );
   }
 });

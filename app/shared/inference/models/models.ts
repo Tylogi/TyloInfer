@@ -303,8 +303,9 @@ export class Models {
     const exact = scope === 'internal' ? this.record(selector) : undefined;
     const record = exact ?? this.publicCatalog().get(selector);
     if (record === null)
-      throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias');
-    if (!record) throw new ServerError(404, 'model_not_found', `Unknown model: ${selector}`);
+      throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias', 'model');
+    if (!record)
+      throw new ServerError(404, 'model_not_found', `Unknown model: ${selector}`, 'model');
     if (secondaryShard(record))
       throw new ServerError(422, 'model_component', 'Load the main checkpoint for this TQ shard');
     return this.object(record);

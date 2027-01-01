@@ -21,9 +21,6 @@ interface UsageMetrics {
   promptTokens: number;
   completionTokens: number;
   cachedTokens: number;
-  prefillTps?: number;
-  decodeTps?: number;
-  ttftMs?: number;
 }
 
 interface Options {
@@ -206,18 +203,10 @@ async function* readSse(response: Response): AsyncGenerator<{ event: string; dat
 function extractUsage(payload: Record<string, unknown>): UsageMetrics {
   const usage = isRecord(payload.usage) ? payload.usage : {};
   const details = isRecord(usage.prompt_tokens_details) ? usage.prompt_tokens_details : {};
-  const metrics = isRecord(payload.metrics) ? payload.metrics : {};
   return {
-    promptTokens: asNumber(usage.prompt_tokens) ?? asNumber(usage.input_tokens) ?? 0,
-    completionTokens: asNumber(usage.completion_tokens) ?? asNumber(usage.output_tokens) ?? 0,
-    cachedTokens:
-      asNumber(details.cached_tokens) ??
-      asNumber(metrics.cached_tokens) ??
-      asNumber(usage.cache_read_input_tokens) ??
-      0,
-    prefillTps: asNumber(metrics.prefill_tps),
-    decodeTps: asNumber(metrics.decode_tps) ?? asNumber(metrics.generation_tps),
-    ttftMs: asNumber(metrics.ttft_ms),
+    promptTokens: asNumber(usage.prompt_tokens) ?? 0,
+    completionTokens: asNumber(usage.completion_tokens) ?? 0,
+    cachedTokens: asNumber(details.cached_tokens) ?? 0,
   };
 }
 
@@ -233,7 +222,8 @@ async function runOpenAiStream(
   });
   let text = '';
   let ttftMs = 0;
-  let lastUsage: UsageMetrics = { promptTokens: 0, completionTokens: 0, cachedTokens: 0 };
+  let lastUsage: UsageMetrics | undefined;
+  let firstChunk = true;
   let sawDone = false;
 
   for await (const { data } of readSse(response)) {
@@ -242,21 +232,32 @@ async function runOpenAiStream(
       break;
     }
     const parsed: unknown = JSON.parse(data);
-    if (!isRecord(parsed)) continue;
-    if ('error' in parsed) throw new Error(`Stream error: ${JSON.stringify(parsed.error)}`);
-    if (isRecord(parsed.usage) || isRecord(parsed.metrics)) lastUsage = extractUsage(parsed);
-    const choices: unknown[] = Array.isArray(parsed.choices) ? parsed.choices : [];
-    const first = choices[0];
-    if (isRecord(first) && isRecord(first.delta)) {
-      const piece =
-        (typeof first.delta.content === 'string' ? first.delta.content : '') +
-        (typeof first.delta.reasoning_content === 'string' ? first.delta.reasoning_content : '');
-      if (piece) {
-        if (ttftMs === 0) ttftMs = performance.now() - started;
-        text += piece;
-      }
+    if (!isRecord(parsed) || !Array.isArray(parsed.choices) || lastUsage)
+      throw new Error(`Unexpected stream chunk: ${data}`);
+    if (!parsed.choices.length && isRecord(parsed.usage)) {
+      lastUsage = extractUsage(parsed);
+      continue;
+    }
+    const first: unknown = parsed.choices[0];
+    if (
+      !isRecord(first) ||
+      !isRecord(first.delta) ||
+      first.logprobs !== null ||
+      parsed.usage !== null
+    )
+      throw new Error(`Invalid OpenAI delta: ${data}`);
+    if (firstChunk && first.delta.role !== 'assistant')
+      throw new Error('First delta is missing role=assistant');
+    firstChunk = false;
+    const piece =
+      (typeof first.delta.content === 'string' ? first.delta.content : '') +
+      (typeof first.delta.reasoning_content === 'string' ? first.delta.reasoning_content : '');
+    if (piece) {
+      if (ttftMs === 0) ttftMs = performance.now() - started;
+      text += piece;
     }
   }
+  if (!lastUsage) throw new Error('SSE stream ended without usage');
   if (!sawDone) throw new Error('SSE stream ended without [DONE]');
   if (!text.trim()) throw new Error('Streaming completion returned empty text');
   const wallMs = performance.now() - started;
@@ -264,7 +265,7 @@ async function runOpenAiStream(
     text,
     usage: lastUsage,
     wallMs,
-    ttftMs: lastUsage.ttftMs ?? (ttftMs || wallMs),
+    ttftMs: ttftMs || wallMs,
   };
 }
 
@@ -353,6 +354,19 @@ async function main(): Promise<void> {
         ? publicModels.data.some((item) => isRecord(item) && item.id === target!.name)
         : false;
       if (!listed) throw new Error(`Model '${target.name}' missing from /v1/models`);
+      const anthropicModels = await api.json('/v1/models', undefined, {
+        'anthropic-version': '2023-06-01',
+      });
+      const anthropicItems: unknown[] = Array.isArray(anthropicModels.data)
+        ? anthropicModels.data
+        : [];
+      const anthropicItem = anthropicItems[0];
+      if (
+        anthropicItem !== undefined &&
+        (!isRecord(anthropicItem) || anthropicItem.type !== 'model')
+      ) {
+        throw new Error('Anthropic /v1/models response is missing type=model');
+      }
 
       const caps = await api.json(`/api/models/${encodeURIComponent(target.id)}/capabilities`);
       supportsVision = caps.image_input === true;
@@ -372,8 +386,19 @@ async function main(): Promise<void> {
         model: modelName,
         stream: false,
         temperature: 0,
-        max_tokens: options.maxTokens,
+        max_tokens: null,
+        max_completion_tokens: options.maxTokens,
+        top_k: null,
+        repetition_penalty: null,
+        stop: ['<never>'],
+        tools: null,
+        logprobs: false,
+        logit_bias: {},
+        modalities: ['text'],
+        user: 'smoke',
         messages: [
+          { role: 'developer', content: 'Answer briefly.' },
+          { role: 'assistant', tool_calls: null },
           {
             role: 'user',
             content: 'Reply in one short sentence: why are contiguous memory reads fast?',
@@ -382,16 +407,21 @@ async function main(): Promise<void> {
       });
       const choices: unknown[] = Array.isArray(reply.choices) ? reply.choices : [];
       const first = choices[0];
-      const msg = isRecord(first) && isRecord(first.message) ? first.message : {};
+      if (
+        !isRecord(first) ||
+        first.logprobs !== null ||
+        !isRecord(first.message) ||
+        first.message.refusal !== null
+      )
+        throw new Error('Expected logprobs=null and message.refusal=null');
+      const msg = first.message;
       const text =
         (typeof msg.content === 'string' ? msg.content : '') +
         (typeof msg.reasoning_content === 'string' ? msg.reasoning_content : '');
       if (!text.trim()) throw new Error('Completion returned empty message');
       const usage = extractUsage(reply);
       const wallMs = performance.now() - started;
-      const tps =
-        usage.decodeTps ??
-        (usage.completionTokens > 0 ? (usage.completionTokens / wallMs) * 1000 : 0);
+      const tps = usage.completionTokens > 0 ? (usage.completionTokens / wallMs) * 1000 : 0;
       return {
         summary: `${usage.completionTokens} tok, ${tps.toFixed(1)} tok/s`,
         metrics: {
@@ -411,8 +441,7 @@ async function main(): Promise<void> {
       });
       const decodeMs = Math.max(1, res.wallMs - res.ttftMs);
       const tps =
-        res.usage.decodeTps ??
-        (res.usage.completionTokens > 0 ? (res.usage.completionTokens / decodeMs) * 1000 : 0);
+        res.usage.completionTokens > 0 ? (res.usage.completionTokens / decodeMs) * 1000 : 0;
       return {
         summary: `TTFT ${Math.round(res.ttftMs)} ms, ${res.usage.completionTokens} tok, ${tps.toFixed(1)} tok/s`,
         metrics: {
@@ -431,6 +460,7 @@ async function main(): Promise<void> {
           stream: true,
           temperature: 0,
           max_tokens: options.maxTokens,
+          thinking: { type: 'disabled' },
           messages: [{ role: 'user', content: 'Say hello in five words or fewer.' }],
         },
         { 'anthropic-version': '2023-06-01' },
@@ -455,18 +485,24 @@ async function main(): Promise<void> {
 
     if (options.prefixMin > 0) {
       await runCheck('prefix_reuse', async () => {
-        const sharedPrefix = PREFIX_PARAGRAPH.repeat(12);
-        await runOpenAiStream(api, {
+        const prompt = {
+          role: 'user',
+          content: PREFIX_PARAGRAPH.repeat(12) + '\nSummarize in one sentence.',
+        };
+        const request = {
           model: modelName,
           temperature: 0,
           max_tokens: 16,
-          messages: [{ role: 'user', content: `${sharedPrefix}\nSummarize in one sentence.` }],
-        });
+          reasoning_effort: 'none',
+        };
+        const first = await runOpenAiStream(api, { ...request, messages: [prompt] });
         const second = await runOpenAiStream(api, {
-          model: modelName,
-          temperature: 0,
-          max_tokens: 16,
-          messages: [{ role: 'user', content: `${sharedPrefix}\nName two key concepts.` }],
+          ...request,
+          messages: [
+            prompt,
+            { role: 'assistant', content: first.text },
+            { role: 'user', content: 'Name two key concepts.' },
+          ],
         });
         if (second.usage.cachedTokens < options.prefixMin) {
           throw new Error(

@@ -25,7 +25,12 @@ function json(value: unknown, field: string): string {
   try {
     return JSON.stringify(value) ?? '';
   } catch {
-    throw new ServerError(400, 'invalid_request_error', `${field} must be JSON serializable`);
+    throw new ServerError(
+      400,
+      'invalid_request_error',
+      `${field} must be JSON serializable`,
+      field,
+    );
   }
 }
 
@@ -54,9 +59,13 @@ function chatMessage(message: Message): ChatMessage {
 function responseSchema(value: Record<string, unknown> | undefined): string | undefined {
   if (!value || value.type === 'text') return undefined;
   if (value.type === 'json_object') return '{"type":"object"}';
-  if (value.type !== 'json_schema' || !isRecord(value.json_schema))
-    throw new ServerError(422, 'model_adapter', 'Invalid response format');
-  return json(value.json_schema.schema, 'responseFormat.json_schema.schema');
+  if (
+    value.type !== 'json_schema' ||
+    !isRecord(value.json_schema) ||
+    !isRecord(value.json_schema.schema)
+  )
+    throw new ServerError(400, 'model_adapter', 'Invalid response format', 'response_format');
+  return json(value.json_schema.schema, 'response_format.json_schema.schema');
 }
 
 function sampling(options: GenerationOptions) {
@@ -79,7 +88,7 @@ function sampling(options: GenerationOptions) {
     ...(options.mtpMaxDraftTokens === undefined
       ? {}
       : { mtpMaxDraftTokens: options.mtpMaxDraftTokens }),
-    stopSequences: [],
+    stopSequences: options.stop ?? [],
     stopTokenIds: [],
   };
 }
@@ -89,7 +98,7 @@ function toolsJson(options: GenerationOptions): string {
 }
 
 function toolChoiceJson(options: GenerationOptions): string {
-  return options.toolChoice === undefined ? '' : json(options.toolChoice, 'toolChoice');
+  return options.toolChoice === undefined ? '' : json(options.toolChoice, 'tool_choice');
 }
 
 export function generateRequest(
@@ -98,6 +107,7 @@ export function generateRequest(
   messages: Message[],
   options: GenerationOptions,
   media: readonly MediaAttachment[] = [],
+  reasoningFormat?: string,
 ): GenerateRequest {
   const schema = responseSchema(options.responseFormat);
   const chat: ChatInput = {
@@ -107,7 +117,7 @@ export function generateRequest(
     ...(options.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: options.parallelToolCalls }),
-    ...(options.reasoningFormat === undefined ? {} : { reasoningFormat: options.reasoningFormat }),
+    reasoningFormat,
     ...(schema === undefined ? {} : { jsonSchema: schema }),
   };
   return {
@@ -200,8 +210,7 @@ export function generationEvent(value: GenerateEvent): GenerationEvent | undefin
         ? {
             tool_calls: delta.toolCallDeltas.map((call) => ({
               index: call.index,
-              type: 'function' as const,
-              ...(call.id === undefined ? {} : { id: call.id }),
+              ...(call.id === undefined ? {} : { id: call.id, type: 'function' as const }),
               ...(call.name === undefined && call.argumentsDelta === undefined
                 ? {}
                 : {

@@ -71,8 +71,3 @@ The worker uses Jev's own saved context settings, including automatic sizing,
 `maxContextSize` and YaRN. With no context size configured, Jev keeps its native default.
 Configure the primary and Jev context settings in the model load options;
 there is no native inference command-line mode for this configuration.
-
-## Output budget
-
-For `POST /v1/chat/completions`, use the `X-TyloInfer-Output-Budget` header
-with `default` or a token count from 1 to 2147483647. The context limit still applies.

@@ -53,8 +53,15 @@ type ToolResultBody = {
   };
 };
 type RequestStateBody = { request: { state: string } };
-type ErrorBody = { error: { code: string; type?: string; message?: string } };
-type AnthropicModel = { id: string; display_name?: string };
+type ErrorBody = { error: { code: string; type?: string; message?: string; param?: string } };
+type AnthropicModel = {
+  id: string;
+  type: 'model';
+  display_name: string;
+  created_at: string;
+};
+type OpenAiModel = { id: string; object: 'model'; created: number; owned_by: string };
+type OpenAiModelPage = { object: 'list'; data: OpenAiModel[] };
 type AnthropicPage = {
   data: AnthropicModel[];
   first_id: string;
@@ -66,7 +73,12 @@ type AnthropicPage = {
 };
 type OpenAiBody = {
   model: string;
-  choices: [{ message: { content: string; tool_calls: unknown[] } }];
+  choices: [
+    {
+      message: { content: string | null; refusal: string | null; tool_calls?: unknown[] };
+      logprobs: null;
+    },
+  ];
   usage: { total_tokens: number };
 };
 type GenerateBody = { message: { content: string } };
@@ -78,9 +90,14 @@ type AnthropicMessageBody = {
   content: [{ text: string }];
   usage: { output_tokens: number };
 };
-type StreamChunkBody = { model: string };
 type CompletionBody = {
-  choices: [{ finish_reason?: string; message: { content: string; tool_calls?: unknown[] } }];
+  choices: [
+    {
+      finish_reason?: string;
+      logprobs: null;
+      message: { content: string | null; refusal: string | null; tool_calls?: unknown[] };
+    },
+  ];
 };
 type MessagesCompletionBody = {
   stop_reason: string;
@@ -92,10 +109,22 @@ type LimitedGenerateBody = {
   messages: { role: string; tool_calls?: unknown[] }[];
 };
 type ChatChunkBody = {
+  model: string;
+  usage?: { total_tokens: number } | null;
   choices: [
     {
-      delta: { tool_calls?: { index: number; id?: string; function: { arguments: string } }[] };
-      finish_reason?: string;
+      delta: {
+        role?: string;
+        content?: string | null;
+        tool_calls?: {
+          index: number;
+          id?: string;
+          type?: string;
+          function: { name?: string; arguments?: string };
+        }[];
+      };
+      finish_reason?: string | null;
+      logprobs: null;
     },
   ];
 };
@@ -119,6 +148,13 @@ async function readJson<T>(response: Response): Promise<T> {
 
 function parseJson<T>(source: string): T {
   return JSON.parse(source) as T;
+}
+
+function dataFrames(source: string): ChatChunkBody[] {
+  return source
+    .split('\n')
+    .filter((line) => line.startsWith('data: {'))
+    .map((line) => parseJson<ChatChunkBody>(line.slice(6)));
 }
 
 async function fixture(token?: string, existing?: string) {
@@ -508,11 +544,15 @@ void test('public model IDs and pagination use names while native IDs stay stabl
   const native = await readJson<ModelListBody>(await f.call('/api/models'));
   assert.deepEqual([native.models[0]!.id, native.models[1]!.id], [model.id, second.id]);
   assert.match(model.id, /^[a-f0-9]{24}$/);
-  const list = await readJson<AnthropicPage>(await f.call('/v1/models'));
+  const list = await readJson<OpenAiModelPage>(await f.call('/v1/models'));
   assert.deepEqual(
     list.data,
     names.map((id) => ({ id, object: 'model', created: 0, owned_by: 'tyloinfer' })),
   );
+  const openaiWithApiKey = await fetch(f.url + '/v1/models', {
+    headers: { 'x-api-key': 'not-an-anthropic-request' },
+  });
+  assert.equal((await readJson<OpenAiModelPage>(openaiWithApiKey)).object, 'list');
   const anthropic = async (suffix: string) =>
     readJson<AnthropicPage>(
       await fetch(f.url + '/v1/models' + suffix, {
@@ -531,15 +571,24 @@ void test('public model IDs and pagination use names while native IDs stay stabl
 
   await f.models.setAlias('chat', model.id);
   for (const key of ['fixture', 'chat']) {
-    const detail = await readJson<AnthropicModel>(await f.call('/v1/models/' + key));
-    assert.deepEqual(detail, { ...list.data[0], id: key });
+    const detail = await readJson<AnthropicModel>(
+      await fetch(f.url + '/v1/models/' + key, {
+        headers: { 'anthropic-version': '2023-06-01' },
+      }),
+    );
+    assert.deepEqual(detail, {
+      id: key,
+      type: 'model',
+      display_name: key,
+      created_at: '1970-01-01T00:00:00Z',
+    });
   }
   await assert.rejects(f.models.register(path, model.name), { code: 'model_name_conflict' });
   const folder = join(f.directory, 'copies');
   await mkdir(folder);
   await writeFile(join(folder, 'fixture.gguf'), 'GGUFweights');
   await f.models.discover(folder);
-  const publicNames = (await readJson<AnthropicPage>(await f.call('/v1/models'))).data.map(
+  const publicNames = (await readJson<OpenAiModelPage>(await f.call('/v1/models'))).data.map(
     (item: { id: string }) => item.id,
   );
   assert.deepEqual(publicNames, ['chat', second.name]);
@@ -681,7 +730,10 @@ void test('HTTP uses model objects, native generation and standard chat protocol
     );
     assert.equal(openai.model, 'fixture');
     assert.equal(openai.choices[0].message.content, 'hello');
+    assert.equal(openai.choices[0].message.refusal, null);
+    assert.equal(openai.choices[0].logprobs, null);
     assert.equal(openai.usage.total_tokens, 5);
+    assert.equal('mfq_metrics' in openai, false);
     const stream = await (
       await f.call('/v1/chat/completions', 'POST', {
         model,
@@ -691,10 +743,17 @@ void test('HTTP uses model objects, native generation and standard chat protocol
       })
     ).text();
     assert.match(stream, /"chat.completion.chunk"/);
-    for (const line of stream.split('\n').filter((line) => line.startsWith('data: {')))
-      assert.equal(parseJson<StreamChunkBody>(line.slice(6)).model, 'fixture');
+    const chunks = dataFrames(stream);
+    for (const chunk of chunks) assert.equal(chunk.model, 'fixture');
+    assert.equal(chunks[0]?.choices?.[0]?.delta?.role, 'assistant');
+    assert.equal(chunks[0]?.choices?.[0]?.logprobs, null);
+    for (const chunk of chunks.slice(0, -1)) {
+      if (chunk.choices?.length) assert.equal(chunk.usage, null);
+    }
+    assert.deepEqual(chunks.at(-1)?.choices, []);
     assert.match(stream, /data: \[DONE\]/);
     assert.match(stream, /"total_tokens":5/);
+    assert.equal(stream.includes('mfq_metrics'), false);
     const anthropic = await readJson<AnthropicMessageBody>(
       await f.call('/v1/messages', 'POST', {
         model,
@@ -962,23 +1021,160 @@ void test('invalid sampling is rejected before loading or accepting a session tu
   assert.equal(model.describe().state, 'unloaded');
 });
 
-void test('chat completions forward the documented draft controls', async (t) => {
+void test('private generation controls stay on native endpoints', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get((await f.models.list())[0]!.id);
   const generate = t.mock.method(model, 'generate');
-  for (const enabled of [true, false]) {
+  for (const fields of [
+    { enable_mtp: true },
+    { mtp_max_draft_tokens: 3 },
+    { enable_vision: true },
+    { reasoning_format: 'deepseek' },
+  ]) {
     const response = await f.call('/v1/chat/completions', 'POST', {
       model: model.name,
       messages: [{ role: 'user', content: 'test' }],
-      enable_mtp: enabled,
-      mtp_max_draft_tokens: 3,
+      ...fields,
     });
-    assert.equal(response.status, 200);
-    await readJson<unknown>(response);
-    const sent = generate.mock.calls.at(-1)!.arguments[1];
-    assert.equal(sent?.enableMtp, enabled);
-    assert.equal(sent?.mtpMaxDraftTokens, 3);
+    assert.equal(response.status, 200, JSON.stringify(fields));
+    await response.text();
+    const sent = generate.mock.calls.at(-1)?.arguments[1];
+    assert.equal(sent?.enableMtp, undefined);
+    assert.equal(sent?.mtpMaxDraftTokens, undefined);
+    assert.equal(sent?.enableVision, undefined);
+    assert.equal('reasoningFormat' in (sent ?? {}), false);
+  }
+  const mediaId = await f.call('/v1/chat/completions', 'POST', {
+    model: model.name,
+    messages: [{ role: 'user', content: [{ type: 'image', mediaId: 'a'.repeat(64) }] }],
+  });
+  assert.equal(mediaId.status, 400);
+  const mediaError = (await readJson<ErrorBody>(mediaId)).error;
+  assert.equal(mediaError.code, 'invalid_media_id');
+  assert.equal(mediaError.param, 'messages');
+  for (const field of ['reasoningFormat', 'reasoning_format']) {
+    const response = await f.call(`/api/models/${model.id}/generate`, 'POST', {
+      messages: [{ role: 'user', content: 'test' }],
+      options: { [field]: 'none' },
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await readJson<ErrorBody>(response)).error.code, 'unknown_field');
+  }
+  const native = await f.call(`/api/models/${model.id}/generate`, 'POST', {
+    messages: [{ role: 'user', content: 'test' }],
+    options: { enableMtp: true, mtpMaxDraftTokens: 3, enableVision: false },
+  });
+  assert.equal(native.status, 200);
+  assert.equal(generate.mock.calls.at(-1)?.arguments[1]?.enableMtp, true);
+  assert.equal(generate.mock.calls.at(-1)?.arguments[1]?.mtpMaxDraftTokens, 3);
+});
+
+void test('chat completions accept OpenAI fields and reject unsupported semantics', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  const generate = t.mock.method(model, 'generate');
+  const base = {
+    model: model.name,
+    messages: [
+      { role: 'developer', content: 'Be concise', name: null },
+      { role: 'assistant', function_call: null, tool_calls: null, reasoning_content: null },
+      { role: 'user', content: 'hello' },
+    ],
+    user: 'client-user',
+    metadata: { trace: 'ignored' },
+    store: false,
+    service_tier: null,
+    max_tokens: null,
+    max_completion_tokens: 8,
+    temperature: null,
+    top_p: null,
+    top_k: null,
+    repetition_penalty: null,
+    presence_penalty: null,
+    frequency_penalty: null,
+    seed: null,
+    reasoning_effort: null,
+    logprobs: null,
+    top_logprobs: null,
+    logit_bias: null,
+    modalities: ['text'],
+    n: null,
+    stream: null,
+    stream_options: null,
+    tools: null,
+    tool_choice: null,
+    parallel_tool_calls: null,
+    response_format: null,
+    stop: 'END',
+  };
+  const response = await f.call('/v1/chat/completions', 'POST', base);
+  assert.equal(response.status, 200, await response.text());
+  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.stop, ['END']);
+  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[0][1], {
+    role: 'assistant',
+    content: null,
+  });
+
+  const legacy = await f.call('/v1/chat/completions', 'POST', {
+    ...base,
+    messages: [{ role: 'assistant', function_call: { name: 'lookup', arguments: '{}' } }],
+  });
+  assert.equal(legacy.status, 400);
+  const { error } = await readJson<ErrorBody>(legacy);
+  assert.equal(error.code, 'invalid_message');
+  assert.match(error.message ?? '', /tool_calls/);
+
+  const arrayStop = await f.call('/v1/chat/completions', 'POST', {
+    ...base,
+    stop: ['END', 'DONE'],
+    modalities: null,
+    logprobs: false,
+    logit_bias: {},
+  });
+  assert.equal(arrayStop.status, 200);
+  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.stop, ['END', 'DONE']);
+  const tooManyStops = await f.call('/v1/chat/completions', 'POST', {
+    ...base,
+    stop: Array.from({ length: 17 }, () => 'stop'),
+  });
+  assert.equal(tooManyStops.status, 400);
+
+  for (const [param, value] of [
+    ['max_tokens', 0],
+    ['max_completion_tokens', -1],
+    ['top_k', 1025],
+    ['repetition_penalty', 0],
+    ['parallel_tool_calls', 1],
+    ['tool_choice', 'invalid'],
+    ['response_format', { type: 'invalid' }],
+    ['tools', 'invalid'],
+    ['stop', ['']],
+    ['reasoning_effort', 'on'],
+    ['model', null],
+  ] as const) {
+    const invalid = await f.call('/v1/chat/completions', 'POST', {
+      ...base,
+      stream: true,
+      max_completion_tokens: null,
+      [param]: value,
+    });
+    assert.equal(invalid.status, 400, param);
+    assert.equal((await readJson<ErrorBody>(invalid)).error.param, param);
+  }
+  for (const [param, value] of [
+    ['n', 2],
+    ['logprobs', true],
+    ['top_logprobs', 1],
+    ['logit_bias', { '42': 1 }],
+    ['modalities', ['audio']],
+  ] as const) {
+    const invalid = await f.call('/v1/chat/completions', 'POST', { ...base, [param]: value });
+    assert.equal(invalid.status, 400, param);
+    const error = await readJson<ErrorBody>(invalid);
+    assert.equal(error.error.code, 'invalid_request_error', param);
+    assert.equal(error.error.param, param, param);
   }
 });
 
@@ -1205,7 +1401,11 @@ void test('tool concurrency settings reach the worker and serial requests never 
     messages: tools,
     parallel_tool_calls: true,
   });
-  assert.equal((await readJson<CompletionBody>(parallel)).choices[0].message.tool_calls?.length, 2);
+  const parallelBody = await readJson<CompletionBody>(parallel);
+  assert.equal(parallelBody.choices[0].message.tool_calls?.length, 2);
+  assert.equal(parallelBody.choices[0].message.content, null);
+  assert.equal(parallelBody.choices[0].message.refusal, null);
+  assert.equal(parallelBody.choices[0].logprobs, null);
 });
 
 void test(
@@ -1432,7 +1632,37 @@ void test('token-limited tools do not become executable calls or poison the next
   assert.equal((await readJson<LimitedGenerateBody>(next)).result.finishReason, 'tool_calls');
 });
 
-void test('chat streams release only validated tool batches and keep normal deltas live', async (t) => {
+void test('a tool delta reaches the client while generation is still pending', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const response = await fetch(f.url + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'fixture',
+      stream: true,
+      messages: [{ role: 'user', content: 'fixture:park-tools' }],
+    }),
+    signal: AbortSignal.timeout(5000),
+  });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    let wire = '';
+    while (!wire.includes('\n\n')) {
+      const chunk = await reader.read();
+      assert.ok(!chunk.done);
+      wire += chunk.value;
+    }
+    const first = dataFrames(wire)[0]!.choices[0];
+    assert.equal(first.delta.role, 'assistant');
+    assert.equal(first.delta.tool_calls?.[0]?.id, 'read-1');
+    assert.equal(first.finish_reason, null);
+  } finally {
+    await reader.cancel();
+  }
+});
+
+void test('chat streams forward tool fragments and distinguish errors, length and successful calls', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = (await f.models.list())[0]!.name;
@@ -1442,31 +1672,49 @@ void test('chat streams release only validated tool batches and keep normal delt
       stream: true,
       messages: [{ role: 'user', content: 'fixture:' + kind }],
     });
+  for (const kind of ['failed-finish', 'duplicate-id']) {
+    const response = await stream(kind);
+    assert.equal(response.status, 502, kind);
+    assert.doesNotMatch(await response.text(), /"tool_calls":|\[DONE\]/);
+  }
   for (const kind of [
     'invalid-tool-args',
     'missing-tool-id',
-    'failed-finish',
     'changed-id',
-    'duplicate-id',
+    'tool-stream-error',
+    'stream-error',
   ]) {
     const response = await stream(kind);
-    assert.equal(response.status, 502);
-    assert.doesNotMatch(await response.text(), /"tool_calls":|\[DONE\]/);
+    assert.equal(response.status, 200, kind);
+    const body = await response.text();
+    assert.match(body, /data: \{"error":/);
+    if (kind !== 'stream-error') assert.match(body, /"tool_calls":/);
+    assert.doesNotMatch(body, /event: error|\[DONE\]|"finish_reason":"tool_calls"/);
   }
   const partial = await (await stream('truncated-tool')).text();
   assert.match(partial, /"reasoning_content":"Thinking"/);
   assert.match(partial, /"finish_reason":"length"/);
-  assert.doesNotMatch(partial, /"tool_calls":/);
+  assert.match(partial, /"id":"truncated"/);
+  assert.doesNotMatch(partial, /"finish_reason":"tool_calls"/);
+  assert.match(partial, /\[DONE\]/);
+  const split = await (await stream('split-tool')).text();
+  const splitCalls = dataFrames(split).flatMap((frame) => frame.choices[0].delta.tool_calls ?? []);
+  assert.deepEqual(
+    splitCalls.map((call) => [call.index, call.id, call.function.name, call.function.arguments]),
+    [
+      [0, 'split', 'read', '{"part'],
+      [0, undefined, undefined, '":1}'],
+    ],
+  );
+  assert.ok(dataFrames(split).some((frame) => frame.choices?.[0]?.finish_reason === 'tool_calls'));
+  assert.match(split, /\[DONE\]/);
   const batch = await (await stream('parallel-tools')).text();
-  const frames = batch
-    .split('\n')
-    .filter((line) => line.startsWith('data: {'))
-    .map((line) => parseJson<ChatChunkBody>(line.slice(6)).choices[0]);
+  const frames = dataFrames(batch).map((frame) => frame.choices[0]);
   assert.deepEqual(
     frames[0]!.delta.tool_calls!.map((call) => [
       call.index,
       call.id,
-      parseJson<unknown>(call.function.arguments),
+      parseJson<unknown>(call.function.arguments!),
     ]),
     [
       [0, 'read-1', { part: 1 }],
@@ -1502,12 +1750,15 @@ void test('compatibility APIs never report an interrupted answer as a normal sto
     max_tokens: 32,
     messages: [{ role: 'user', content: 'fixture:canceled' }],
   };
-  for (const path of ['/v1/messages', '/v1/chat/completions']) {
+  for (const path of ['/v1/messages', '/v1/chat/completions', '/v1/chat/completions/']) {
     const plain = await f.call(path, 'POST', input);
     assert.equal(plain.status, 499);
     await plain.body?.cancel();
     const stream = await (await f.call(path, 'POST', { ...input, stream: true })).text();
-    assert.match(stream, /event: error/);
+    if (path !== '/v1/messages') {
+      assert.match(stream, /data: \{"error":/);
+      assert.doesNotMatch(stream, /event: error/);
+    } else assert.match(stream, /event: error/);
     assert.doesNotMatch(stream, /message_stop|\[DONE\]/);
   }
 });
@@ -1852,9 +2103,10 @@ void test('API hooks preserve preflight, JSON errors and raw uploads', async (t)
     headers: { origin: f.url },
   });
   assert.equal(options.status, 204);
-  assert.match(
+  assert.match(options.headers.get('access-control-allow-headers') ?? '', /content-type/);
+  assert.doesNotMatch(
     options.headers.get('access-control-allow-headers') ?? '',
-    /x-tyloinfer-output-budget/,
+    /x-tyloinfer-output-budget|x-tyloinfer-session-id/i,
   );
   assert.equal(options.headers.get('access-control-allow-origin'), f.url);
   const invalid = await fetch(f.url + '/v1/systemone', { method: 'POST', headers, body: '{' });
@@ -1896,12 +2148,14 @@ void test('auth scopes, origin checks and uploaded active content stay isolated'
         scopes: ['generate'],
       }),
     );
-    const denied = await fetch(f.url + '/v1/chat/completions', {
-      method: 'POST',
-      headers: { authorization: 'Bearer ' + generate.token, 'X-TyloInfer-Session-Id': 'private' },
-      body: '{}',
-    });
-    assert.equal(denied.status, 403);
+    const generated = await f.call(
+      '/v1/chat/completions',
+      'POST',
+      { model: 'fixture', messages: [{ role: 'user', content: 'hello' }] },
+      generate.token,
+    );
+    assert.equal(generated.status, 200);
+    assert.equal((await f.call('/api/sessions', 'POST', {}, generate.token)).status, 403);
     const keys = await (await f.call('/api/keys')).text();
     assert.ok(!keys.includes(key.token));
     assert.ok(!keys.includes('root-test'));
@@ -2381,8 +2635,27 @@ void test('chat and native requests pass reasoning effort to sampling without te
     assert.equal((await readJson<ErrorBody>(response)).error.code, 'invalid_reasoning_effort');
   }
   assert.equal((await native({ template: {} })).status, 400);
-  assert.equal((await chat({ chat_template_kwargs: {} })).status, 400);
   assert.equal(generate.mock.callCount(), 0);
+  const client = await chat({
+    sdk_extra: {},
+    stop: ['END', '\n'],
+    max_tokens: null,
+    max_completion_tokens: 7,
+    tools: [
+      {
+        type: 'function',
+        function: { name: '01.example-tool', description: null, parameters: null, strict: null },
+      },
+    ],
+  });
+  assert.equal(client.status, 200, await client.text());
+  const sent = generate.mock.calls.at(-1)!.arguments[0];
+  assert.equal(sent.sampling?.maxTokens, 7);
+  assert.deepEqual(sent.sampling?.stopSequences, ['END', '\n']);
+  assert.ok(sent.input?.$case === 'chat');
+  assert.deepEqual(parseJson<unknown>(sent.input.value.toolsJson), [
+    { type: 'function', function: { name: '01.example-tool' } },
+  ]);
 });
 
 void test('Anthropic thinking passes the on/off choice to the engine', async (t) => {
@@ -2415,99 +2688,6 @@ void test('Anthropic thinking passes the on/off choice to the engine', async (t)
   assert.equal((await send({ type: 'unknown' })).status, 400);
   assert.equal((await send({ type: 'enabled', budget_tokens: 0 })).status, 400);
   assert.equal((await send({ type: 'disabled', budget_tokens: 1024 })).status, 400);
-});
-
-void test('output budget overrides client defaults and rejects invalid limits', async () => {
-  const f = await fixture();
-  try {
-    const model = itemAt(await f.models.list(), 0);
-    for (const [budget, expected] of [
-      ['default', 200],
-      ['1024', 200],
-      ['0', 400],
-      ['2147483648', 400],
-      ['12x', 400],
-    ] as const) {
-      const response = await fetch(f.url + '/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-tyloinfer-output-budget': budget },
-        body: JSON.stringify({
-          model: model.name,
-          messages: [{ role: 'user', content: 'hello' }],
-          max_tokens: 12,
-          max_completion_tokens: 34,
-        }),
-      });
-      assert.equal(response.status, expected, await response.text());
-    }
-  } finally {
-    await f.close();
-  }
-});
-
-void test('OpenAI and native sessions preserve media across text follow-ups', async (t) => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const {
-    models: [record],
-  } = await readJson<ModelListBody>(await f.call('/api/models'));
-  assert.ok(record);
-  const model = await f.models.get(record.id);
-  const session = f.sessions.create({});
-  const video = { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } };
-  const chat = (content: unknown, stream = false) =>
-    fetch(f.url + '/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
-      body: JSON.stringify({ model: record.name, messages: [{ role: 'user', content }], stream }),
-    });
-  const histories: unknown[] = [];
-  const generate: typeof model.generate = async function* (messages, options = {}, acceptInput) {
-    assert.equal(options.sessionId, session.id);
-    await acceptInput?.();
-    assert.equal(session.messages().length, messages.length);
-    histories.push(messages);
-    yield { event: 'delta', delta: { content: 'red' } };
-    yield { event: 'complete', finish_reason: 'stop' };
-  };
-  t.mock.method(model, 'generate', generate);
-  for (const invalid of [
-    [{ type: 'video_url', video_url: { url: 'https://example.invalid/clip.mp4' } }],
-    [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,abc' } }],
-  ]) {
-    assert.equal((await chat(invalid)).status, 400);
-    assert.equal(session.messages().length, 0);
-  }
-  const first = await chat([video, { type: 'text', text: 'What color?' }]);
-  assert.equal((await readJson<CompletionBody>(first)).choices[0].message.content, 'red');
-  assert.equal(session.requests()[0]?.model, record.id);
-  assert.equal((await chat([video])).status, 200);
-  const revision = session.snapshot().revision;
-  const duplicate = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
-    model: record.id,
-    requestId: 'duplicate',
-    expectedRevision: revision,
-    messages: [{ role: 'user', content: [video] }],
-  });
-  assert.equal(duplicate.status, 200);
-  assert.ok(session.snapshot().revision > revision);
-  assert.equal(session.messages().length, 6);
-  const followup = await chat('And next?', true);
-  const stream = await followup.text();
-  assert.match(stream, /chat.completion.chunk/);
-  assert.match(stream, /data: \[DONE\]/);
-  assert.doesNotMatch(stream, /event: accepted/);
-  assert.equal(histories.length, 4);
-  assert.deepEqual(histories[3], [
-    { role: 'user', content: [video, { type: 'text', text: 'What color?' }] },
-    { role: 'assistant', content: 'red' },
-    { role: 'user', content: [video] },
-    { role: 'assistant', content: 'red' },
-    { role: 'user', content: [video] },
-    { role: 'assistant', content: 'red' },
-    { role: 'user', content: 'And next?' },
-  ]);
-  assert.equal(session.messages().length, 8);
 });
 
 void test('closing a realtime socket releases its request before cold load finishes', async (t) => {

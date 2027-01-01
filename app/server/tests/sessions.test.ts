@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { Database } from '../../shared/inference/db/database.ts';
 import { Media } from '../../shared/inference/media/media.ts';
 import { Sessions } from '../sessions/sessions.ts';
-import { messages as apiMessages } from '../api/validation.ts';
+import { generationOptions, messages as apiMessages } from '../api/validation.ts';
 import type { BeginGeneration } from '../sessions/types.ts';
 
 async function fixture(t: TestContext) {
@@ -614,4 +614,78 @@ void test('new messages reject old envelopes and malformed content before persis
   );
   assert.equal(session.snapshot().revision, 0);
   assert.deepEqual(session.messages(), []);
+});
+
+void test('OpenAI message and option validation keeps private media internal', () => {
+  const input = [
+    {
+      role: 'developer',
+      content: null,
+      name: null,
+      reasoning_content: null,
+      refusal: null,
+      annotations: null,
+      audio: null,
+      tool_calls: [
+        {
+          index: 0,
+          id: 'call-1',
+          type: 'function',
+          function: { name: 'lookup', arguments: '{}' },
+        },
+      ],
+    },
+    { role: 'assistant', content: undefined, name: 'assistant' },
+    {
+      role: 'user',
+      content: [
+        { type: 'video_url', video_url: null },
+        { type: 'text', text: 'kept' },
+      ],
+    },
+  ] as unknown[];
+  assert.doesNotThrow(() => apiMessages(input));
+  assert.deepEqual(input[0], {
+    role: 'developer',
+    content: null,
+    tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+  });
+  assert.deepEqual(input[1], { role: 'assistant', content: null, name: 'assistant' });
+  assert.deepEqual(input[2], {
+    role: 'user',
+    content: [{ type: 'text', text: 'kept' }],
+  });
+  assert.throws(
+    () =>
+      apiMessages([{ role: 'user', content: [{ type: 'image', mediaId: 'a'.repeat(64) }] }], {
+        allowMediaId: false,
+      }),
+    { code: 'invalid_media_id' },
+  );
+  assert.deepEqual(
+    generationOptions({
+      stop: 'DONE',
+      topK: null,
+      tools: [
+        {
+          type: 'function',
+          function: { name: 'lookup' },
+        },
+      ],
+    }),
+    {
+      stop: ['DONE'],
+      tools: [
+        {
+          type: 'function',
+          function: { name: 'lookup' },
+        },
+      ],
+    },
+  );
+  assert.throws(() => generationOptions({ stop: Array.from({ length: 17 }, () => 'x') }), {
+    code: 'invalid_field',
+  });
+  assert.throws(() => generationOptions({ stop: '' }), { code: 'invalid_field' });
+  assert.doesNotThrow(() => generationOptions({ stop: [' ', '\n'] }));
 });

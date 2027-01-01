@@ -41,10 +41,11 @@ export class HttpRequest {
     await this.write(this.encodeEvent(name, value, id), signal);
   }
 
-  endEvent(name: string, value: unknown): void {
+  endEvent(name: string | undefined, value: unknown): void {
     const response = this.reply.raw;
     // The consumer may never drain. Queue the terminal frame with the end marker.
-    if (!response.destroyed && !response.writableEnded) response.end(this.encodeEvent(name, value));
+    if (!response.destroyed && !response.writableEnded)
+      response.end(name ? this.encodeEvent(name, value) : `data: ${JSON.stringify(value)}\n\n`);
   }
 
   async data(value: unknown, signal = this.signal): Promise<void> {

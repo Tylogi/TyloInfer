@@ -811,11 +811,9 @@ export class Model {
         this.instanceId!,
         requestId,
         input,
-        {
-          ...options,
-          reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
-        },
+        options,
         mediaAttachments(prepared.mediaHandle),
+        prepared.reasoningFormat,
       );
       if (acceptInput) {
         signal.throwIfAborted();

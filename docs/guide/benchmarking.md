@@ -11,7 +11,7 @@ using token counts, not characters.
 Start a single-model, single-request server:
 
 ```sh
-node app/dist/server/main.js --runtime build/metal/tyloi-host --models /models --max-models 1 --max-requests 1
+node app/dist/server/main.js --runtime build/metal/tyloi-host --port 8090 --models /models --max-models 1 --max-requests 1
 ```
 
 Get the loaded model's ID from `/v1/models`. Save a public or synthetic test
@@ -25,7 +25,6 @@ prompt in `request.json`, replacing the placeholders:
   "temperature": 0,
   "seed": 42,
   "reasoning_effort": "none",
-  "enable_mtp": false,
   "stream": false
 }
 ```
@@ -41,9 +40,10 @@ In PowerShell, use `curl.exe` and put the command on one line. Authentication
 and curl compatibility are covered in the [serving guide](server.md#api-access).
 
 For native MTP or DFlash2, configure a matching
-[companion](../architecture/csrc/engine/runtime.md#speculative-decoding) before launch, then
-set `"enable_mtp": true` and choose `mtp_max_draft_tokens`. Run each mode in a
-fresh process and check the returned `mfq_metrics` for the mode actually used.
+[companion](../architecture/csrc/engine/runtime.md#speculative-decoding) before launch and use the
+native `/api/models/{id}/generate` endpoint. Use the ID from `/api/models` and set
+`options.enableMtp` and `options.mtpMaxDraftTokens`. Run each mode in a fresh process
+and compare `metrics.mtp_drafted_tokens` with `metrics.mtp_accepted_tokens`.
 
 ## Timing
 
@@ -54,10 +54,9 @@ fresh process and check the returned `mfq_metrics` for the mode actually used.
   after that round. Apply the same rule to ordinary decode, native MTP and
   DFlash2; count all later CPU, GPU, I/O and scheduling delays.
 
-First-round exclusion needs a per-round timeline; it cannot be reconstructed
-from aggregate `decode_tps` alone. Service rates in `mfq_metrics` remain the
-API's own metrics. Streaming requests need
-`"stream_options":{"include_usage":true}` for final usage and metrics.
+Excluding the first round requires a per-round timeline. For OpenAI streams, set
+`"stream_options":{"include_usage":true}` to receive final token counts.
+The native generation endpoint reports timing in `metrics`.
 
 For repeated samples, reload in a fresh process with an empty prefix-cache
 directory and measure its first request again. Keep later requests and

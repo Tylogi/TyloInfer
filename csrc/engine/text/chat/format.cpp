@@ -231,25 +231,14 @@ std::vector<MessageDiff> compute_diffs(const Message& msg_prv, const Message& ms
         const auto idx = msg_prv.tool_calls.size() - 1;
         const auto& pref = msg_prv.tool_calls[idx];
         const auto& newf = msg_new.tool_calls[idx];
-        // Allow tool name to change during incremental parsing:
-        // - empty -> non-empty (initial discovery)
-        // - prefix -> longer string (name grows as more input is parsed)
-        if (pref.name != newf.name && !pref.name.empty() && !newf.name.empty()) {
-            // Check if one is a prefix of the other (for incremental parsing where names grow or shrink)
-            bool is_prefix = (newf.name.rfind(pref.name, 0) == 0);
-            if (!is_prefix) {
-                LOG_ERR("Tool call mismatch: prev='%s' new='%s'\n", pref.name.c_str(), newf.name.c_str());
-                throw std::runtime_error("Invalid diff: tool call mismatch!");
-            }
-        }
+        const auto name_diff = string_diff(pref.name, newf.name);
         const auto args_diff = string_diff(pref.arguments, newf.arguments);
-        if (!args_diff.empty() || pref.id != newf.id || pref.name != newf.name) {
+        if (pref.id != newf.id || !name_diff.empty() || !args_diff.empty()) {
             auto& diff = diffs.emplace_back();
             diff.tool_call_index = idx;
-            if (pref.id != newf.id || pref.name != newf.name) {
+            if (pref.id != newf.id)
                 diff.tool_call_delta.id = newf.id;
-                diff.tool_call_delta.name = newf.name;
-            }
+            diff.tool_call_delta.name = name_diff;
             diff.tool_call_delta.arguments = args_diff;
         }
     }

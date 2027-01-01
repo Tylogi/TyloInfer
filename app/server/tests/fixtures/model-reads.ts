@@ -363,6 +363,20 @@ export class FixtureRpc extends HostRpcClient {
       yield completed('length', 1);
       return;
     }
+    if (text.includes('fixture:split-tool')) {
+      yield delta('', [textCall(0, 'split', 'read', '{"part')]);
+      yield delta('', [textCall(0, undefined, undefined, '":1}')]);
+      yield completed('tool_calls', 2);
+      return;
+    }
+    if (text.includes('fixture:tool-stream-error')) {
+      yield delta('', [textCall(0, 'error', 'read', '{"part')]);
+      throw new ServerError(400, 'invalid_request_error', 'fixture tool stream error');
+    }
+    if (text.includes('fixture:stream-error')) {
+      yield delta('before-error');
+      throw new ServerError(400, 'invalid_request_error', 'fixture stream error');
+    }
     if (text.includes('fixture:changed-id')) {
       yield delta('', [textCall(0, 'first', 'read', '{"part":1}')]);
       yield delta('', [textCall(0, 'second', 'read', '{"part":1}')]);
