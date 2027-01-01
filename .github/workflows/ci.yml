@@ -23,6 +23,7 @@ jobs:
     env:
       BUILD_DIR: build/ci-cpu
       JOBS: '4'
+      CCACHE_MAXSIZE: 400M
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -31,16 +32,31 @@ jobs:
       - run: npm install --global pnpm@11.28.5
       - run: pnpm install --frozen-lockfile
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y clang ninja-build cmake nasm perl pkg-config
+        run: sudo apt-get update && sudo apt-get install -y clang ninja-build cmake nasm perl pkg-config ccache
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ runner.os }}-x64-linux-release-${{ hashFiles('csrc/vcpkg.json', 'csrc/vcpkg-configuration.json', 'csrc/cmake/ports/**', 'csrc/cmake/triplets/**') }}
+          restore-keys: vcpkg-${{ runner.os }}-x64-linux-release-
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-cpu-${{ hashFiles('csrc/**/CMakeLists.txt', 'csrc/**/*.h') }}
+          restore-keys: ccache-${{ runner.os }}-cpu-
       - name: Setup vcpkg from the locked manifest baseline
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgJsonGlob: 'csrc/vcpkg.json'
           vcpkgConfigurationJsonGlob: 'csrc/vcpkg-configuration.json'
       - name: Configure CPU tests
+        env:
+          VCPKG_BINARY_SOURCES: clear;default,readwrite
         run: >-
           make configure
           CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=x64-linux-release -DVCPKG_HOST_TRIPLET=x64-linux-release
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DTYLOINFER_BUILD_CUDA_ENGINE=OFF -DTYLOINFER_BUILD_HIP_RUNTIME=OFF -DTYLOINFER_BUILD_METAL_RUNTIME=OFF"
       - run: make lint cpp TIDY=0
       - run: make test cpp
