@@ -194,7 +194,6 @@ function isPerformance(
       'frequency_penalty',
       'repetition_penalty',
     ].every((key) => isFiniteNumber(sampling[key])) &&
-    typeof sampling.enable_thinking === 'boolean' &&
     typeof sampling.enable_mtp === 'boolean' &&
     (sampling.enable_vision === undefined || typeof sampling.enable_vision === 'boolean') &&
     (sampling.reasoning_effort == null || typeof sampling.reasoning_effort === 'string') &&

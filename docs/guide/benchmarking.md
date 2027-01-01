@@ -24,7 +24,7 @@ prompt in `request.json`, replacing the placeholders:
   "max_tokens": 256,
   "temperature": 0,
   "seed": 42,
-  "enable_thinking": false,
+  "reasoning_effort": "none",
   "enable_mtp": false,
   "stream": false
 }

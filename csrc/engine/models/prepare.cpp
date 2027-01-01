@@ -56,8 +56,7 @@ DecisionSpec configure_decision(const text::TextProcessor& text, const DecisionS
         probe.chat_input.emplace();
         auto& chat = probe.chat_input->template_inputs;
         chat.messages.emplace_back("user", "Choose an option.");
-        chat.enable_thinking = false;
-        chat.chat_template_kwargs["enable_thinking"] = "false";
+        chat.reasoning_effort = "none";
         probe.sampling.max_tokens = 0;
         std::string rendered;
         const auto prepared = text.prepare(std::move(probe), 1024, &rendered);
@@ -120,11 +119,8 @@ engine::DecisionTokens prepare_decisions(const text::TextProcessor& text, const 
         engine::InferenceInput request;
         request.sampling.max_tokens = 0;
         request.sampling.enable_mtp = false;
-        request.sampling.enable_thinking = false;
         auto& chat = request.chat_input.emplace().template_inputs;
-        chat.enable_thinking = false;
-        chat.chat_template_kwargs.insert(input.chat_template_kwargs.begin(), input.chat_template_kwargs.end());
-        chat.chat_template_kwargs.try_emplace("enable_thinking", "false");
+        chat.reasoning_effort = "none";
         std::string state_prefix, question_marker;
         auto labels = read.labels;
         std::string prompt = read.prompt;

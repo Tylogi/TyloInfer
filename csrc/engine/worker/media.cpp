@@ -80,8 +80,6 @@ engine::DecisionText decision_text(const DecideRequest& request, bool d1) {
     result.cache_salt = request.cache_salt();
     result.prefix_cache = request.prefix_cache();
     result.full_vocabulary = request.full_vocabulary();
-    for (const auto& [key, value] : request.chat_template_kwargs())
-        result.chat_template_kwargs.emplace(key, value);
     result.reads.reserve(request.reads_size());
     for (const auto& input : request.reads()) {
         engine::DecisionTextRead read;
@@ -169,8 +167,8 @@ engine::MultimodalInput decode_media_payload(std::string_view encoded) {
     const auto& processor = value.processor();
     if (processor == "deepseek_v4" || processor == "deepseek_v41") {
         engine::MultimodalInput result;
-        result.processor =
-            processor == "deepseek_v41" ? engine::MultimodalProcessor::deepseek_v41 : engine::MultimodalProcessor::deepseek_v4;
+        result.processor = processor == "deepseek_v41" ? engine::MultimodalProcessor::deepseek_v41
+                                                       : engine::MultimodalProcessor::deepseek_v4;
         result.processor_name = processor;
         auto pixels = decode_tensor<float>(value, "pixel_values", "float32");
         auto mask = decode_tensor<std::uint8_t>(value, "patch_mask", "uint8");
@@ -531,7 +529,7 @@ void MediaService::attach_media(const google::protobuf::RepeatedPtrField<MediaAt
     const bool has_audio = !media.audio_features.empty();
     const bool has_video = media.processor == engine::MultimodalProcessor::grid_vision && !media.video_grid.empty();
     const bool has_image = media.processor == engine::MultimodalProcessor::grid_vision ? !media.image_grid.empty()
-                                                                                  : !media.pixel_values.empty();
+                                                                                       : !media.pixel_values.empty();
     if (has_audio && !capabilities.audio_input)
         throw std::invalid_argument("the loaded model does not support audio input");
     if (has_video && !capabilities.video_input)

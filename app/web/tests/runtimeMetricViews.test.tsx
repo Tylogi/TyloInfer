@@ -29,7 +29,6 @@ const performance: ResponsePerformance = {
     repetition_penalty: 1,
     presence_penalty: 0,
     frequency_penalty: 0,
-    enable_thinking: true,
     enable_vision: true,
     enable_mtp: false,
   },

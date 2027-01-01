@@ -12,6 +12,7 @@ import { credentials } from '@grpc/grpc-js';
 import { WorkerControlServiceClient } from '../rpc/generated/worker.ts';
 import type { RealtimeClientEvent } from '../../contracts/generated/inference.ts';
 import { HostRpcClient } from '../rpc/client.ts';
+import { generateRequest } from '../rpc/inference.ts';
 import { tinyQwen, tinySpec } from './rpc-gguf.ts';
 
 const executable = process.argv[2] ?? process.env.TYLOINFER_TEST_CUDA_HOST;
@@ -37,10 +38,24 @@ await test('CUDA Host and Worker serve a deterministic one-layer GGUF over two g
   const load = await Array.fromAsync(rpc.loadInstance(spec));
   assert.ok(load.some(({ event }) => event?.$case === 'progress'));
   assert.equal(load.at(-1)?.event?.$case, 'ready');
+  const { instances } = await rpc.listInstances({});
   assert.deepEqual(
-    (await rpc.listInstances({})).instances.map((i) => i.instanceId),
+    instances.map((i) => i.instanceId),
     [instanceId],
   );
+  assert.deepEqual(instances[0]?.runtime?.thinkingLevels, ['none', 'on']);
+  assert.equal(instances[0]?.runtime?.defaultThinkingLevel, 'on');
+  const unsupported = generateRequest(
+    instanceId,
+    'invalid-effort',
+    [{ role: 'user', content: 'hello' }],
+    { reasoningEffort: 'unknown' },
+  );
+  await assert.rejects(Array.fromAsync(rpc.generate(unsupported)), {
+    status: 400,
+    code: 'unsupported_reasoning_effort',
+    message: /none, on/,
+  });
   const input = { $case: 'rawPrompt', value: 'abc' } as const;
   assert.deepEqual(await rpc.countTokens({ instanceId, input }), {
     tokenCount: 3,

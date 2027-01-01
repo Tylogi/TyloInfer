@@ -73,7 +73,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export interface GenerationOptions extends Omit<GenerationDefaults, 'reasoningEffort'> {
+export interface GenerationOptions extends GenerationDefaults {
   systemPrompt?: string;
   includeReasoningHistory?: boolean;
   tools?: Record<string, unknown>[];
@@ -81,7 +81,6 @@ export interface GenerationOptions extends Omit<GenerationDefaults, 'reasoningEf
   parallelToolCalls?: boolean;
   responseFormat?: Record<string, unknown>;
   reasoningFormat?: string;
-  template?: Record<string, unknown>;
   sessionId?: string;
   enableVision?: boolean;
   enableMtp?: boolean;

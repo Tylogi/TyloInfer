@@ -129,10 +129,6 @@ function completed(finishReason: string, completionTokens: number): GenerateEven
   };
 }
 
-function taggedText(value: string): string {
-  return value.includes('<') ? value : `<think></think>${value}`;
-}
-
 function textCall(index: number, id: string | undefined, name: string | undefined, args: string) {
   return {
     index,
@@ -158,6 +154,7 @@ function waitForAbort(signal?: AbortSignal): Promise<never> {
 }
 
 export class FixtureRpc extends HostRpcClient {
+  modelType = 'qwen3_5';
   private readonly instances = new Map<string, InstanceSnapshot>();
   private onFailure?: (message: string) => void;
   private active = 0;
@@ -220,7 +217,7 @@ export class FixtureRpc extends HostRpcClient {
       reservedRamBytes: 0n,
       effectiveLoadSpec: { requested: request, effective: request, adjustments: [] },
       runtime: {
-        modelType: 'qwen3_5',
+        modelType: this.modelType,
         maxContext: BigInt(request.context?.maxTokens ?? 4096),
         maxRequests: request.batching?.maxConcurrentRequests ?? 4,
         vocabSize: 32_000,
@@ -250,8 +247,8 @@ export class FixtureRpc extends HostRpcClient {
           interleavedVision: false,
           mediaProcessor: '',
         },
-        thinking: true,
-        reasoningEffortValues: [],
+        thinkingLevels: ['none', 'on'],
+        defaultThinkingLevel: 'on',
         mtpAvailable: false,
         duplex: true,
         probability: true,
@@ -427,20 +424,15 @@ export class FixtureRpc extends HostRpcClient {
       return;
     }
     if (text.includes('fixture:parallel-policy')) {
-      yield delta(taggedText(String(parallel)));
+      yield delta(String(parallel));
       yield completed('stop', 1);
       return;
     }
     if (text === 'slow' || text === 'hold' || text === 'flood' || text === 'wait') {
-      yield delta(taggedText(text === 'flood' ? 'x' : text));
+      yield delta(text === 'flood' ? 'x' : text);
       return waitForAbort(signal);
     }
-    if (text.includes('<think>') || text.includes('<tool_call>') || text.includes('</think>')) {
-      yield delta(text);
-      yield completed('stop', 1);
-      return;
-    }
-    yield delta(taggedText(text));
+    yield delta(text);
     yield completed('stop', 3);
   }
 

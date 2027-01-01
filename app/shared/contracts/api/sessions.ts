@@ -134,7 +134,6 @@ export interface SamplingParams {
   frequency_penalty: number;
   repetition_penalty: number;
   seed?: number | null;
-  enable_thinking: boolean;
   enable_vision: boolean;
   enable_mtp: boolean;
   mtp_max_draft_tokens?: number;

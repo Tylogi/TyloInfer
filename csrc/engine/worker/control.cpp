@@ -115,9 +115,8 @@ void calibrate_ready(const Runtime& runtime, const engine::ScheduledEngine::Snap
     const auto decision = runtime.decisions().info();
     if (decision.decisions)
         capabilities(decision.decision_capabilities, *out.mutable_decision_capabilities());
-    out.set_thinking(info.chat.thinking);
-    out.mutable_reasoning_effort_values()->Assign(info.chat.reasoning_effort_values.begin(),
-                                                  info.chat.reasoning_effort_values.end());
+    out.mutable_thinking_levels()->Assign(info.chat.thinking_levels.begin(), info.chat.thinking_levels.end());
+    out.set_default_thinking_level(info.chat.default_thinking_level);
     out.set_mtp_available(info.mtp_available);
     out.set_duplex(info.duplex);
     out.set_probability(info.probability);
@@ -178,7 +177,8 @@ void telemetry(const Runtime& runtime, WorkerTelemetrySnapshot& output, bool inc
         if (!identity->has_index())
             identity->set_index(0);
         const auto prefix = "gpu_" + std::to_string(backend == BACKEND_KIND_CUDA ? i : identity->index()) + "_";
-        auto gpu = nonnegative_metric(snapshot.engine, prefix + "resident_bytes", devices.size() <= 1 ? resident(snapshot) : 0);
+        auto gpu = nonnegative_metric(snapshot.engine, prefix + "resident_bytes",
+                                      devices.size() <= 1 ? resident(snapshot) : 0);
         if (i == 0 && &runtime.engine() != &runtime.decisions())
             gpu += resident(runtime.decisions().snapshot());
         device->set_used_vram_bytes(gpu);

@@ -22,7 +22,6 @@ export interface GenerationSettings {
   repetitionPenalty: number;
   presencePenalty: number;
   frequencyPenalty: number;
-  enableThinking: boolean;
   enableVision: boolean;
   enableMtp: boolean;
   reasoningEffort: string;
@@ -51,7 +50,6 @@ export const DEFAULT_SETTINGS: GenerationSettings = {
   repetitionPenalty: 1,
   presencePenalty: 0,
   frequencyPenalty: 0,
-  enableThinking: true,
   enableVision: true,
   enableMtp: true,
   reasoningEffort: '',
@@ -97,11 +95,6 @@ export function modeTemplateSettings(
     ),
     presencePenalty: voice ? 0 : value('presence_penalty', current.presencePenalty),
     frequencyPenalty: voice ? 0 : value('frequency_penalty', current.frequencyPenalty),
-    enableThinking: voice
-      ? false
-      : typeof defaults.enable_thinking === 'boolean'
-        ? defaults.enable_thinking
-        : current.enableThinking,
     enableVision:
       typeof defaults.enable_vision === 'boolean' ? defaults.enable_vision : current.enableVision,
     enableMtp: typeof defaults.enable_mtp === 'boolean' ? defaults.enable_mtp : current.enableMtp,

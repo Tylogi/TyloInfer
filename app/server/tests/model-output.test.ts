@@ -21,12 +21,47 @@ const complete: GenerationEvent = {
   metrics: { elapsed: 4 },
 };
 const delta = (content: string): GenerationEvent => ({ event: 'delta', delta: { content } });
+
+void test('native output stays visible before any reasoning tag and after empty thinking', async () => {
+  for (const dialect of ['qwen', 'glm'] as const) {
+    for (const prefix of ['', '<think></think>']) {
+      const { transform } = modelOutput(dialect, {});
+      const events: GenerationEvent[] = [];
+      for (const part of prefix + 'plain answer') events.push(...(await transform(delta(part))));
+      assert.equal(events.map((event) => event.delta?.content).join(''), 'plain answer');
+      assert.ok(events.every((event) => !event.delta?.reasoning_content));
+    }
+  }
+});
+
+void test('disabled thinking preserves literal tags in the answer', async () => {
+  for (const dialect of ['qwen', 'glm', 'dsml', 'dsml41'] as const) {
+    const { transform } = modelOutput(dialect, { reasoningEffort: 'none' });
+    const answer = delta('Example: <think>literal</think> keeps the rest.');
+    assert.deepEqual(await transform(answer), [answer]);
+    assert.deepEqual(await transform(delta('<think>unclosed')), [delta('<think>unclosed')]);
+  }
+});
+
+void test('only enabled DSML assumes an implicit reasoning opener', async () => {
+  for (const reasoningEffort of [undefined, 'none']) {
+    const { transform } = modelOutput('dsml', { reasoningEffort });
+    const text = 'first';
+    assert.deepEqual(
+      await transform(delta(text)),
+      reasoningEffort === 'none'
+        ? [delta(text)]
+        : [{ event: 'delta', delta: { reasoning_content: text } }],
+    );
+  }
+});
+
 void test('normal completion flushes partial reasoning tags while truncation hides them', async () => {
   for (const suffix of ['<th', '<think', '</think']) {
     for (const reason of ['stop', 'length']) {
       const output = modelOutput(outputDialect('qwen4')!, {});
       const events = [
-        ...(await output.transform(delta('</think>visible' + suffix))),
+        ...(await output.transform(delta('<think>reason</think>visible' + suffix))),
         ...(await output.transform({ ...complete, finish_reason: reason })),
       ];
       assert.equal(
@@ -130,7 +165,7 @@ void test('reasoning markers in tool parameters survive chunk boundaries and par
 });
 
 void test('XML string literals and large integer arguments survive streaming', async () => {
-  const { transform } = modelOutput('qwen', { tools, template: { enable_thinking: false } });
+  const { transform } = modelOutput('qwen', { tools, reasoningEffort: 'none' });
   const title = 'a</parameter>b</tool_call>c';
   await transform(
     delta(qwen.replace('>1<', '>' + title + '<').replace('>3<', '>9007199254740993<')),
@@ -147,10 +182,10 @@ void test('request state is isolated and honours cancellation and disabled parsi
   const first = modelOutput('qwen', { tools, signal: controller.signal });
   const second = modelOutput('qwen', {
     tools,
-    template: { enable_thinking: false },
+    reasoningEffort: 'none',
     toolChoice: 'none',
   });
-  assert.deepEqual(await first.transform(delta('why</thi')), [
+  assert.deepEqual(await first.transform(delta('<think>why</thi')), [
     { event: 'delta', delta: { reasoning_content: 'why' } },
   ]);
   assert.deepEqual(await second.transform(delta(qwen)), [delta(qwen)]);
@@ -168,7 +203,7 @@ void test('interrupted tool batches never turn cancellation or token limits into
   ] as const) {
     for (const finish_reason of ['cancelled', 'length']) {
       for (const suffix of ['', call.slice(0, -1)]) {
-        const { transform } = modelOutput(dialect, { tools, template: { enable_thinking: false } });
+        const { transform } = modelOutput(dialect, { tools, reasoningEffort: 'none' });
         const terminal = { ...complete, finish_reason };
         assert.deepEqual(await transform(delta('before' + call + suffix)), [delta('before')]);
         assert.deepEqual(await transform(terminal), [terminal]);
@@ -181,11 +216,11 @@ void test('a trailing comparison operator is text even with reasoning and tools 
   for (const tagged of [true, false]) {
     for (const enabled of [true, false]) {
       const { transform } = modelOutput('qwen', {
-        template: { enable_thinking: tagged },
+        reasoningEffort: tagged ? 'on' : 'none',
         tools: enabled ? tools : [],
       });
       const chunks = [
-        ...(await transform(delta((tagged ? '</think>' : '') + 'value '))),
+        ...(await transform(delta((tagged ? '<think>reason</think>' : '') + 'value '))),
         ...(await transform(delta('<'))),
         ...(await transform(complete)),
       ];
@@ -200,10 +235,10 @@ void test('a trailing comparison stays in ordinary output at stop or token limit
     for (const finish_reason of ['stop', 'length']) {
       for (const enabled of [false, true]) {
         for (const tagged of [false, true]) {
-          const wire = (tagged ? '</think>' : '') + 'x' + end;
+          const wire = (tagged ? '<think>reason</think>' : '') + 'x' + end;
           for (const parts of [[wire], [...wire]]) {
             const { transform } = modelOutput('qwen', {
-              template: { enable_thinking: tagged },
+              reasoningEffort: tagged ? 'on' : 'none',
               tools: enabled ? tools : [],
             });
             const chunks: GenerationEvent[] = [];
@@ -235,7 +270,7 @@ void test('reasoning separators and answer newlines do not depend on frame bound
 
 void test('reasoning boundaries preserve ordinary text across every split point', async () => {
   for (const suffix of ['<threshold', '<this>', '</a>', '</thickness>', '<']) {
-    const text = '</think>value ' + suffix;
+    const text = '<think>reason</think>value ' + suffix;
     for (let offset = 0; offset <= text.length; ++offset) {
       for (const finish_reason of ['length', 'stop']) {
         const { transform } = modelOutput('qwen', { tools });
@@ -268,7 +303,7 @@ void test('streaming tool values keep indentation, empty lines and trailing spac
       ['dsml', dsml.replaceAll('>1<', '>' + value + '<')],
     ] as const) {
       for (const parts of [[wire], [...wire]]) {
-        const parser = modelOutput(dialect, { tools, template: { enable_thinking: false } });
+        const parser = modelOutput(dialect, { tools, reasoningEffort: 'none' });
         for (const part of parts) await parser.transform(delta(part));
         const events = await parser.transform(complete);
         const call = events[0]?.delta?.tool_calls?.[0];
@@ -291,7 +326,7 @@ void test('an incomplete tool argument cannot consume the following parallel cal
   ] as const) {
     for (const first of [call.replace(end, ''), call.slice(0, call.indexOf(end))]) {
       for (const pieces of [[first + call], [first, ...call]]) {
-        const parser = modelOutput(dialect, { tools, template: { enable_thinking: false } });
+        const parser = modelOutput(dialect, { tools, reasoningEffort: 'none' });
         await assert.rejects(
           async () => {
             for (const part of pieces) await parser.transform(delta(part));
@@ -313,7 +348,7 @@ void test('a truncated DSML value cannot absorb another call or parameter', asyn
     for (const next of [unit, unit.slice(unit.indexOf('<' + prefix + 'parameter'))]) {
       const text = open + unit.slice(0, unit.indexOf('</')) + next + '</' + open.slice(1);
       for (const parts of [[text], [...text]]) {
-        const { transform } = modelOutput(dialect, { tools, template: { enable_thinking: false } });
+        const { transform } = modelOutput(dialect, { tools, reasoningEffort: 'none' });
         await assert.rejects(
           async () => {
             for (const part of parts) await transform(delta(part));
@@ -341,7 +376,7 @@ void test('invalid tool definitions, unknown tools and incomplete arguments fail
   ]) {
     const { transform } = modelOutput(bad.includes('DSML') ? 'dsml' : 'qwen', {
       tools,
-      template: { enable_thinking: false },
+      reasoningEffort: 'none',
     });
     await assert.rejects(
       async () => {

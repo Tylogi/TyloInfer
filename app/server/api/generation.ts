@@ -306,7 +306,6 @@ export class GenerationController {
       'enable_mtp',
       'mtp_max_draft_tokens',
       'enable_vision',
-      'chat_template_kwargs',
       'n',
     ]);
     const budget = http.request.headers['x-tyloinfer-output-budget'];
@@ -323,6 +322,8 @@ export class GenerationController {
     }
     if (input.n !== undefined && input.n !== 1)
       throw new ServerError(400, 'unsupported_candidates', 'Only n=1 is supported');
+    if (input.reasoning_effort === 'on')
+      throw new ServerError(400, 'invalid_reasoning_effort', 'Invalid reasoning effort');
     if (input.max_tokens !== undefined && input.max_completion_tokens !== undefined)
       throw new ServerError(400, 'conflicting_tokens', 'Specify one output token limit');
     if (input.stream !== undefined && typeof input.stream !== 'boolean')
@@ -344,7 +345,6 @@ export class GenerationController {
       enable_mtp: 'enableMtp',
       mtp_max_draft_tokens: 'mtpMaxDraftTokens',
       enable_vision: 'enableVision',
-      chat_template_kwargs: 'template',
     };
     const raw: Record<string, unknown> = {};
     for (const field of [
@@ -365,37 +365,10 @@ export class GenerationController {
       'enable_mtp',
       'mtp_max_draft_tokens',
       'enable_vision',
-      'chat_template_kwargs',
     ])
       if (input[field] !== undefined) raw[mapping[field] ?? field] = input[field];
+    if (input.reasoning_effort != null) raw.reasoningEffort = input.reasoning_effort;
     const options = generationOptions(raw);
-    const effort = input.reasoning_effort;
-    if (effort != null) {
-      if (
-        typeof effort !== 'string' ||
-        !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)
-      )
-        throw new ServerError(
-          400,
-          'invalid_reasoning_effort',
-          'Expected none, minimal, low, medium, high, xhigh or max',
-        );
-      const enabled = effort !== 'none';
-      const { reasoning_effort: nested, ...template } = options.template ?? {};
-      const templateEffort = nested === 'off' ? 'none' : nested;
-      if (
-        (template.enable_thinking !== undefined && template.enable_thinking !== enabled) ||
-        (templateEffort != null && templateEffort !== effort)
-      )
-        throw new ServerError(
-          400,
-          'conflicting_reasoning_effort',
-          'reasoning_effort conflicts with chat_template_kwargs',
-        );
-      template.enable_thinking = enabled;
-      if (enabled) template.reasoning_effort = effort;
-      options.template = template;
-    }
     const streamOptions =
       input.stream_options === undefined ? {} : object(input.stream_options, ['include_usage']);
     if (
@@ -619,10 +592,22 @@ export class GenerationController {
     ] as const)
       if (input[key] !== undefined) rawOptions[target] = input[key];
     if (input.thinking !== undefined) {
-      const thinking = object(input.thinking, ['type']);
-      if (thinking.type !== 'adaptive' && thinking.type !== 'disabled')
-        throw new ServerError(400, 'unsupported_thinking', 'Use adaptive or disabled thinking');
-      rawOptions.template = { enable_thinking: thinking.type === 'adaptive' };
+      const thinking = object(input.thinking, ['type', 'budget_tokens']);
+      if (
+        thinking.type !== 'adaptive' &&
+        thinking.type !== 'enabled' &&
+        thinking.type !== 'disabled'
+      )
+        throw new ServerError(
+          400,
+          'unsupported_thinking',
+          'Use adaptive, enabled or disabled thinking',
+        );
+      if (thinking.type === 'disabled' && thinking.budget_tokens !== undefined)
+        throw new ServerError(400, 'invalid_thinking', 'Disabled thinking cannot have a budget');
+      if (thinking.budget_tokens !== undefined)
+        integer(thinking.budget_tokens, 'thinking.budget_tokens', 1);
+      rawOptions.reasoningEffort = thinking.type === 'disabled' ? 'none' : 'on';
     }
     if (input.tools !== undefined) {
       if (!Array.isArray(input.tools))

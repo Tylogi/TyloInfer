@@ -11,7 +11,7 @@ export function statusWithCapabilities(
     'backend',
     'model_capabilities',
     'decision_capabilities',
-    'chat_template_capabilities',
+    'thinking',
     'vision_available',
     'mtp_available',
     'duplex_available',

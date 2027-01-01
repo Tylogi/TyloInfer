@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -23,8 +24,10 @@ class TextProcessor {
   public:
     static std::unique_ptr<TextProcessor> load(const ModelSource& source, const std::string& tokenizer_path,
                                                std::int32_t vocabulary);
-    TextProcessor(const std::string& tokenizer_path, std::int32_t expected_vocabulary);
-    TextProcessor(const std::vector<std::uint8_t>& tokenizer_gguf, std::int32_t expected_vocabulary);
+    TextProcessor(const std::string& tokenizer_path, std::int32_t expected_vocabulary,
+                  std::string_view architecture = {});
+    TextProcessor(const std::vector<std::uint8_t>& tokenizer_gguf, std::int32_t expected_vocabulary,
+                  std::string_view architecture = {});
     ~TextProcessor();
 
     TextProcessor(const TextProcessor&) = delete;

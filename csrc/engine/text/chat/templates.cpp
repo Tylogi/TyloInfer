@@ -61,7 +61,7 @@ struct ChatTemplates {
 
     std::pair<std::string, bool> prefix_policy(const engine::TemplateInputs& inputs) {
         std::lock_guard<std::mutex> lock(prefix_policy_mutex);
-        json key{{"kwargs", inputs.chat_template_kwargs},
+        json key{{"reasoning_effort", inputs.reasoning_effort},
                  {"thinking", inputs.enable_thinking},
                  {"tool_choice", inputs.tool_choice},
                  {"parallel", inputs.parallel_tool_calls}};
@@ -190,7 +190,7 @@ std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, en
                 system_inputs.reasoning_format = inputs.reasoning_format;
                 system_inputs.enable_thinking = inputs.enable_thinking;
                 system_inputs.now = inputs.now;
-                system_inputs.chat_template_kwargs = inputs.chat_template_kwargs;
+                system_inputs.reasoning_effort = inputs.reasoning_effort;
                 system_inputs.add_bos = inputs.add_bos;
                 system_inputs.add_eos = inputs.add_eos;
                 system_inputs.force_pure_content = inputs.force_pure_content;

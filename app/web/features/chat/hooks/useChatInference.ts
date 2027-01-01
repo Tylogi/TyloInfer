@@ -31,19 +31,14 @@ export function useChatInference(mode: SessionMode) {
     [settings, mode, runtime, realtime],
   );
   const instance = instances.find((item) => item.model === model && item.state !== 'failed');
-  const template =
-    !runtime?.model || runtime.model === model ? runtime?.chat_template_capabilities : undefined;
-  const thinkingSupported = template?.thinking?.supported === true;
-  const effort = template?.reasoning_effort;
-  const reasoningValues =
-    (effort?.supported ?? thinkingSupported)
-      ? (effort?.values ?? EMPTY_REASONING_VALUES)
-      : EMPTY_REASONING_VALUES;
+  const thinking = !runtime?.model || runtime.model === model ? runtime?.thinking : undefined;
+  const reasoningValues = thinking?.levels ?? EMPTY_REASONING_VALUES;
   const reasoningEffort =
-    (!thinkingSupported || effectiveSettings.enableThinking) &&
-    reasoningValues.includes(effectiveSettings.reasoningEffort)
-      ? effectiveSettings.reasoningEffort
-      : null;
+    mode !== 'text'
+      ? 'none'
+      : reasoningValues.includes(effectiveSettings.reasoningEffort)
+        ? effectiveSettings.reasoningEffort
+        : thinking?.default_level || null;
   const capabilities =
     runtimeContext.capabilities?.model === model ? runtimeContext.capabilities : null;
   const visionSupported = Boolean(
@@ -102,12 +97,11 @@ export function useChatInference(mode: SessionMode) {
       frequency_penalty: effectiveSettings.frequencyPenalty,
       repetition_penalty: effectiveSettings.repetitionPenalty,
       seed: effectiveSettings.seed,
-      enable_thinking: thinkingSupported && effectiveSettings.enableThinking,
       enable_vision: effectiveSettings.enableVision,
       enable_mtp: mtpSupported && mtpAvailable && effectiveSettings.enableMtp,
       reasoning_effort: reasoningEffort,
     }),
-    [effectiveSettings, thinkingSupported, reasoningEffort, mtpSupported, mtpAvailable],
+    [effectiveSettings, reasoningEffort, mtpSupported, mtpAvailable],
   );
 
   const updateGlobalInference = useCallback(
@@ -131,7 +125,6 @@ export function useChatInference(mode: SessionMode) {
       capabilities,
       effectiveSettings,
       sampling,
-      thinkingSupported,
       reasoningValues,
       visionSupported,
       visionAvailable,
@@ -150,7 +143,6 @@ export function useChatInference(mode: SessionMode) {
       capabilities,
       effectiveSettings,
       sampling,
-      thinkingSupported,
       reasoningValues,
       visionSupported,
       visionAvailable,

@@ -56,7 +56,6 @@ export function systemOne(value: unknown) {
     'state',
     'questions',
     'instructions',
-    'chat_template_kwargs',
     'cache_salt',
     'joint',
     'media',
@@ -100,7 +99,7 @@ const OPTIONS = [
   'parallelToolCalls',
   'responseFormat',
   'reasoningFormat',
-  'template',
+  'reasoningEffort',
   'enableVision',
   'enableMtp',
   'mtpMaxDraftTokens',
@@ -173,6 +172,12 @@ export function generationOptions(value: unknown): GenerationOptions {
       if (fn.parameters !== undefined) object(fn.parameters);
     }
   if (input.responseFormat !== undefined) object(input.responseFormat);
-  if (input.template !== undefined) object(input.template);
+  const effort = input.reasoningEffort;
+  if (
+    effort !== undefined &&
+    (typeof effort !== 'string' ||
+      !['none', 'on', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort))
+  )
+    throw new ServerError(400, 'invalid_reasoning_effort', 'Invalid reasoning effort');
   return input;
 }

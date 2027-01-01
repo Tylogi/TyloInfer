@@ -330,8 +330,10 @@ export class ToolCallBatch {
 export function modelOutput(dialect: Dialect, options: GenerationOptions) {
   const tools = schemas(options);
   const parser = tools.size ? toolStream(dialect, tools) : undefined;
-  let tagged = options.template?.enable_thinking !== false;
-  let thinking = true,
+  const reasoningFormat = dialect.startsWith('dsml') ? 'none' : 'auto';
+  // DSML prompts can end in an implicit <think>. Native parsers already separate reasoning.
+  let tagged = options.reasoningEffort !== 'none',
+    thinking = tagged && reasoningFormat === 'none',
     afterReasoning = false,
     pending = '',
     nativeCalls = false;
@@ -344,7 +346,11 @@ export function modelOutput(dialect: Dialect, options: GenerationOptions) {
     const { content = '', reasoning_content = '', ...delta } = event.delta ?? {};
     let text = content,
       reasoning = reasoning_content;
-    if (reasoning) tagged = false;
+    if (reasoning) {
+      tagged = false;
+      text = pending + content;
+      pending = '';
+    }
     if (tagged) {
       const source = pending + content;
       const keep =
@@ -359,7 +365,7 @@ export function modelOutput(dialect: Dialect, options: GenerationOptions) {
         afterReasoning = false;
         // Reasoning delimiters inside a tool argument are part of its value.
         if (!parser?.insideCall && part === '<think>') thinking = true;
-        else if (!parser?.insideCall && part === '</think>') {
+        else if (thinking && part === '</think>') {
           thinking = false;
           afterReasoning = true;
         } else if (thinking) reasoning += part;
@@ -384,7 +390,7 @@ export function modelOutput(dialect: Dialect, options: GenerationOptions) {
     return Object.keys(out).length ? [{ event: 'delta', delta: out }, event] : [event];
   }
   return {
-    reasoningFormat: dialect.startsWith('dsml') ? 'none' : 'auto',
+    reasoningFormat,
     // Parse in arrival order and deliver failures through the stream's promise.
     transform: (event: GenerationEvent) =>
       new Promise<GenerationEvent[]>((resolve) => resolve(parse(event))),

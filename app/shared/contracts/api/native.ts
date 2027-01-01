@@ -161,10 +161,7 @@ export interface NativeRuntimeStatus {
   sampling_defaults?: Record<string, unknown>;
   duplex_sampling_defaults?: Record<string, unknown>;
   tts_sampling_defaults?: Record<string, unknown>;
-  chat_template_capabilities?: {
-    thinking?: { supported?: boolean };
-    reasoning_effort?: { values?: string[] };
-  };
+  thinking?: { levels: string[]; default_level: string };
   model_capabilities?: { features?: Record<string, boolean> };
   decision_capabilities?: ModelCapabilities;
   vision_available?: boolean;

@@ -67,7 +67,7 @@ csrc/engine/requests/
 | `ToolChoice` | `Auto`, `Required`, `None` | 工具选择策略枚举 |
 | `ReasoningFormat` | `None`, `Auto`, `DeepSeek`, `DeepSeekLegacy` 等受控枚举 | 思考内容解析模式 |
 | `Continuation` | `None`, `Auto`, `Reasoning`, `Content` | 末条消息续写模式 |
-| `TemplateInputs` | `messages`, `grammar`, `json_schema`, `add_generation_prompt`, `continue_final_message`, `use_jinja`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning_format`, `enable_thinking`, `now`, `chat_template_kwargs`, `add_bos`, `add_eos`, `force_pure_content` | 聊天模板渲染所需完整输入值 |
+| `TemplateInputs` | `messages`, `grammar`, `json_schema`, `add_generation_prompt`, `continue_final_message`, `use_jinja`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning_format`, `reasoning_effort`, `enable_thinking`, `now`, `add_bos`, `add_eos`, `force_pure_content` | 聊天模板渲染所需完整输入值 |
 | `ChatInput` | `template_inputs`, `preformatted_prompt`, `parallel_tool_calls` | 提交给引擎的对话请求输入（与 `InferenceInput` / `media::Input` 区分） |
 
 ### 4.2 准备前 vs 准备后请求分离（`request.h`）

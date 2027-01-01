@@ -149,6 +149,8 @@ const errorStatuses: Partial<Record<ErrorCode, number>> = {
 
 export function detailError(detail: ErrorDetail, httpStatus?: number) {
   const reason = detail.metadata.reason;
+  if (detail.metadata.field_path === 'reasoning_effort')
+    return new ServerError(400, 'unsupported_reasoning_effort', detail.message);
   if (detail.code === ErrorCode.ERROR_CODE_INVALID_SPEC && reason)
     return new ServerError(httpStatus === 503 ? 503 : 422, reason, detail.message);
   return new ServerError(

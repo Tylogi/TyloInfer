@@ -3,6 +3,7 @@
 #include "engine/generation/policy.h"
 #include "engine/models/prompt.h"
 #include "engine/models/source/decision.h"
+#include "engine/models/source/tokenizer_inspect.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/text/tokenizer/tokenizer.h"
 #include <nlohmann/json.hpp>
@@ -116,6 +117,9 @@ void test_embedded_hf_tokenizer() {
     using namespace tyloi::engine;
     EmbeddedTokenizerFixture source;
     const auto processor = tyloi::text::TextProcessor::load(source, "", 8);
+    require(tyloi::models::inspect_tokenizer(source).thinking &&
+                processor->chat_template_capabilities().default_thinking_level == "on",
+            "model inspection and generation must use the same profile even without Jinja thinking tags");
     const auto& tokenizer = processor->tokenizer();
     require(tokenizer.vocab_size() == 8 && tokenizer.eos_token() == 3 && !tokenizer.add_bos(),
             "embedded generation settings changed");
@@ -183,50 +187,43 @@ int main() try {
     test_embedded_hf_tokenizer();
     test_decision_temperature();
     using namespace tyloi::engine;
-    const auto render_effort = [](tyloi::text::TextProcessor& processor, bool enabled,
-                                  const char* explicit_effort = nullptr) {
+    TokenizerFixture thinking("{% if enable_thinking %}on{% else %}off{% endif %}:{{ reasoning_effort|default('-') }}");
+    const auto render = [&](std::string_view family, std::string effort = {}, bool audio = false) {
+        tyloi::text::TextProcessor processor(thinking.path.string(), thinking.vocabulary, family);
         InferenceInput request;
-        request.chat = true;
         request.sampling.max_tokens = 1;
+        if (audio)
+            request.media.emplace().audio_features.push_back(1);
         auto& inputs = request.chat_input.emplace().template_inputs;
         inputs.messages.emplace_back("user", "question");
-        inputs.enable_thinking = enabled;
-        if (explicit_effort)
-            inputs.chat_template_kwargs["reasoning_effort"] = explicit_effort;
+        inputs.reasoning_effort = std::move(effort);
         std::string prompt;
-        processor.prepare(std::move(request), 1024, &prompt);
+        const auto work = processor.prepare(std::move(request), 1024, &prompt);
+        require(work.sampling.enable_thinking == prompt.starts_with("on:"), "Jinja and sampling disagree");
         return prompt;
     };
-    {
-        TokenizerFixture effort_only(
-            "{% if reasoning_effort is not defined %}{% set reasoning_effort = 'high' %}{% endif %}"
-            "{% if reasoning_effort in ['no_think','low','high','max'] %}{{ reasoning_effort }}{% endif %}"
-            "{% for message in messages %}{{ message['content'] }}{% endfor %}");
-        tyloi::text::TextProcessor processor(effort_only.path.string(), effort_only.vocabulary);
-        require(render_effort(processor, false).starts_with("no_think"),
-                "disabled thinking was lost in effort-only template");
-        require(render_effort(processor, true).starts_with("high"), "default effort was overridden");
-        require(render_effort(processor, false, R"("low")").starts_with("low"), "explicit effort was overridden");
-        const auto caps = processor.chat_template_capabilities();
-        require(caps.thinking && caps.reasoning_effort_values == std::vector<std::string>{"low", "high", "max"},
-                "effort-only controls are missing");
-    }
-    {
-        TokenizerFixture effort_scale(
-            "{% set effort_map = {'none':0.0,'minimal':0.1,'low':0.2,'medium':0.6,'high':0.9,'xhigh':0.99} %}"
-            "{{ effort_map[reasoning_effort|default('high')] }}"
-            "{% for message in messages %}{{ message['content'] }}{% endfor %}");
-        tyloi::text::TextProcessor processor(effort_scale.path.string(), effort_scale.vocabulary);
-        const auto caps = processor.chat_template_capabilities();
-        require(!caps.thinking && caps.reasoning_effort_values ==
-                                      std::vector<std::string>{"none", "minimal", "low", "medium", "high", "xhigh"},
-                "effort scale should not require an independent thinking switch");
-        require(render_effort(processor, false) == render_effort(processor, true, R"("none")"),
-                "disabled thinking used the default effort");
-        require(render_effort(processor, false) != render_effort(processor, true),
-                "an effort-only template ignored the off switch");
-        require(render_effort(processor, false, R"("low")") == render_effort(processor, true, R"("low")"),
-                "explicit map effort was overridden");
+    require(render("generic_qwen") == "off:-" && render("lfm3", "none") == "off:-", "unregistered thinking");
+    require(render("qwen3_5") == "on:-" && render("qwen3_5", "low") == "on:-", "switch default or alias");
+    require(render("gemma4") == "off:-" && render("gemma4", "high") == "on:-", "Gemma switch default");
+    require(render("deepseek_v4", "none") == "off:-", "DeepSeek ignored none");
+    require(render("minicpmo45", "on", true) == "off:-", "audio must disable thinking");
+    require(render("hy_v4_flash") == "on:high" && render("hy_v4_flash", "none") == "off:no_think", "HY4 effort");
+    require(render("qwen4") == "on:high" && render("qwen4_moe", "none") == "off:off", "Qwen4 effort");
+    require(render("qwen4_exp") == "on:xhigh" && render("qwen4_exp", "medium") == "on:medium", "Qwen4 Exp effort");
+    require(render("qwen4", "on") == "on:high" && render("qwen4_exp", "on") == "on:xhigh",
+            "on must resolve to the model's default enabled level");
+    require(render("inkling2_loop", "max") == "on:max" && render("inkling2_loop", "none") == "off:none",
+            "Inkling effort");
+    for (std::string_view family : {"generic_qwen", "qwen4_exp"}) {
+        bool rejected = false;
+        try {
+            (void)render(family, "high");
+        } catch (const InferenceInputError& error) {
+            const auto expected = family == "generic_qwen" ? "none" : "none, low, medium, xhigh";
+            rejected = error.field == "reasoning_effort" &&
+                       std::string_view(error.what()).find(expected) != std::string_view::npos;
+        }
+        require(rejected, "unsupported reasoning effort must report the allowed values");
     }
     require(TemplateInputs{}.reasoning_format == ReasoningFormat::None &&
                 ChatInput{}.template_inputs.reasoning_format == ReasoningFormat::Auto,
@@ -320,7 +317,7 @@ int main() try {
         require(rejected, "required prefix accepted insufficient restored tokens");
     }
 
-    tyloi::text::TextProcessor processor(fixture.path.string(), fixture.vocabulary);
+    tyloi::text::TextProcessor processor(fixture.path.string(), fixture.vocabulary, "deepseek_v41");
     for (const auto& prompt : std::vector<std::string>{"abc", "<s>abc</s>", std::string(4096, 'a')})
         require(processor.count_tokens(prompt) == processor.tokenizer().tokenize(prompt, false, false).size(),
                 "token count differs from raw scoring tokenization");
@@ -339,9 +336,8 @@ int main() try {
             InferenceInput input;
             input.chat = true;
             input.sampling.max_tokens = 1;
-            input.sampling.enable_thinking = false;
             input.prefix_cache_enabled = enabled;
-            input.chat_input.emplace();
+            input.chat_input.emplace().template_inputs.reasoning_effort = "none";
             std::string prompt = "a";
             for (int i = 0; i < images; ++i)
                 prompt += "<｜deepseek_image｜>b";

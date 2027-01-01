@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -36,7 +35,6 @@ struct DecisionTextRead {
 
 struct DecisionText {
     std::vector<DecisionTextRead> reads;
-    std::map<std::string, std::string> chat_template_kwargs;
     std::string cache_salt;
     std::string model_format_request;
     bool prefix_cache = true, full_vocabulary = true;

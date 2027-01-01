@@ -15,7 +15,7 @@ export interface SamplingParams {
   presencePenalty?: number | undefined;
   frequencyPenalty?: number | undefined;
   repetitionPenalty?: number | undefined;
-  enableThinking?: boolean | undefined;
+  reasoningEffort?: string | undefined;
   enableVision?: boolean | undefined;
   enableMtp?: boolean | undefined;
   mtpMaxDraftTokens?: number | undefined;
@@ -47,12 +47,6 @@ export interface ChatInput {
   jsonSchema?: string | undefined;
   reasoningFormat?: string | undefined;
   continuation?: boolean | undefined;
-  chatTemplateKwargs: { [key: string]: string };
-}
-
-export interface ChatInput_ChatTemplateKwargsEntry {
-  key: string;
-  value: string;
 }
 
 /** Tensor data uses contiguous little-endian values with no padding. */
@@ -166,17 +160,11 @@ export interface DecideRequest {
   instanceId: string;
   targetPairedDecision: boolean;
   reads: DecisionTextRead[];
-  chatTemplateKwargs: { [key: string]: string };
   cacheSalt: string;
   prefixCache: boolean;
   fullVocabulary: boolean;
   media: MediaAttachment[];
   mediaPrompt: string;
-}
-
-export interface DecideRequest_ChatTemplateKwargsEntry {
-  key: string;
-  value: string;
 }
 
 export interface DecisionReadResult {
@@ -347,7 +335,7 @@ function createBaseSamplingParams(): SamplingParams {
     presencePenalty: undefined,
     frequencyPenalty: undefined,
     repetitionPenalty: undefined,
-    enableThinking: undefined,
+    reasoningEffort: undefined,
     enableVision: undefined,
     enableMtp: undefined,
     mtpMaxDraftTokens: undefined,
@@ -380,8 +368,8 @@ export const SamplingParams: MessageFns<SamplingParams> = {
     if (message.repetitionPenalty !== undefined) {
       writer.uint32(57).double(message.repetitionPenalty);
     }
-    if (message.enableThinking !== undefined) {
-      writer.uint32(64).bool(message.enableThinking);
+    if (message.reasoningEffort !== undefined) {
+      writer.uint32(66).string(message.reasoningEffort);
     }
     if (message.enableVision !== undefined) {
       writer.uint32(72).bool(message.enableVision);
@@ -480,11 +468,11 @@ export const SamplingParams: MessageFns<SamplingParams> = {
           continue;
         }
         case 8: {
-          if (tag !== 64) {
+          if (tag !== 66) {
             break;
           }
 
-          message.enableThinking = reader.bool();
+          message.reasoningEffort = reader.string();
           continue;
         }
         case 9: {
@@ -711,7 +699,6 @@ function createBaseChatInput(): ChatInput {
     jsonSchema: undefined,
     reasoningFormat: undefined,
     continuation: undefined,
-    chatTemplateKwargs: {},
   };
 }
 
@@ -741,9 +728,6 @@ export const ChatInput: MessageFns<ChatInput> = {
     if (message.continuation !== undefined) {
       writer.uint32(64).bool(message.continuation);
     }
-    Object.entries(message.chatTemplateKwargs).forEach(([key, value]) => {
-      ChatInput_ChatTemplateKwargsEntry.encode({ key, value }, writer.uint32(74).fork()).join();
-    });
     return writer;
   },
 
@@ -816,68 +800,6 @@ export const ChatInput: MessageFns<ChatInput> = {
           }
 
           message.continuation = reader.bool();
-          continue;
-        }
-        case 9: {
-          if (tag !== 74) {
-            break;
-          }
-
-          const entry9 = ChatInput_ChatTemplateKwargsEntry.decode(reader, reader.uint32());
-          if (entry9.value !== undefined) {
-            message.chatTemplateKwargs[entry9.key] = entry9.value;
-          }
-          continue;
-        }
-      }
-      if ((tag & 7) === 4 || tag === 0) {
-        break;
-      }
-      reader.skip(tag & 7);
-    }
-    return message;
-  },
-};
-
-function createBaseChatInput_ChatTemplateKwargsEntry(): ChatInput_ChatTemplateKwargsEntry {
-  return { key: '', value: '' };
-}
-
-export const ChatInput_ChatTemplateKwargsEntry: MessageFns<ChatInput_ChatTemplateKwargsEntry> = {
-  encode(
-    message: ChatInput_ChatTemplateKwargsEntry,
-    writer: BinaryWriter = new BinaryWriter(),
-  ): BinaryWriter {
-    if (message.key !== '') {
-      writer.uint32(10).string(message.key);
-    }
-    if (message.value !== '') {
-      writer.uint32(18).string(message.value);
-    }
-    return writer;
-  },
-
-  decode(input: BinaryReader | Uint8Array, length?: number): ChatInput_ChatTemplateKwargsEntry {
-    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = createBaseChatInput_ChatTemplateKwargsEntry();
-    while (reader.pos < end) {
-      const tag = reader.uint32();
-      switch (tag >>> 3) {
-        case 1: {
-          if (tag !== 10) {
-            break;
-          }
-
-          message.key = reader.string();
-          continue;
-        }
-        case 2: {
-          if (tag !== 18) {
-            break;
-          }
-
-          message.value = reader.string();
           continue;
         }
       }
@@ -1937,7 +1859,6 @@ function createBaseDecideRequest(): DecideRequest {
     instanceId: '',
     targetPairedDecision: false,
     reads: [],
-    chatTemplateKwargs: {},
     cacheSalt: '',
     prefixCache: false,
     fullVocabulary: false,
@@ -1957,9 +1878,6 @@ export const DecideRequest: MessageFns<DecideRequest> = {
     for (const v of message.reads) {
       DecisionTextRead.encode(v, writer.uint32(26).fork()).join();
     }
-    Object.entries(message.chatTemplateKwargs).forEach(([key, value]) => {
-      DecideRequest_ChatTemplateKwargsEntry.encode({ key, value }, writer.uint32(34).fork()).join();
-    });
     if (message.cacheSalt !== '') {
       writer.uint32(42).string(message.cacheSalt);
     }
@@ -2007,17 +1925,6 @@ export const DecideRequest: MessageFns<DecideRequest> = {
           }
 
           message.reads.push(DecisionTextRead.decode(reader, reader.uint32()));
-          continue;
-        }
-        case 4: {
-          if (tag !== 34) {
-            break;
-          }
-
-          const entry4 = DecideRequest_ChatTemplateKwargsEntry.decode(reader, reader.uint32());
-          if (entry4.value !== undefined) {
-            message.chatTemplateKwargs[entry4.key] = entry4.value;
-          }
           continue;
         }
         case 5: {
@@ -2069,61 +1976,6 @@ export const DecideRequest: MessageFns<DecideRequest> = {
     return message;
   },
 };
-
-function createBaseDecideRequest_ChatTemplateKwargsEntry(): DecideRequest_ChatTemplateKwargsEntry {
-  return { key: '', value: '' };
-}
-
-export const DecideRequest_ChatTemplateKwargsEntry: MessageFns<DecideRequest_ChatTemplateKwargsEntry> =
-  {
-    encode(
-      message: DecideRequest_ChatTemplateKwargsEntry,
-      writer: BinaryWriter = new BinaryWriter(),
-    ): BinaryWriter {
-      if (message.key !== '') {
-        writer.uint32(10).string(message.key);
-      }
-      if (message.value !== '') {
-        writer.uint32(18).string(message.value);
-      }
-      return writer;
-    },
-
-    decode(
-      input: BinaryReader | Uint8Array,
-      length?: number,
-    ): DecideRequest_ChatTemplateKwargsEntry {
-      const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
-      const end = length === undefined ? reader.len : reader.pos + length;
-      const message = createBaseDecideRequest_ChatTemplateKwargsEntry();
-      while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-          case 1: {
-            if (tag !== 10) {
-              break;
-            }
-
-            message.key = reader.string();
-            continue;
-          }
-          case 2: {
-            if (tag !== 18) {
-              break;
-            }
-
-            message.value = reader.string();
-            continue;
-          }
-        }
-        if ((tag & 7) === 4 || tag === 0) {
-          break;
-        }
-        reader.skip(tag & 7);
-      }
-      return message;
-    },
-  };
 
 function createBaseDecisionReadResult(): DecisionReadResult {
   return {

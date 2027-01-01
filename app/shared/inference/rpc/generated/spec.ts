@@ -180,8 +180,8 @@ export interface RuntimeInfo {
   vocabSize: number;
   capabilities?: RuntimeCapabilities | undefined;
   decisionCapabilities?: RuntimeCapabilities | undefined;
-  thinking: boolean;
-  reasoningEffortValues: string[];
+  thinkingLevels: string[];
+  defaultThinkingLevel: string;
   mtpAvailable: boolean;
   duplex: boolean;
   probability: boolean;
@@ -1636,8 +1636,8 @@ function createBaseRuntimeInfo(): RuntimeInfo {
     vocabSize: 0,
     capabilities: undefined,
     decisionCapabilities: undefined,
-    thinking: false,
-    reasoningEffortValues: [],
+    thinkingLevels: [],
+    defaultThinkingLevel: '',
     mtpAvailable: false,
     duplex: false,
     probability: false,
@@ -1670,11 +1670,11 @@ export const RuntimeInfo: MessageFns<RuntimeInfo> = {
     if (message.decisionCapabilities !== undefined) {
       RuntimeCapabilities.encode(message.decisionCapabilities, writer.uint32(50).fork()).join();
     }
-    if (message.thinking !== false) {
-      writer.uint32(56).bool(message.thinking);
+    for (const v of message.thinkingLevels) {
+      writer.uint32(58).string(v);
     }
-    for (const v of message.reasoningEffortValues) {
-      writer.uint32(66).string(v);
+    if (message.defaultThinkingLevel !== '') {
+      writer.uint32(66).string(message.defaultThinkingLevel);
     }
     if (message.mtpAvailable !== false) {
       writer.uint32(72).bool(message.mtpAvailable);
@@ -1747,11 +1747,11 @@ export const RuntimeInfo: MessageFns<RuntimeInfo> = {
           continue;
         }
         case 7: {
-          if (tag !== 56) {
+          if (tag !== 58) {
             break;
           }
 
-          message.thinking = reader.bool();
+          message.thinkingLevels.push(reader.string());
           continue;
         }
         case 8: {
@@ -1759,7 +1759,7 @@ export const RuntimeInfo: MessageFns<RuntimeInfo> = {
             break;
           }
 
-          message.reasoningEffortValues.push(reader.string());
+          message.defaultThinkingLevel = reader.string();
           continue;
         }
         case 9: {

@@ -457,6 +457,7 @@ void test('System One uses the selected model, generate scope and shared decisio
     { videos: ['data:video/mp4;base64,AQ=='], media: [] },
     { mfq_multimodal: {}, media_prompt: 'fake' },
     { prefix_cache: true },
+    { chat_template_kwargs: {} },
   ])
     assert.equal((await f.call(path, 'POST', { ...input, ...invalid })).status, 400);
 
@@ -2334,65 +2335,86 @@ void test('malformed request targets do not crash the listener and repository RE
   }
 });
 
-void test('OpenAI reasoning_effort reaches the model template and rejects conflicting settings', async (t) => {
+void test('chat and native requests pass reasoning effort to sampling without template overrides', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get('fixture');
-  const generate = t.mock.method(model, 'generate');
+  const generate = t.mock.method(f.models.rpc, 'generate');
+  const messages = [{ role: 'user', content: 'hello' }];
   const chat = (fields: Record<string, unknown>) =>
-    f.call('/v1/chat/completions', 'POST', {
-      model: model.name,
-      messages: [{ role: 'user', content: 'hello' }],
-      ...fields,
-    });
-  for (const reasoning_effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
-    const response = await chat({
-      reasoning_effort,
-      stream: reasoning_effort === 'xhigh',
-      chat_template_kwargs: { preserve_thinking: false },
-    });
+    f.call('/v1/chat/completions', 'POST', { model: model.name, messages, ...fields });
+  for (const reasoning_effort of [
+    undefined,
+    null,
+    'none',
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ]) {
+    const response = await chat({ reasoning_effort, stream: reasoning_effort === 'xhigh' });
     assert.equal(response.status, 200, await response.text());
-    assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, {
-      enable_thinking: true,
-      reasoning_effort,
-      preserve_thinking: false,
-    });
+    assert.equal(
+      generate.mock.calls.at(-1)?.arguments[0].sampling?.reasoningEffort,
+      reasoning_effort ?? undefined,
+    );
   }
-  assert.equal((await chat({ reasoning_effort: 'none' })).status, 200);
-  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, { enable_thinking: false });
-  const template = { reasoning_effort: 'high' };
-  assert.equal(
-    (await chat({ reasoning_effort: null, chat_template_kwargs: template })).status,
-    200,
-  );
-  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, template);
-  const session = f.sessions.create({});
-  const response = await fetch(f.url + '/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
-    body: JSON.stringify({
-      model: model.name,
-      messages: [{ role: 'user', content: 'hello' }],
-      stream: true,
-      reasoning_effort: 'high',
-      chat_template_kwargs: template,
-    }),
-  });
-  assert.match(await response.text(), /data: \[DONE\]/);
-  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, {
-    ...template,
-    enable_thinking: true,
+  const native = (options: Record<string, unknown>) =>
+    f.call(`/api/models/${model.id}/generate`, 'POST', { messages, options });
+  for (const reasoningEffort of ['none', 'on']) {
+    assert.equal((await native({ reasoningEffort })).status, 200);
+    assert.equal(
+      generate.mock.calls.at(-1)?.arguments[0].sampling?.reasoningEffort,
+      reasoningEffort,
+    );
+  }
+  assert.deepEqual((await model.status()).runtime?.thinking, {
+    levels: ['none', 'on'],
+    default_level: 'on',
   });
   generate.mock.resetCalls();
-  for (const reasoning_effort of ['', 'unknown', 1, true, ['high']])
-    assert.equal((await chat({ reasoning_effort })).status, 400);
-  for (const chat_template_kwargs of [
-    { enable_thinking: false },
-    { reasoning_effort: 'low' },
-    'invalid',
-  ])
-    assert.equal((await chat({ reasoning_effort: 'high', chat_template_kwargs })).status, 400);
+  for (const reasoning_effort of ['on', '', 'unknown', 1, true, ['high']]) {
+    const response = await chat({ reasoning_effort });
+    assert.equal(response.status, 400);
+    assert.equal((await readJson<ErrorBody>(response)).error.code, 'invalid_reasoning_effort');
+  }
+  assert.equal((await native({ template: {} })).status, 400);
+  assert.equal((await chat({ chat_template_kwargs: {} })).status, 400);
   assert.equal(generate.mock.callCount(), 0);
+});
+
+void test('Anthropic thinking passes the on/off choice to the engine', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const generate = t.mock.method(f.models.rpc, 'generate');
+  const send = (thinking: unknown) =>
+    f.call('/v1/messages', 'POST', {
+      model: 'fixture',
+      max_tokens: 2048,
+      messages: [{ role: 'user', content: 'hello' }],
+      thinking,
+    });
+  for (const [thinking, expected] of [
+    [{ type: 'enabled', budget_tokens: 1024 }, 'on'],
+    [{ type: 'disabled' }, 'none'],
+    [{ type: 'adaptive' }, 'on'],
+    [undefined, undefined],
+  ] as const) {
+    assert.equal((await send(thinking)).status, 200);
+    assert.equal(generate.mock.calls.at(-1)?.arguments[0].sampling?.reasoningEffort, expected);
+  }
+  const runtime = (await f.models.rpc.listInstances({})).instances[0]!.runtime!;
+  runtime.thinkingLevels = ['none', 'low', 'high'];
+  runtime.defaultThinkingLevel = 'none';
+  assert.equal((await send({ type: 'adaptive' })).status, 200);
+  assert.equal(generate.mock.calls.at(-1)?.arguments[0].sampling?.reasoningEffort, 'on');
+  assert.equal((await send({ type: 'enabled' })).status, 200);
+  assert.equal(generate.mock.calls.at(-1)?.arguments[0].sampling?.reasoningEffort, 'on');
+  assert.equal((await send({ type: 'unknown' })).status, 400);
+  assert.equal((await send({ type: 'enabled', budget_tokens: 0 })).status, 400);
+  assert.equal((await send({ type: 'disabled', budget_tokens: 1024 })).status, 400);
 });
 
 void test('output budget overrides client defaults and rejects invalid limits', async () => {

@@ -15,6 +15,7 @@ function ModelParameters({ model, useSettings, form, tr }: ModelParametersProps)
   const [result, setResult] = useState('');
   const [editRevision, setEditRevision] = useState<number>();
   const defaults = settings.value?.generation?.[model.id] ?? {};
+  const reasoningEffort = defaults.reasoningEffort === 'off' ? 'none' : defaults.reasoningEffort;
   const fields = [
     ['maxTokens', tr('最大输出 Token', 'Max output tokens'), 1, undefined, 1],
     ['temperature', tr('温度', 'Temperature'), 0],
@@ -59,11 +60,8 @@ function ModelParameters({ model, useSettings, form, tr }: ModelParametersProps)
             Thinking
             <select
               name="reasoningEffort"
-              defaultValue={defaults.reasoningEffort ?? model.reasoning.defaultEffort ?? ''}
+              defaultValue={reasoningEffort ?? model.reasoning.defaultEffort ?? ''}
             >
-              {!model.reasoning.efforts.some((e) => e.id === 'on') && (
-                <option value="">default</option>
-              )}
               {model.reasoning.efforts.map((e) => (
                 <option key={e.id} value={e.id}>
                   {e.name}

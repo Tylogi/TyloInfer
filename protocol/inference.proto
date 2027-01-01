@@ -12,7 +12,7 @@ message SamplingParams {
   optional double presence_penalty = 5;
   optional double frequency_penalty = 6;
   optional double repetition_penalty = 7;
-  optional bool enable_thinking = 8;
+  optional string reasoning_effort = 8;
   optional bool enable_vision = 9;
   optional bool enable_mtp = 10;
   optional int32 mtp_max_draft_tokens = 11;
@@ -44,7 +44,7 @@ message ChatInput {
   optional string json_schema = 6;
   optional string reasoning_format = 7;
   optional bool continuation = 8;
-  map<string, string> chat_template_kwargs = 9;
+  reserved 9;
 }
 
 // Tensor data uses contiguous little-endian values with no padding.
@@ -150,7 +150,7 @@ message DecideRequest {
   string instance_id = 1;
   bool target_paired_decision = 2;
   repeated DecisionTextRead reads = 3;
-  map<string, string> chat_template_kwargs = 4;
+  reserved 4;
   string cache_salt = 5;
   bool prefix_cache = 6;
   bool full_vocabulary = 7;

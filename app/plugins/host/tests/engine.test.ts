@@ -362,8 +362,8 @@ const fixtureInstance = (spec: LoadSpec): InstanceSnapshot => ({
       interleavedVision: false,
       mediaProcessor: 'fixture',
     },
-    thinking: false,
-    reasoningEffortValues: [],
+    thinkingLevels: [],
+    defaultThinkingLevel: '',
     mtpAvailable: false,
     duplex: false,
     probability: false,
@@ -837,7 +837,7 @@ void test('plugin manages models and generates through the host with HTTP unavai
   assert.deepEqual(messages[0], { role: 'system', content: 'Be concise' });
   assert.equal(options.maxTokens, 17);
   assert.equal(options.temperature, 0.25);
-  assert.equal(options.template, undefined);
+  assert.equal('template' in options, false);
   assert.equal(options.sessionId, 'conversation-1');
   assert.equal((await f.call('models/unload', { id: f.model.id })).ok, true);
   assert.equal(f.model.describe().state, 'unloaded');
@@ -1074,11 +1074,7 @@ void test('only unchanged tool cycles notify the local agent, with bounded remin
 void test('DSH selects an advertised effort instead of inserting another default row', async (t) => {
   const f = await fixture(t);
   const runtime = {
-    sampling_defaults: { enable_thinking: true },
-    chat_template_capabilities: {
-      thinking: { supported: true },
-      reasoning_effort: { values: ['high'] },
-    },
+    thinking: { levels: ['none', 'on'], default_level: 'on' },
   };
   t.mock.method(f.model, 'status', () => Promise.resolve({ runtime }));
   const adapter = new EngineAdapter(f.runtime.models);
@@ -1086,10 +1082,12 @@ void test('DSH selects an advertised effort instead of inserting another default
   assert.equal(info.reasoning?.defaultEffort, 'on');
   assert.deepEqual(
     info.reasoning?.efforts.map((e) => e.name),
-    ['off', 'default', 'high'],
+    ['off', 'default'],
   );
-  runtime.sampling_defaults.enable_thinking = false;
-  assert.equal((await adapter.resolveModel(PROVIDER, f.model.id)).reasoning?.defaultEffort, 'off');
+  const legacy = new EngineAdapter(f.runtime.models, undefined, () => ({ reasoningEffort: 'off' }));
+  assert.equal((await legacy.resolveModel(PROVIDER, f.model.id)).reasoning?.defaultEffort, 'none');
+  runtime.thinking.default_level = 'none';
+  assert.equal((await adapter.resolveModel(PROVIDER, f.model.id)).reasoning?.defaultEffort, 'none');
 });
 
 void test('DSH exposes only supported Thinking controls and passes per-model generation settings to the engine', async (t) => {
@@ -1109,21 +1107,18 @@ void test('DSH exposes only supported Thinking controls and passes per-model gen
   t.mock.method(f.model, 'status', () =>
     Promise.resolve({
       runtime: {
-        chat_template_capabilities: {
-          thinking: { supported: true },
-          reasoning_effort: { values: ['high', 'max'] },
-        },
+        thinking: { levels: ['none', 'low', 'high', 'xhigh'], default_level: 'low' },
       },
     }),
   );
   const info = await adapter.resolveModel(PROVIDER, f.model.id);
   assert.deepEqual(
     info.reasoning?.efforts.map((e) => e.id),
-    ['off', 'on', 'high', 'max'],
+    ['none', 'low', 'high', 'xhigh'],
   );
   assert.deepEqual(
     info.reasoning?.efforts.map((e) => e.name),
-    ['off', 'default', 'high', 'max'],
+    ['off', 'low', 'high', 'xhigh'],
   );
   assert.equal(info.reasoning?.defaultEffort, 'high');
   assert.equal(info.defaultMaxTokens, 128);
@@ -1134,25 +1129,25 @@ void test('DSH exposes only supported Thinking controls and passes per-model gen
     }),
   );
   const { options } = generationCall(f.generate, 0);
-  assert.deepEqual(options.template, { enable_thinking: true, reasoning_effort: 'high' });
+  assert.equal(options.reasoningEffort, 'high');
   assert.equal(options.temperature, 0.6);
   assert.equal(options.maxTokens, 128);
-  for (const effort of ['off', 'on', 'max']) {
+  for (const [requested, expected] of [
+    ['off', 'none'],
+    ['none', 'none'],
+    ['low', 'low'],
+    ['xhigh', 'xhigh'],
+  ] as const) {
     await collect(
       adapter.stream({
         ...request(f.model.id, 'hello'),
-        reasoningEffort: ReasoningEffortId(effort),
+        reasoningEffort: ReasoningEffortId(requested),
         temperature: 0,
         maxTokens: 16,
       }),
     );
     const { options } = generationCall(f.generate);
-    assert.deepEqual(
-      options.template,
-      effort === 'max'
-        ? { enable_thinking: true, reasoning_effort: 'max' }
-        : { enable_thinking: effort === 'on' },
-    );
+    assert.equal(options.reasoningEffort, expected);
     assert.equal(options.temperature, 0);
     assert.equal(options.maxTokens, 16);
     assert.equal(options.topK, 12);

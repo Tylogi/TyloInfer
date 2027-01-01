@@ -1330,9 +1330,9 @@ export class Model {
         : {}),
       vision_available: runtime.capabilities?.imageInput ?? false,
       video_available: runtime.capabilities?.videoInput ?? false,
-      chat_template_capabilities: {
-        thinking: { supported: runtime.thinking },
-        reasoning_effort: { values: runtime.reasoningEffortValues },
+      thinking: {
+        levels: runtime.thinkingLevels,
+        default_level: runtime.defaultThinkingLevel,
       },
       mtp_available: runtime.mtpAvailable,
       duplex_available: runtime.duplex,

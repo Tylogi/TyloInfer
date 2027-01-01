@@ -392,7 +392,7 @@ being configured or unloaded returns `409 model_busy`; a deleted model returns `
 
 `GET /api/models/{id}/status` returns the description plus, when loaded, a `runtime` object from the native
 engine (`model`, `status`, `max_context`, `active_requests`, `started_at`, `activity`, `requests`,
-`sampling_defaults`, chat-template capability metadata, `vision_available`, `mtp_available`,
+`sampling_defaults`, `thinking` (`levels` and `default_level`), `vision_available`, `mtp_available`,
 `duplex_available`, and engine-specific fields).
 
 `GET /api/models/{id}/capabilities` returns the native engine health object, or `{"loaded":false}` when the
@@ -417,9 +417,12 @@ model is not loaded. `GET /api/models/{id}/logs` returns buffered engine logs.
 `topP` (greater than 0 and at most 1), `topK` (0 to 1024), `presencePenalty` and `frequencyPenalty` (-2 to 2),
 `repetitionPenalty` (greater than 0 and at most 10), `seed` (non-negative integer),
 `tools` (function tools only, `{type:"function",function:{name≤256,description,parameters,strict}}`),
-`toolChoice`, `parallelToolCalls` (boolean), `responseFormat`, `reasoningFormat`, `template`, `enableVision`, `enableMtp`,
+`toolChoice`, `parallelToolCalls` (boolean), `responseFormat`, `reasoningFormat`, `reasoningEffort`, `enableVision`, `enableMtp`,
 `mtpMaxDraftTokens` (1 to 7), `prefixCache`. When sampling with `temperature > 0` and `topP < 1`, use
 `topK > 0`. Invalid sampling parameters return `400 invalid_sampling`.
+
+For native requests, `reasoningEffort: "on"` enables thinking. On a multi-level model it selects
+the default level, or the first level other than `none` if the default is `none`.
 
 With `stream: true` the response is SSE. Native generation events are forwarded as event frames; `event` is
 `delta`, `usage`, or `complete`. A `delta` carries `delta.content`, `delta.reasoning_content`, and/or
@@ -685,7 +688,7 @@ If multiple models have the same name, requesting that name returns HTTP 409. As
 
 Accepted fields: `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`,
 `temperature`, `top_p`, `top_k`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `seed`,
-`tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_effort`, `reasoning_format`, `chat_template_kwargs`, `n`,
+`tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_effort`, `reasoning_format`, `n`,
 `enable_mtp`, `mtp_max_draft_tokens`, `enable_vision`. Unknown fields
 return `400 unknown_field`.
 
@@ -703,8 +706,8 @@ return `400 unknown_field`.
 | `repetition_penalty` | Greater than 0 and at most 10 |
 | `enable_mtp`, `enable_vision` | Boolean. Model and service settings can disable drafting. |
 | `mtp_max_draft_tokens` | Integer 1 to 7 |
-| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Supported levels depend on the model. |
-| `tools`, `tool_choice`, `response_format`, `reasoning_format`, `chat_template_kwargs` | Mapped to the native options (`chat_template_kwargs` → `template`) |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `null`. The internal value `on` returns `400 invalid_reasoning_effort`. |
+| `tools`, `tool_choice`, `response_format`, `reasoning_format` | Mapped to the native options |
 | `parallel_tool_calls` | Set to `false` to allow at most one tool call in a response. Omit to use the model template default. |
 | `stream_options.include_usage` | Boolean; otherwise `400 invalid_stream_options` |
 
@@ -712,10 +715,11 @@ When the engine provides timings, `mfq_metrics` includes prefill and decode rate
 and available MTP counters. Streaming responses include these metrics in the usage chunk when
 `stream_options.include_usage` is true.
 
-Set `"reasoning_effort": "xhigh"` at the top level to enable thinking and pass `xhigh` to the model template.
-`none` disables thinking. Omitting the field or sending `null` preserves the existing template settings.
-Conflicting values in `chat_template_kwargs.enable_thinking` or `chat_template_kwargs.reasoning_effort`
-return `400 conflicting_reasoning_effort`.
+The loaded model advertises its levels in `runtime.thinking.levels`. Omitting `reasoning_effort`
+or sending `null` uses `runtime.thinking.default_level`. Use `none` to disable thinking.
+Models with only `none` and `on` map all other valid efforts to `on`. An empty list means the model
+has no thinking mode and accepts only omission, `null` or `none`. Unsupported model levels return
+`400 unsupported_reasoning_effort`.
 
 The `X-TyloInfer-Output-Budget` header overrides the output limit: `default` (no limit) or an integer
 1..2147483647; an invalid value returns `400 invalid_output_budget`. It replaces `max_tokens`/
@@ -798,7 +802,7 @@ An Anthropic `2023-06-01` subset, strictly validated. Accepted fields: `model`, 
 | `messages` | Required, non-empty; `role` is `user`\|`assistant` (`400 invalid_role`) |
 | `system` | String or an array of `{type:"text", text}` blocks (joined with newlines) |
 | `temperature`, `top_p`, `top_k` | As in 6.2 |
-| `thinking` | `{type: "adaptive"\|"disabled"}`; otherwise `400 unsupported_thinking` |
+| `thinking` | `{type: "adaptive"\|"enabled"\|"disabled"}`. The engine resolves `adaptive` and `enabled` as native `on`. An optional positive integer `budget_tokens` does not limit generation. `disabled` maps to `none` and rejects `budget_tokens` with HTTP 400. |
 | `tools` | Array of `{name, description, input_schema}`, mapped to native function tools |
 | `tool_choice` | `{type:"tool", name}` or `{type: "auto"\|"none"\|"any"}` (`any` maps to `required`); otherwise `400 invalid_tool_choice` |
 | `tool_choice.disable_parallel_tool_use` | Set to `true` to allow at most one tool call per response. |

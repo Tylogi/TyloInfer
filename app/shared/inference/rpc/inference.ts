@@ -51,15 +51,6 @@ function chatMessage(message: Message): ChatMessage {
   };
 }
 
-function templateKwargs(options: GenerationOptions): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(options.template ?? {}).map(([key, value]) => [
-      key,
-      json(value, `template.${key}`),
-    ]),
-  );
-}
-
 function responseSchema(value: Record<string, unknown> | undefined): string | undefined {
   if (!value || value.type === 'text') return undefined;
   if (value.type === 'json_object') return '{"type":"object"}';
@@ -69,7 +60,6 @@ function responseSchema(value: Record<string, unknown> | undefined): string | un
 }
 
 function sampling(options: GenerationOptions) {
-  const template = options.template;
   return {
     ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
@@ -83,9 +73,7 @@ function sampling(options: GenerationOptions) {
       ? {}
       : { repetitionPenalty: options.repetitionPenalty }),
     ...(options.seed === undefined ? {} : { seed: BigInt(options.seed) }),
-    ...(template?.enable_thinking === undefined
-      ? {}
-      : { enableThinking: template.enable_thinking === true }),
+    ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
     ...(options.enableVision === undefined ? {} : { enableVision: options.enableVision }),
     ...(options.enableMtp === undefined ? {} : { enableMtp: options.enableMtp }),
     ...(options.mtpMaxDraftTokens === undefined
@@ -121,7 +109,6 @@ export function generateRequest(
       : { parallelToolCalls: options.parallelToolCalls }),
     ...(options.reasoningFormat === undefined ? {} : { reasoningFormat: options.reasoningFormat }),
     ...(schema === undefined ? {} : { jsonSchema: schema }),
-    chatTemplateKwargs: templateKwargs(options),
   };
   return {
     instanceId,
@@ -347,29 +334,10 @@ export function decideRequest(
         );
     return decisionRead(state, instructions, question);
   });
-  const kwargs = isRecord(input.chat_template_kwargs)
-    ? Object.fromEntries(
-        Object.entries(input.chat_template_kwargs).map(([key, value]) => [
-          key,
-          json(value, `chat_template_kwargs.${key}`),
-        ]),
-      )
-    : {};
-  if (input.chat_template_kwargs !== undefined && !isRecord(input.chat_template_kwargs))
-    throw new ServerError(400, 'invalid_request_error', 'Invalid decision chat template arguments');
-  if ('chat_template' in kwargs)
-    throw new ServerError(400, 'invalid_request_error', 'chat_template cannot be overridden');
-  if (json(kwargs, 'chat_template_kwargs').length > 16384)
-    throw new ServerError(
-      400,
-      'invalid_request_error',
-      'Decision chat template arguments are too large',
-    );
   return {
     instanceId,
     targetPairedDecision,
     reads,
-    chatTemplateKwargs: kwargs,
     cacheSalt: input.cache_salt === undefined ? '' : text(input.cache_salt, 'cache_salt', 256),
     prefixCache: input.prefix_cache === true,
     fullVocabulary: input.full_vocabulary === true,
@@ -494,7 +462,6 @@ export function countTokensRequest(
             messages: input.map(chatMessage),
             toolsJson: '',
             toolChoiceJson: '',
-            chatTemplateKwargs: {},
           },
         },
       };
