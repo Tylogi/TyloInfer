@@ -1,6 +1,7 @@
 #include "engine/models/source/model.h"
 #include "engine/text/processor.h"
 #include "engine/generation/policy.h"
+#include "engine/models/metadata.h"
 #include "engine/models/prompt.h"
 #include "engine/models/source/decision.h"
 #include "engine/models/source/tokenizer_inspect.h"
@@ -189,7 +190,8 @@ int main() try {
     using namespace tyloi::engine;
     TokenizerFixture thinking("{% if enable_thinking %}on{% else %}off{% endif %}:{{ reasoning_effort|default('-') }}");
     const auto render = [&](std::string_view family, std::string effort = {}, bool audio = false) {
-        tyloi::text::TextProcessor processor(thinking.path.string(), thinking.vocabulary, family);
+        tyloi::text::TextProcessor processor(thinking.path.string(), thinking.vocabulary,
+                                             tyloi::models::thinking_capabilities(family));
         InferenceInput request;
         request.sampling.max_tokens = 1;
         if (audio)
@@ -317,7 +319,8 @@ int main() try {
         require(rejected, "required prefix accepted insufficient restored tokens");
     }
 
-    tyloi::text::TextProcessor processor(fixture.path.string(), fixture.vocabulary, "deepseek_v41");
+    tyloi::text::TextProcessor processor(fixture.path.string(), fixture.vocabulary,
+                                         tyloi::models::thinking_capabilities("deepseek_v41"));
     for (const auto& prompt : std::vector<std::string>{"abc", "<s>abc</s>", std::string(4096, 'a')})
         require(processor.count_tokens(prompt) == processor.tokenizer().tokenize(prompt, false, false).size(),
                 "token count differs from raw scoring tokenization");

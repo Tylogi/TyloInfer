@@ -1,7 +1,7 @@
 #include "tokenizer_inspect.h"
 
+#include "engine/models/metadata.h"
 #include "engine/text/tokenizer/tokenizer.h"
-#include "engine/text/thinking.h"
 #include "model.h"
 #include "model_graph.h"
 
@@ -113,7 +113,7 @@ TokenizerInspection inspect_tokenizer(const ModelSource& source) {
     const auto tokenizer = load_tokenizer(source);
     const auto template_source = tokenizer->chat_template();
     TokenizerInspection result{tokenizer->vocab_size(), !template_source.empty(), false, false};
-    result.thinking = !text::thinking_capabilities(graph(source).backbone).thinking_levels.empty();
+    result.thinking = !thinking_capabilities(graph(source).backbone).thinking_levels.empty();
     result.tools = template_source.find("tools") != std::string::npos;
     return result;
 }

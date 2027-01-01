@@ -80,6 +80,9 @@ struct ChatInput {
 struct ChatTemplateCapabilities {
     std::vector<std::string> thinking_levels;
     std::string default_thinking_level;
+    std::string enabled_reasoning_effort{};
+    std::string disabled_reasoning_effort{};
+    bool disable_thinking_for_audio = false;
 };
 
 } // namespace tyloi::engine

@@ -1,7 +1,6 @@
 #include "processor.h"
 
 #include "chat/templates.h"
-#include "thinking.h"
 #include "tokenizer/tokenizer.h"
 
 #include <algorithm>
@@ -11,9 +10,9 @@
 namespace tyloi::text {
 
 struct TextProcessor::Impl {
-    Impl(std::unique_ptr<Tokenizer> input_tokenizer, std::int32_t expected_vocabulary, std::string_view architecture)
-        : tokenizer(std::move(input_tokenizer)), capabilities(thinking_capabilities(architecture)),
-          architecture(architecture) {
+    Impl(std::unique_ptr<Tokenizer> input_tokenizer, std::int32_t expected_vocabulary,
+         engine::ChatTemplateCapabilities capabilities)
+        : tokenizer(std::move(input_tokenizer)), capabilities(std::move(capabilities)) {
         if (expected_vocabulary > 0 && tokenizer->vocab_size() != expected_vocabulary) {
             throw std::runtime_error(
                 "tokenizer/model vocabulary mismatch: tokenizer=" + std::to_string(tokenizer->vocab_size()) +
@@ -26,16 +25,17 @@ struct TextProcessor::Impl {
     std::unique_ptr<Tokenizer> tokenizer;
     std::shared_ptr<chat::ChatTemplates> templates;
     engine::ChatTemplateCapabilities capabilities;
-    std::string architecture;
 };
 
 TextProcessor::TextProcessor(const std::string& tokenizer_path, std::int32_t expected_vocabulary,
-                             std::string_view architecture)
-    : impl_(std::make_unique<Impl>(std::make_unique<Tokenizer>(tokenizer_path), expected_vocabulary, architecture)) {}
+                             engine::ChatTemplateCapabilities capabilities)
+    : impl_(std::make_unique<Impl>(std::make_unique<Tokenizer>(tokenizer_path), expected_vocabulary,
+                                   std::move(capabilities))) {}
 
 TextProcessor::TextProcessor(const std::vector<std::uint8_t>& tokenizer_gguf, std::int32_t expected_vocabulary,
-                             std::string_view architecture)
-    : impl_(std::make_unique<Impl>(std::make_unique<Tokenizer>(tokenizer_gguf), expected_vocabulary, architecture)) {}
+                             engine::ChatTemplateCapabilities capabilities)
+    : impl_(std::make_unique<Impl>(std::make_unique<Tokenizer>(tokenizer_gguf), expected_vocabulary,
+                                   std::move(capabilities))) {}
 
 TextProcessor::~TextProcessor() = default;
 
@@ -69,7 +69,7 @@ engine::InferenceRequest TextProcessor::prepare(engine::InferenceInput input, st
         auto& level = inputs.reasoning_effort;
         const auto& levels = impl_->capabilities.thinking_levels;
         const auto& default_level = impl_->capabilities.default_thinking_level;
-        if (impl_->architecture == "minicpmo45" && input.media && !input.media->audio_features.empty())
+        if (impl_->capabilities.disable_thinking_for_audio && input.media && !input.media->audio_features.empty())
             level = "none";
         if (level.empty())
             level = levels.empty() ? "none" : default_level;
@@ -98,12 +98,12 @@ engine::InferenceRequest TextProcessor::prepare(engine::InferenceInput input, st
         }
         inputs.enable_thinking = level != "none";
         work.sampling.enable_thinking = inputs.enable_thinking;
-        if (impl_->architecture == "hy_v4_flash")
-            level = inputs.enable_thinking ? "high" : "no_think";
+        if (inputs.enable_thinking && !impl_->capabilities.enabled_reasoning_effort.empty())
+            level = impl_->capabilities.enabled_reasoning_effort;
+        else if (!inputs.enable_thinking && !impl_->capabilities.disabled_reasoning_effort.empty())
+            level = impl_->capabilities.disabled_reasoning_effort;
         else if (levels.empty() || toggle)
             level.clear();
-        else if (!inputs.enable_thinking && impl_->architecture.starts_with("qwen4"))
-            level = "off";
         const bool capture =
             capture_system && input.prefix_cache_enabled && !input.media && !input.benchmark_prompt_tokens;
         prompt = chat::render_chat(impl_->templates.get(), *impl_->tokenizer, chat, work, capture, system_prefix);
