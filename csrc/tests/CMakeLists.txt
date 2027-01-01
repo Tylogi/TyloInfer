@@ -318,3 +318,8 @@ tyloinfer_test(cpu tyloinfer-kv-plan-test tyloinfer-kv-plan-test
 add_executable(tyloinfer-cache-profile-test cache_profile_test.cpp)
 target_link_libraries(tyloinfer-cache-profile-test PRIVATE mfq-plan)
 tyloinfer_test(cpu tyloinfer-cache-profile-test)
+
+add_executable(tyloinfer-media-decode-test media_decode_test.cpp)
+target_link_libraries(tyloinfer-media-decode-test PRIVATE mfq-media)
+target_compile_features(tyloinfer-media-decode-test PRIVATE cxx_std_20)
+tyloinfer_test(cpu tyloinfer-media-decode-test)

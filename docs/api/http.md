@@ -749,13 +749,13 @@ Replace the model alias and base64 payload below with your own values.
 - Video cannot be combined with separate audio or document attachments. When the server knows that the
   loaded model rejects a combination, it rejects the turn before saving it. An execution error or cancellation
   after the input is committed keeps that input. Rewind to remove it before sending a replacement.
-- Install FFmpeg and ffprobe on the inference node. Both models ignore the soundtrack.
+- Video decoding is built into the native inference engine. Both models ignore the soundtrack.
   Qwen4 samples uniformly at a target of two frames per second, with 4–768 frames limited by the
   source length. A video needs at least two source frames. An unpaired last frame is repeated.
   MiniCPM samples about once per second from the start and stops at 64 frames.
-- In a native Qwen4 session, a matching KV prefix lets the server skip decoding earlier videos. If the
-  prefix is missing or incomplete, the server retries with the original media before streaming any
-  output. The full history must then fit the decoded limit.
+- Decoded RGB frames and mono PCM share a 512 MiB limit per request. Unsupported or corrupt
+  media returns `422 media_invalid`. Exceeding the decoded limit returns `413 media_too_large`.
+  Decoding times out after 120 seconds (HTTP 504).
 
 The following example shows the first SSE frame with usage reporting enabled.
 

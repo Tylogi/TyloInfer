@@ -9,6 +9,7 @@ import { credentials, Metadata, status, type ServiceError } from '@grpc/grpc-js'
 import { ErrorCode } from '../../contracts/generated/common.ts';
 import { KvPrecisionMode, type LoadSpec } from '../../contracts/generated/spec.ts';
 import { ErrorDetail } from '../rpc/generated/common.ts';
+import { detailError } from '../rpc/client.ts';
 import { HostControlServiceClient } from '../rpc/generated/host.ts';
 import type { PlanResult } from '../rpc/generated/plan.ts';
 import { LoadSpec as LoadSpecCodec } from '../rpc/generated/spec.ts';
@@ -21,6 +22,21 @@ void test('the design embeds every protocol file verbatim', async () => {
   assert.equal(blocks.length, schemas.length);
   for (const name of schemas) {
     assert.ok(blocks.includes(await readFile(new URL(name, protocol), 'utf8')), name);
+  }
+});
+
+void test('media trailers map to their HTTP error classes', () => {
+  for (const [reason, transport, expected] of [
+    ['media_invalid', 400, 422],
+    ['media_too_large', 429, 413],
+    ['cancelled', 499, 499],
+    ['timeout', 504, 504],
+  ] as const) {
+    const code =
+      reason === 'cancelled' ? ErrorCode.ERROR_CODE_CANCELLED : ErrorCode.ERROR_CODE_INVALID_SPEC;
+    const error = detailError({ code, message: 'media failure', metadata: { reason } }, transport);
+    assert.equal(error.status, expected);
+    assert.equal(error.code, reason);
   }
 });
 

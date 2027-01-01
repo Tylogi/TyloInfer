@@ -276,40 +276,39 @@ message ComputeMelResponse {
   int32 bins = 3;
 }
 
-// RGB24 frames or 16 kHz mono f32le, in stream order.
+message DecodeAudioRequest {
+  string instance_id = 1;
+  bytes data = 2;
+}
+
+message DecodeAudioResponse {
+  // 16 kHz mono, little-endian float32 samples.
+  bytes pcm_f32 = 1;
+}
+
+// Encoded image, video, or audio bytes in stream order.
 message MediaItem {
   string type = 1;
   string role = 2;
   uint32 size = 3;
-  int32 width = 4;
-  int32 height = 5;
-  double fps = 6;
-  double duration = 7;
-  repeated int32 indices = 8;
-  repeated double timestamps = 9;
 }
 
 message MediaInput {
   string processor = 1;
   repeated string texts = 2;
   repeated MediaItem items = 3;
-  bool plan_only = 4;
-  optional uint32 video_index = 5;
-  repeated double times = 6;
-  double fps = 7;
 }
 
 message PrepareMediaChunk {
   string instance_id = 1;
   string mime_type = 2;
   bytes data = 3;
-  // Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload.
+  // Only the first chunk can describe encoded input. Otherwise data encodes MediaPayload.
   MediaInput input = 4;
 }
 
 message PrepareMediaResponse {
   string media_handle = 1;
   string separator = 3;
-  repeated int32 indices = 4;
   repeated string placeholders = 5;
 }

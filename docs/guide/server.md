@@ -17,7 +17,7 @@ For a local service:
 node server/main.ts --models /absolute/models --runtime /absolute/path/to/tyloi-host
 ```
 
-Keep the matching `tyloi-engine` worker next to `tyloi-host`. The server owns a local gRPC connection to the host. Model settings are sent as a typed load specification. For media input install FFmpeg with ffprobe. Realtime audio also uses [the voice component](../runtime/minicpmo45.md).
+Keep the matching `tyloi-engine` worker next to `tyloi-host`. The server owns a local gRPC connection to the host. Model settings are sent as a typed load specification. Media decoding is built into the native engine. Realtime audio also uses [the voice component](../runtime/minicpmo45.md).
 
 For local Studio after `make build`, `make serve` starts the built Server. A built process runs from `app/dist`:
 

@@ -4,6 +4,7 @@
   "dependencies": [
     "abseil",
     "boringssl",
+    { "name": "ffmpeg", "default-features": false, "features": ["avcodec", "avformat", "swscale", "swresample", "zlib"] },
     { "name": "grpc", "features": ["codegen"] },
     "protobuf"
   ]

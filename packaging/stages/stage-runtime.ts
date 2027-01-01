@@ -16,7 +16,7 @@ import { parse, stringify } from 'yaml';
 import app from '../../package.json' with { type: 'json' };
 import { reportingPlugins } from '../../app/plugins/dsh-privacy.ts';
 import { APP_DIR, PROJECT_DIR, SERVER_NAME } from '../config.ts';
-import { getEnv, isDirectory, isFile, run } from '../platform/exec.ts';
+import { isDirectory, isFile, run } from '../platform/exec.ts';
 import { signMacRuntime } from '../platform/macos-sign.ts';
 import { verifyNodeDistribution } from '../platform/preflight.ts';
 import { buildAgentBootBundle, buildServerBundle } from './build-js.ts';
@@ -119,22 +119,6 @@ function stageNode(stage: string, license: string): string {
   return node;
 }
 
-// Release builders may supply redistributable standalone FFmpeg binaries and notices.
-function stageMediaBinaries(stage: string, env: NodeJS.ProcessEnv): string[] {
-  const media = getEnv(env, 'TYLOINFER_MEDIA_BIN');
-  if (!media) return [];
-  const staged: string[] = [];
-  for (const tool of ['ffmpeg', 'ffprobe']) {
-    const file = process.platform === 'win32' ? `${tool}.exe` : tool;
-    const target = join(stage, file);
-    copyFileSync(join(media, file), target);
-    if (process.platform !== 'win32') chmodSync(target, 0o755);
-    staged.push(target);
-  }
-  copyFileSync(join(media, 'LICENSE.ffmpeg'), join(stage, 'LICENSE.ffmpeg'));
-  return staged;
-}
-
 export function pruneNativeModules(
   nodeModules: string,
   { platform = process.platform, arch = process.arch }: PruneTarget = {},
@@ -223,13 +207,12 @@ export function stageServer(destination: string, license: string, env: NodeJS.Pr
   withAtomicStage(destination, (stage) => {
     installLockedDependencies(stage, dependencies, env);
     pruneNativeModules(join(stage, 'node_modules'));
-    const mediaBinaries = stageMediaBinaries(stage, env);
     cpSync(serverDist, join(stage, 'dist'), {
       recursive: true,
       filter: (source) => basename(source) !== 'runtime-deps.json',
     });
     const node = stageNode(stage, license);
-    signMacRuntime(stage, node, mediaBinaries, env);
+    signMacRuntime(stage, node, env);
     verifyRuntime(stage, false, env);
   });
   console.log(`Staged Server at ${destination}`);
@@ -256,7 +239,6 @@ export function stageAgent(build: string, license: string, env: NodeJS.ProcessEn
     installLockedDependencies(stage, { ...plugin.dependencies, ...bootDeps }, env);
     pruneNativeModules(join(stage, 'node_modules'));
     stripAgentTelemetry(stage);
-    const mediaBinaries = stageMediaBinaries(stage, env);
 
     cpSync(pluginDirectory, join(stage, 'node_modules', plugin.name), { recursive: true });
     const manifestPath = join(stage, 'package.json');
@@ -266,7 +248,7 @@ export function stageAgent(build: string, license: string, env: NodeJS.ProcessEn
 
     const node = stageNode(stage, license);
     copyFileSync(join(PROJECT_DIR, 'dist/desktop/agent/boot.mjs'), join(stage, 'boot.mjs'));
-    signMacRuntime(stage, node, mediaBinaries, env);
+    signMacRuntime(stage, node, env);
     verifyRuntime(stage, true, env);
   });
 }

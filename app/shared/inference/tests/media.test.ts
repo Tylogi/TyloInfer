@@ -1,5 +1,4 @@
 import { Readable } from 'node:stream';
-import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { text } from 'node:stream/consumers';
 import { mkdirSync, unlinkSync } from 'node:fs';
@@ -13,6 +12,7 @@ import { validateMediaCapabilities, visionInputs } from '../../contracts/rules/c
 import { Media } from '../media/media.ts';
 import { validateMediaInput } from '../media/validation.ts';
 import { prepareMedia } from '../media/prepare.ts';
+import type { PrepareMediaChunk } from '../rpc/generated/inference.ts';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tyloinfer-media-'));
@@ -108,75 +108,50 @@ void test('history limits count repeated references and inline bytes together', 
   });
 });
 
-async function tinyVideo(): Promise<Buffer> {
-  const child = spawn(
-    'ffmpeg',
-    [
-      '-loglevel',
-      'error',
-      '-f',
-      'lavfi',
-      '-i',
-      'color=c=red:s=2x2:r=1',
-      '-frames:v',
-      '1',
-      '-f',
-      'mp4',
-      '-movflags',
-      'frag_keyframe+empty_moov',
-      'pipe:1',
-    ],
-    { stdio: ['ignore', 'pipe', 'ignore'] },
-  );
-  const chunks: Buffer[] = [];
-  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-  return await new Promise<Buffer>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code) =>
-      code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error()),
-    );
-  });
-}
-
-void test('video prepare plans frame indices and returns a media handle', async () => {
-  const video = await tinyVideo();
-  const calls: { planOnly?: boolean; bytes: number }[] = [];
+void test('media prepare streams encoded inputs once and applies placeholders', async () => {
+  const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const videoBytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+  const calls: PrepareMediaChunk[][] = [];
   const host = {
-    async prepareMedia(
-      chunks: AsyncIterable<{ data: Uint8Array; input?: { planOnly?: boolean } }>,
-    ) {
-      let first: { planOnly?: boolean } | undefined;
-      let bytes = 0;
-      for await (const chunk of chunks) {
-        first ??= chunk.input;
-        bytes += chunk.data.byteLength;
-      }
-      calls.push({ planOnly: first?.planOnly, bytes });
+    async prepareMedia(chunks: AsyncIterable<PrepareMediaChunk>) {
+      calls.push(await Array.fromAsync(chunks));
       return {
         separator: '\n',
-        placeholders: ['<video>'],
-        mediaHandle: first?.planOnly ? 'plan' : 'prepared',
-        indices: first?.planOnly ? [0] : [],
+        placeholders: ['<image>', '<video>'],
+        mediaHandle: 'prepared',
       };
     },
   };
-  const prepared = await prepareMedia(host, 'fixture', [
+  const prepared = await prepareMedia(host, 'qwen_grid', [
     {
       role: 'user',
       content: [
+        { type: 'text', text: 'describe' },
+        {
+          type: 'image_url',
+          image_url: { url: `data:image/png;base64,${imageBytes.toString('base64')}` },
+        },
         {
           type: 'video_url',
-          video_url: { url: `data:video/mp4;base64,${video.toString('base64')}` },
+          video_url: { url: `data:video/mp4;base64,${videoBytes.toString('base64')}` },
         },
       ],
     },
   ]);
   assert.equal(prepared.mediaHandle, 'prepared');
-  assert.equal(prepared.messages[0]?.content, '<video>');
-  assert.ok(calls.length >= 2);
-  assert.equal(calls[0]?.planOnly, true);
-  assert.equal(calls.at(-1)?.planOnly, false);
-  assert.ok((calls.at(-1)?.bytes ?? 0) > 0);
+  assert.equal(prepared.messages[0]?.content, 'describe\n<image>\n<video>');
+  assert.equal(calls.length, 1);
+  const [header, ...chunks] = calls[0]!;
+  assert.equal(header?.input?.processor, 'qwen_grid');
+  assert.deepEqual(header?.input?.texts, ['describe']);
+  assert.deepEqual(header?.input?.items, [
+    { type: 'image_url', role: 'user', size: imageBytes.length },
+    { type: 'video_url', role: 'user', size: videoBytes.length },
+  ]);
+  assert.deepEqual(
+    chunks.map(({ data }) => data),
+    [imageBytes, videoBytes],
+  );
 });
 
 void test('failed temporary cleanup leaves the original error and cleans later files', async (t) => {

@@ -536,7 +536,6 @@ HostRpcClient.prototype.prepareMedia = async (
   return {
     mediaHandle: 'fixture-media',
     separator: '\n',
-    indices: input.times.map((_time, index) => index),
     placeholders: input.items.map((_item, index) => `<fixture-media-${index}>`),
   };
 };

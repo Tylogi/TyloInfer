@@ -22,9 +22,7 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE}
         set(CMAKE_CXX_COMPILER "${_cxx}" CACHE STRING "C++ compiler")
     endif()
 endif()
-if(TYLOINFER_BUILD_TRANSPORT AND TYLOINFER_BUILD_RPC)
-    include(cmake/rpc.cmake)
-endif()
+include(cmake/vcpkg.cmake)
 project(mfq_cpp_runtime LANGUAGES CXX)
 
 include(CTest)

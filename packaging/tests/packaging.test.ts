@@ -8,7 +8,13 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createContext, desktopConfig, nativeTestEnvironment, portablePayload } from '../build.ts';
+import {
+  createContext,
+  desktopConfig,
+  ffmpegCopyrightPath,
+  nativeTestEnvironment,
+  portablePayload,
+} from '../build.ts';
 import { BuildLock, BuildLockedError } from '../platform/lock.ts';
 import { isMachOFile, resolveSigningIdentity } from '../platform/macos-sign.ts';
 import { checkCudaTargets, verifyNodeDistribution } from '../platform/preflight.ts';
@@ -35,6 +41,23 @@ type ResolveModule = {
   ) => Promise<T>;
 };
 type BeforeBuild = (options: { appDir: string }) => boolean;
+
+void test('FFmpeg license lookup follows the configured vcpkg triplet', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-vcpkg-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const installed = join(root, 'vcpkg_installed');
+  const license = join(installed, 'x64-linux-release', 'share', 'ffmpeg', 'copyright');
+  await mkdir(dirname(license), { recursive: true });
+  await mkdir(join(installed, 'vcpkg'), { recursive: true });
+  await writeFile(license, 'LGPL');
+  await writeFile(
+    join(root, 'CMakeCache.txt'),
+    [`VCPKG_INSTALLED_DIR:PATH=${installed}`, 'VCPKG_TARGET_TRIPLET:STRING=x64-linux-release'].join(
+      '\n',
+    ),
+  );
+  assert.equal(ffmpegCopyrightPath(root), license);
+});
 
 void test('Windows desktop releases keep existing CUDA targets and ship native Blackwell code', () => {
   const codes = 'sm_80\r\nsm_86\r\nsm_89\r\nsm_120\r\n';

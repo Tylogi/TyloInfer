@@ -137,6 +137,19 @@ Copyright (c) 2009 Florian Loitsch
 License: MIT (Appendix A)
 Source: https://github.com/nlohmann/json
 
+FFmpeg
+------
+TyloInfer uses the upstream FFmpeg 9.1 libraries (libavformat, libavcodec,
+libswscale, libswresample, and libavutil) from the official vcpkg `ffmpeg`
+port for in-process media decoding in `csrc/engine/media/decode.cpp`. The
+decoder build does not enable GPL or nonfree components. Release packages
+include the complete vcpkg `share/ffmpeg/copyright` text as
+`licenses/FFmpeg-copyright.txt`.
+
+Copyright (c) the FFmpeg developers
+License: LGPL-2.1-or-later
+Source: https://github.com/FFmpeg/FFmpeg
+
 DeepSelect
 ----------
 TyloInfer's Metal FP32 top-512 kernel is an independent adaptation of DeepSelect's

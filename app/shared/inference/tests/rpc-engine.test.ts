@@ -17,6 +17,23 @@ import { tinyQwen, tinySpec } from './rpc-gguf.ts';
 
 const executable = process.argv[2] ?? process.env.TYLOINFER_TEST_CUDA_HOST;
 
+function monoWav(rate: number, samples: number) {
+  const data = Buffer.alloc(44 + samples * 2);
+  data.write('RIFF');
+  data.writeUInt32LE(data.length - 8, 4);
+  data.write('WAVEfmt ', 8);
+  data.writeUInt32LE(16, 16);
+  data.writeUInt16LE(1, 20);
+  data.writeUInt16LE(1, 22);
+  data.writeUInt32LE(rate, 24);
+  data.writeUInt32LE(rate * 2, 28);
+  data.writeUInt16LE(2, 32);
+  data.writeUInt16LE(16, 34);
+  data.write('data', 36);
+  data.writeUInt32LE(samples * 2, 40);
+  return data;
+}
+
 await test('CUDA Host and Worker serve a deterministic one-layer GGUF over two gRPC hops', async (t) => {
   if (!executable) return t.skip('Set TYLOINFER_TEST_CUDA_HOST or run the CUDA RPC CTest target');
   const root = await mkdtemp(join(tmpdir(), 'tyloi-rpc-engine-'));
@@ -100,6 +117,32 @@ await test('CUDA Host and Worker serve a deterministic one-layer GGUF over two g
   assert.ok(last?.$case === 'completed');
   assert.equal(last.value.finishReason, 'length');
   assert.equal(last.value.metrics?.completionTokens, 4);
+  const wav = monoWav(16000, 1600);
+  wav.writeInt16LE(16384, 44);
+  const decoded = await rpc.decodeAudio({ instanceId, data: wav });
+  assert.equal(decoded.pcmF32.length, 1600 * 4);
+  assert.equal(Buffer.from(decoded.pcmF32).readFloatLE(), 0.5);
+  await assert.rejects(rpc.decodeAudio({ instanceId, data: monoWav(1000, 601000) }), {
+    status: 413,
+    code: 'media_too_large',
+  });
+  await assert.rejects(
+    rpc.prepareMedia(
+      Readable.from([
+        {
+          instanceId,
+          mimeType: '',
+          input: {
+            processor: 'qwen_image',
+            texts: [],
+            items: [{ type: 'image_url', role: 'user', size: wav.length }],
+          },
+          data: wav,
+        },
+      ]),
+    ),
+    { status: 422, code: 'media_invalid' },
+  );
   const pcm = Buffer.alloc(16000 * 4);
   pcm.writeFloatLE(0.5, pcm.length / 2);
   const mel = await rpc.computeMel({ instanceId, sampleRate: 16000, pcmF32: pcm });

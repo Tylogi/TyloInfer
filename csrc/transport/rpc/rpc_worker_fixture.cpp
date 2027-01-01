@@ -204,6 +204,14 @@ class ControlledWorker final : public WorkerControlService::Service, public Work
         return reject(*context);
     }
 
+    grpc::Status DecodeAudio(grpc::ServerContext*, const DecodeAudioRequest* request,
+                             DecodeAudioResponse* response) override {
+        if (request->instance_id() != ready_snapshot().instance_id())
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "fixture instance mismatch");
+        response->set_pcm_f32(request->data());
+        return grpc::Status::OK;
+    }
+
     grpc::Status Realtime(grpc::ServerContext* context,
                           grpc::ServerReaderWriter<RealtimeServerEvent, RealtimeClientEvent>* stream) override {
         RealtimeClientEvent first;

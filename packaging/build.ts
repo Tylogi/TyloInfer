@@ -1,5 +1,5 @@
-import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createContext, parseArguments, PROJECT_DIR, type ReleaseContext } from './config.ts';
 import { prependPath, run, setEnv } from './platform/exec.ts';
 import { BuildLock, BuildLockedError } from './platform/lock.ts';
@@ -61,11 +61,29 @@ function initializeStaging(context: ReleaseContext): void {
   }
 }
 
+export function ffmpegCopyrightPath(nativeBuild: string): string {
+  const cachePath = join(nativeBuild, 'CMakeCache.txt');
+  const cache = readFileSync(cachePath, 'utf8');
+  const installedDir = /^VCPKG_INSTALLED_DIR:[^=]*=(.*)$/m.exec(cache)?.[1]?.trim();
+  const triplet = /^VCPKG_TARGET_TRIPLET:[^=]*=(.*)$/m.exec(cache)?.[1]?.trim();
+  if (!installedDir || !triplet) {
+    throw new Error(
+      `CMakeCache.txt at ${cachePath} has no VCPKG install directory or target triplet`,
+    );
+  }
+  const license = join(resolve(nativeBuild, installedDir), triplet, 'share', 'ffmpeg', 'copyright');
+  if (!statSync(license, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Missing official vcpkg FFmpeg license at ${license}`);
+  }
+  return license;
+}
+
 function stageLicenses(context: ReleaseContext): void {
   const licenses = join(context.resources, 'licenses');
   mkdirSync(licenses, { recursive: true });
   copyFileSync(join(PROJECT_DIR, 'LICENSE'), join(licenses, 'TyloInfer-Apache-2.0.txt'));
   copyFileSync(join(PROJECT_DIR, 'NOTICE'), join(licenses, 'NOTICE.txt'));
+  copyFileSync(ffmpegCopyrightPath(context.nativeBuild), join(licenses, 'FFmpeg-copyright.txt'));
 }
 
 async function runJsStage(context: ReleaseContext): Promise<void> {
@@ -120,11 +138,11 @@ export async function buildRelease(context: ReleaseContext): Promise<void> {
   const lock = new BuildLock(context.buildRoot);
   try {
     initializeStaging(context);
-    if (stage === 'all' || stage === 'native' || stage === 'desktop') stageLicenses(context);
     if (!windows) env.APPLE_SIGNING_IDENTITY = context.signingIdentity;
 
     if (stage === 'all' || stage === 'js') await runJsStage(context);
     if (stage === 'all' || stage === 'native') await runNativeStage(context, cudaRoot);
+    if (stage === 'all' || stage === 'native' || stage === 'desktop') stageLicenses(context);
     if (stage === 'all') runReleaseTests(context);
     if (stage === 'all' || stage === 'runtime') runRuntimeStage(context, license);
     if (stage === 'all' || stage === 'desktop') await runDesktopStage(context);

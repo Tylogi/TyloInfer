@@ -75,8 +75,8 @@ Image crop(const Image& image, int left, int top, int width, int height) {
     Image out{width, height, {}};
     out.rgb.resize(size_t(width) * height * 3);
     for (int y = 0; y < height; ++y)
-        std::copy_n(image.rgb.begin() + 3 * (size_t(top + y) * image.width + left), 3 * size_t(width),
-                    out.rgb.begin() + 3 * size_t(y) * width);
+        std::copy_n(image.rgb.data() + 3 * (size_t(top + y) * image.width + left), 3 * size_t(width),
+                    out.rgb.data() + 3 * size_t(y) * width);
     return out;
 }
 
@@ -121,18 +121,6 @@ struct Patch {
 };
 
 } // namespace
-
-std::vector<int> minicpm_frames(std::span<const double> times, double) {
-    std::vector<int> result;
-    double next = 0;
-    for (size_t i = 0; i < times.size() && result.size() < 64; ++i) {
-        if (times[i] < next)
-            continue;
-        result.push_back(int(i));
-        next = times[i] + 1;
-    }
-    return result;
-}
 
 void minicpm(const std::vector<Input>& inputs, Output& output) {
     std::vector<Patch> patches;
@@ -212,7 +200,8 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
             max_length = std::max(max_length, size_t(patch.rows) * patch.columns * kPatch);
             max_patches = std::max(max_patches, size_t(patch.rows) * patch.columns);
         }
-        require(patches.size() * 3 * kPatch * max_length <= (1u << 29), "MiniCPM tensor exceeds 2 GiB");
+        if (patches.size() * 3 * kPatch * max_length > max_payload_bytes / sizeof(float))
+            throw std::length_error("MiniCPM tensor exceeds 1 GiB");
         std::vector<float> pixels(patches.size() * 3 * kPatch * max_length, 0.f);
         std::vector<uint8_t> mask(patches.size() * max_patches, 0);
         std::vector<int32_t> sizes(patches.size() * 2);
@@ -228,7 +217,7 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
                             for (int px = 0; px < kPatch; ++px) {
                                 const size_t t = size_t(r * patch.columns + col) * kPatch + px;
                                 pixels[(s * 3 + c) * kPatch * max_length + size_t(py) * max_length + t] =
-                                    channel[size_t(r * kPatch + py) * width + col * kPatch + px];
+                                    channel[size_t(r * kPatch + py) * width + size_t(col) * kPatch + px];
                             }
             }
             for (size_t p = 0; p < size_t(patch.rows) * patch.columns; ++p)
@@ -249,7 +238,7 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
         for (size_t a = 0; a < audio.size(); ++a) {
             const auto frames = audio[a].size() / 80;
             for (size_t c = 0; c < 80; ++c)
-                std::copy_n(audio[a].begin() + c * frames, frames, padded.begin() + (a * 80 + c) * max_frames);
+                std::copy_n(audio[a].data() + c * frames, frames, padded.data() + (a * 80 + c) * max_frames);
             lengths[a] = int64_t(frames);
         }
         output.add("audio_features", {int64_t(audio.size()), 80, int64_t(max_frames)}, padded);

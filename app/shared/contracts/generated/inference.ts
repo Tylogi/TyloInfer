@@ -287,40 +287,39 @@ export interface ComputeMelResponse {
   bins: number;
 }
 
-/** RGB24 frames or 16 kHz mono f32le, in stream order. */
+export interface DecodeAudioRequest {
+  instanceId: string;
+  data: Uint8Array;
+}
+
+export interface DecodeAudioResponse {
+  /** 16 kHz mono, little-endian float32 samples. */
+  pcmF32: Uint8Array;
+}
+
+/** Encoded image, video, or audio bytes in stream order. */
 export interface MediaItem {
   type: string;
   role: string;
   size: number;
-  width: number;
-  height: number;
-  fps: number;
-  duration: number;
-  indices: number[];
-  timestamps: number[];
 }
 
 export interface MediaInput {
   processor: string;
   texts: string[];
   items: MediaItem[];
-  planOnly: boolean;
-  videoIndex?: number | undefined;
-  times: number[];
-  fps: number;
 }
 
 export interface PrepareMediaChunk {
   instanceId: string;
   mimeType: string;
   data: Uint8Array;
-  /** Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload. */
+  /** Only the first chunk can describe encoded input. Otherwise data encodes MediaPayload. */
   input?: MediaInput | undefined;
 }
 
 export interface PrepareMediaResponse {
   mediaHandle: string;
   separator: string;
-  indices: number[];
   placeholders: string[];
 }

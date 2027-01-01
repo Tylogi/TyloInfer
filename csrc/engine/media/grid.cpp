@@ -17,8 +17,7 @@ constexpr int64_t kQwenVideoMaxPixels = 25165824, kQwenVideoMinPixels = 4096;
 constexpr size_t kD3MaxVideoFrames = 32, kD3MaxVideoTokens = 16384;
 constexpr int64_t kD3VideoMaxPixels = 200704, kD3VideoMinPixels = 4096;
 constexpr int64_t kVisionImageMaxPixels = 1638400, kVisionImageMinPixels = 65536;
-// Mirrors the 2 GiB cap enforced by Output::write.
-constexpr size_t kMaxFloats = (2ull << 30) / sizeof(float) - 1024;
+constexpr size_t kMaxFloats = max_payload_bytes / sizeof(float);
 
 struct Geometry {
     int height, width, content_height, content_width;
@@ -83,10 +82,10 @@ std::vector<float> pad(const std::vector<float>& chw, int height, int width, int
     const size_t target_plane = size_t(target_height) * target_width;
     for (int c = 0; c < 3; ++c) {
         const float pad_value = (0.0f - family.mean[c]) / family.std[c];
-        std::fill(out.begin() + c * target_plane, out.begin() + (c + 1) * target_plane, pad_value);
+        std::fill_n(out.data() + c * target_plane, target_plane, pad_value);
         for (int y = 0; y < height; ++y)
-            std::copy_n(chw.begin() + c * source_plane + size_t(y) * width, width,
-                        out.begin() + c * target_plane + size_t(y) * target_width);
+            std::copy_n(chw.data() + c * source_plane + size_t(y) * width, width,
+                        out.data() + c * target_plane + size_t(y) * target_width);
     }
     return out;
 }
@@ -147,10 +146,10 @@ std::pair<int, int> smart_resize(int h, int w, int64_t budget_frames, int64_t sc
 // GLM smart_resize; maximum_tokens == 0 selects the image budget.
 std::pair<int, int> glm_resize(int frames, int h, int w, long long maximum_tokens) {
     const int factor = kGlmPatch * kMerge;
-    const long long pixels_per_token = kTemporal * factor * factor;
+    const long long pixels_per_token = int64_t(kTemporal) * factor * factor;
     const long long min_pixels = 16 * pixels_per_token;
     const long long max_pixels = (maximum_tokens ? maximum_tokens : 8000) * pixels_per_token;
-    const auto align = [factor](int value) { return int((value + factor - 1) / factor) * factor; };
+    const auto align = [](int value) { return int((value + factor - 1) / factor) * factor; };
     const int aligned_frames = std::max(kTemporal, int(round_half_even(frames / 2.0)) * 2);
     int aligned_height = align(h), aligned_width = align(w);
     long long budget = int64_t(aligned_frames) * aligned_height * aligned_width;
@@ -185,7 +184,7 @@ std::pair<int, int> glm_resize(int frames, int h, int w, long long maximum_token
 // GLM content region: fits the target with aspect preserved, downscaled only
 // when the source already has at least the minimum token budget.
 std::pair<int, int> glm_content(int frames, int h, int w, int target_height, int target_width) {
-    const long long pixels_per_token = kTemporal * 28 * 28;
+    const long long pixels_per_token = int64_t(kTemporal) * 28 * 28;
     double scale = std::min(double(target_height) / h, double(target_width) / w);
     if (int64_t(frames) * h * w >= pixels_per_token * 16)
         scale = std::min(1.0, scale);
@@ -226,7 +225,7 @@ Geometry d1_geometry(const Input& input) {
         return image_geometry(input, Resize::tensor_uint8);
     const auto frames = input.indices.size();
     require(frames >= kTemporal && frames <= kQwenMaxVideoFrames, "Invalid D1 video frame count");
-    const auto budget_frames = int64_t(round_half_even(frames / 2.0)) * 2;
+    const auto budget_frames = int64_t(round_half_even(double(frames) / 2.0)) * 2;
     const auto [h, w] = smart_resize(input.height, input.width, budget_frames, int64_t(frames), kQwenVideoMaxPixels,
                                      kQwenVideoMinPixels);
     return {h, w, h, w, Resize::tensor_uint8};
@@ -262,7 +261,7 @@ std::string d1_placeholder(const Input& input, int tokens) {
 }
 
 std::string glm_placeholder(const Input& input, int tokens) {
-    const auto frame = "<|begin_of_image|>" + repeat("<|image|>", tokens) + "<|end_of_image|>";
+    auto frame = "<|begin_of_image|>" + repeat("<|image|>", tokens) + "<|end_of_image|>";
     if (input.type == "image_url")
         return frame;
     std::string prompt = "<|begin_of_video|>";
@@ -283,28 +282,21 @@ constexpr Family kGlm{kGlmPatch,
 
 } // namespace
 
-static std::vector<int> sample_frames(std::span<const double> times, double fps, size_t max_frames) {
+std::vector<int> grid_frames(VideoSampling sampling, size_t frames, double fps) {
+    const auto max_frames = sampling == VideoSampling::d3 ? kD3MaxVideoFrames : kQwenMaxVideoFrames;
     // Matches Qwen3VLVideoProcessor.sample_frames: clamp the count, then
     // uniformly sample both endpoints with NumPy's ties-to-even rounding.
-    require(std::isfinite(fps) && fps > 0 && !times.empty(), "Invalid video sampling parameters");
+    require(std::isfinite(fps) && fps > 0 && frames > 0, "Invalid video sampling parameters");
     const auto requested =
-        std::clamp(times.size() * kQwenVideoFps / fps, double(kQwenMinVideoFrames), double(max_frames));
-    const auto count = std::min(times.size(), static_cast<size_t>(requested));
+        std::clamp(double(frames) * kQwenVideoFps / fps, double(kQwenMinVideoFrames), double(max_frames));
+    const auto count = std::min(frames, static_cast<size_t>(requested));
     if (count == 1)
         return {0};
     std::vector<int> result(count);
-    const double step = double(times.size() - 1) / double(count - 1);
+    const double step = double(frames - 1) / double(count - 1);
     for (size_t i = 0; i < count; ++i)
         result[i] = int(round_half_even(double(i) * step));
     return result;
-}
-
-std::vector<int> qwen_frames(std::span<const double> times, double fps) {
-    return sample_frames(times, fps, kQwenMaxVideoFrames);
-}
-
-std::vector<int> d3_frames(std::span<const double> times, double fps) {
-    return sample_frames(times, fps, kD3MaxVideoFrames);
 }
 
 namespace {
@@ -333,10 +325,11 @@ void grid(const Family& family, const std::vector<Input>& inputs, Output& output
         const int groups = int((count + kTemporal - 1) / kTemporal);
         const size_t rows = size_t(groups) * grid_height * grid_width;
         if (video && family.max_video_tokens) {
-            video_tokens += rows / (kMerge * kMerge);
+            video_tokens += rows / (size_t(kMerge) * kMerge);
             require(video_tokens <= family.max_video_tokens, "Video exceeds the decision model token limit");
         }
-        require(rows <= (kMaxFloats - pixels.size()) / columns, "Media tensors exceed 2 GiB");
+        if (rows > (kMaxFloats - pixels.size()) / columns)
+            throw std::length_error("Media tensors exceed 1 GiB");
         pixels.reserve(pixels.size() + rows * columns);
         const auto frame = [&](size_t i) {
             auto values = normalize(resize(input.frame(i), cw, ch, mode), family, mode);
@@ -360,7 +353,6 @@ void grid(const Family& family, const std::vector<Input>& inputs, Output& output
         output.placeholders.push_back(family.placeholder(input, grid_height * grid_width / (kMerge * kMerge)));
     }
 
-    require(pixels.size() <= kMaxFloats, "Media tensors exceed 2 GiB");
     const size_t rows = grids.size() / 3;
     output.add("pixel_values", {int64_t(pixels.size() / columns), int64_t(columns)}, pixels);
     output.add("vision_grid_thw", {int64_t(rows), 3}, grids);

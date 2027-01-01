@@ -70,7 +70,7 @@ NVIDIA RTX 3090 Ti · 4K input · 256 output
 
 ## 快速开始
 
-安装 Node.js（`>=24`）、pnpm、Ninja、CMake 和 C++ 工具链。媒体输入需要 FFmpeg 和 ffprobe。CUDA 构建还需要 NVIDIA CUDA Toolkit。
+安装 Node.js（`>=24`）、pnpm、Ninja、CMake 和 C++ 工具链。媒体解码已内置于原生引擎。CUDA 构建还需要 NVIDIA CUDA Toolkit。
 
 ```sh
 make build

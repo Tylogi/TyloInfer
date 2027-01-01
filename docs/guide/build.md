@@ -8,7 +8,7 @@ the [TypeScript Server](server.md) and `--runtime`.
 
 ## Quick start
 
-Install CMake 3.26 or newer, a C++ toolchain, Node.js (`>=24`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram. Set `VCPKG_ROOT` to a bootstrapped [vcpkg checkout](../design/grpc-architecture.md#83-phase-0-构建与验证) for the native gRPC dependencies.
+Install CMake 3.26 or newer, a C++ toolchain, Node.js (`>=24`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram. Set `VCPKG_ROOT` to a bootstrapped [vcpkg checkout](../design/grpc-architecture.md#83-phase-0-构建与验证) for FFmpeg and gRPC. On Linux x64, install [NASM](#linux-x64-media-decoding) before running CMake.
 
 ```shell
 cd /path/to/TyloInfer
@@ -61,6 +61,19 @@ node app/server/main.ts --web app/web/dist --models ./models \
 - CUDA Toolkit 12 or newer, including `nvcc`, cuBLAS, and the CUDA runtime.
 
 The CUDA engine uses the NVIDIA CUDA Toolkit.
+
+### Linux x64 media decoding
+
+Linux x64 builds use the upstream vcpkg FFmpeg port for in-process media
+decoding. Install NASM before configuring the build to compile the x86 assembly code. On Debian or Ubuntu, run the following command.
+
+```sh
+sudo apt install nasm
+```
+
+Other distributions should install the equivalent `nasm` package and keep the
+executable on `PATH`. No standalone `ffmpeg` or `ffprobe` executable is needed
+at runtime.
 
 ### HIP (experimental)
 
@@ -362,7 +375,12 @@ shard family.
 
 ## Media support
 
-Install FFmpeg and ffprobe for media input. To bundle them for Studio and Agent, point `TYLOINFER_MEDIA_BIN` at a directory with both standalone executables and their `LICENSE.ffmpeg` notice. Otherwise both commands must be on the runtime PATH. The [voice component](../runtime/minicpmo45.md) uses ONNX Runtime through the app workspace.
+Media decoding (images, audio, and video) is built into `tyloi-engine` using
+the official upstream vcpkg `ffmpeg` port, so no external `ffmpeg` or `ffprobe`
+executables are required at runtime. Release packages include the complete
+FFmpeg licensing text from vcpkg at `licenses/FFmpeg-copyright.txt`, alongside
+the project `NOTICE.txt`. The [voice component](../runtime/minicpmo45.md) uses
+ONNX Runtime through the app workspace.
 
 The package uses the [Apache 2.0 license](../../LICENSE). Third-party
 notices are in [NOTICE](../../NOTICE).

@@ -36,4 +36,5 @@ service HostInferenceService {
   rpc Score(ScoreRequest) returns (ScoreResponse);
   rpc PrepareMedia(stream PrepareMediaChunk) returns (PrepareMediaResponse);
   rpc ComputeMel(ComputeMelRequest) returns (ComputeMelResponse);
+  rpc DecodeAudio(DecodeAudioRequest) returns (DecodeAudioResponse);
 }
