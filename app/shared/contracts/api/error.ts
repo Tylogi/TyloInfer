@@ -22,11 +22,13 @@ export class ApiError extends Error {
 export class ServerError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly param?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, param?: string) {
     super(message);
     this.name = 'ServerError';
     this.status = status;
     this.code = code;
+    this.param = param;
   }
 }

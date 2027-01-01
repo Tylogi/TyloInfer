@@ -112,8 +112,6 @@ void apply_sampling(const SamplingParams& source, engine::SamplingParams& target
             throw std::invalid_argument("repetition_penalty must be in (0, 10]");
         target.repetition_penalty = source.repetition_penalty();
     }
-    if (source.has_enable_thinking())
-        target.enable_thinking = source.enable_thinking();
     if (source.has_enable_vision())
         target.enable_vision = source.enable_vision();
     if (source.has_enable_mtp())
@@ -238,12 +236,12 @@ engine::Continuation continuation(bool enabled) {
     return enabled ? engine::Continuation::Auto : engine::Continuation::None;
 }
 
-engine::ChatInput parse_chat(const ChatInput& source, const engine::SamplingParams& sampling) {
+engine::ChatInput parse_chat(const ChatInput& source, std::string_view reasoning_effort) {
     if (source.messages_size() == 0)
         throw std::invalid_argument("chat.messages must be nonempty");
     engine::ChatInput result;
     auto& input = result.template_inputs;
-    input.enable_thinking = sampling.enable_thinking;
+    input.reasoning_effort = reasoning_effort;
     input.grammar = source.has_grammar_gbnf() ? source.grammar_gbnf() : "";
     if (input.grammar.size() > max_constraint_json)
         throw std::invalid_argument("grammar_gbnf is too large");
@@ -271,8 +269,6 @@ engine::ChatInput parse_chat(const ChatInput& source, const engine::SamplingPara
         throw std::invalid_argument("required tool choice needs at least one tool");
     if (source.has_parallel_tool_calls())
         input.parallel_tool_calls = source.parallel_tool_calls();
-    for (const auto& item : source.chat_template_kwargs())
-        input.chat_template_kwargs[item.first] = item.second;
     input.messages.reserve(source.messages_size());
     for (const auto& message : source.messages()) {
         engine::Message converted;
@@ -320,7 +316,9 @@ engine::EngineRequest make_request(const GenerateRequest& source) {
     result.input.cache_plan = parse_cache_plan(source, result.input.prefix_cache_enabled);
     switch (source.input_case()) {
     case GenerateRequest::kChat:
-        result.input.chat_input = parse_chat(source.chat(), result.input.sampling);
+        if (source.sampling().has_reasoning_effort())
+            validate_nonempty_bounded(source.sampling().reasoning_effort(), 32, "reasoning_effort");
+        result.input.chat_input = parse_chat(source.chat(), source.sampling().reasoning_effort());
         break;
     case GenerateRequest::kRawPrompt:
         validate_nonempty_bounded(source.raw_prompt(), max_request_text, "raw_prompt");
@@ -500,6 +498,8 @@ class InferenceService final : public MediaService {
                         active.finished();
                         if (failed->code == "invalid_request")
                             return invalid(*context, failed->message);
+                        if (failed->code == "unsupported_reasoning_effort")
+                            return invalid(*context, failed->message, "reasoning_effort");
                         if (failed->code == "unsupported_input")
                             return unavailable(*context, failed->message);
                         if (failed->code == "prefix_cache_miss")
@@ -541,8 +541,7 @@ class InferenceService final : public MediaService {
                     return invalid(*context, "raw_prompt is too long", "raw_prompt");
                 count.prompt = request->raw_prompt();
             } else if (request->input_case() == CountTokensRequest::kChat) {
-                engine::SamplingParams sampling;
-                count.chat = parse_chat(request->chat(), sampling);
+                count.chat = parse_chat(request->chat(), {});
             } else {
                 return invalid(*context, "CountTokens input is required");
             }

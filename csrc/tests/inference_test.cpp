@@ -173,8 +173,10 @@ int main() {
     chat.chat_parser = tyloi::test::tool_parser();
     chat.sampling.max_tokens = 1;
     InferenceOutput truncated(chat, &tokenizer, "truncated-tool");
-    truncated.append({8});
-    truncated.finish();
+    const auto fragment = truncated.append({8});
+    require(fragment.diffs.size() == 1 && fragment.diffs.front().tool_call_delta.name == "record");
+    require(fragment.diffs.front().tool_call_delta.arguments == R"({"body":"unfinished)");
+    require(truncated.finish().diffs.empty());
     require(truncated.result.finish_reason == "length" && truncated.result.tool_calls.empty());
 
     chat.sampling.max_tokens = 2;
@@ -189,8 +191,8 @@ int main() {
     }
 
     InferenceOutput complete(chat, &tokenizer, "completed-tool");
-    require(complete.append({9, 7}).diffs.empty());
-    const auto tail = complete.finish();
+    const auto tail = complete.append({9});
+    require(complete.append({7}).diffs.empty());
     require(tail.diffs.size() == 1 && tail.diffs.front().tool_call_index == 0);
     const auto& call = tail.diffs.front().tool_call_delta;
     require(call.name == "record" && call.id == "call_completed-tool_0");

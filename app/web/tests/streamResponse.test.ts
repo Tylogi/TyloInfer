@@ -20,7 +20,6 @@ const request: StreamRequest = {
     presence_penalty: 0,
     frequency_penalty: 0,
     repetition_penalty: 1,
-    enable_thinking: false,
     enable_vision: false,
     enable_mtp: false,
   },

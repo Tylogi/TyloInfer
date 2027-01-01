@@ -34,7 +34,7 @@ export interface MessagePart {
 }
 
 export interface Message {
-  role: 'system' | 'user' | 'assistant' | 'tool';
+  role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
   content: string | MessagePart[] | null;
   name?: string;
   tool_call_id?: string;
@@ -73,15 +73,14 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export interface GenerationOptions extends Omit<GenerationDefaults, 'reasoningEffort'> {
+export interface GenerationOptions extends GenerationDefaults {
   systemPrompt?: string;
   includeReasoningHistory?: boolean;
   tools?: Record<string, unknown>[];
   toolChoice?: string | Record<string, unknown>;
   parallelToolCalls?: boolean;
   responseFormat?: Record<string, unknown>;
-  reasoningFormat?: string;
-  template?: Record<string, unknown>;
+  stop?: string[];
   sessionId?: string;
   enableVision?: boolean;
   enableMtp?: boolean;

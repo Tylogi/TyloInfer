@@ -422,8 +422,7 @@ export class Api {
     const status = known?.status ?? 500;
     const anthropic =
       request.url.startsWith('/v1/messages') ||
-      (request.url.startsWith('/v1/models') &&
-        !!(request.headers['anthropic-version'] || request.headers['x-api-key']));
+      (request.url.startsWith('/v1/models') && !!request.headers['anthropic-version']);
     const type =
       status === 401
         ? 'authentication_error'
@@ -444,12 +443,15 @@ export class Api {
           error: {
             code,
             message,
-            ...(request.url.startsWith('/v1/') ? { type, param: null } : {}),
+            ...(request.url.startsWith('/v1/') ? { type, param: known?.param ?? null } : {}),
           },
         };
     if (!known) process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
     if (reply.raw.headersSent) {
-      request.http.endEvent('error', payload);
+      request.http.endEvent(
+        request.routeOptions.url === '/v1/chat/completions' ? undefined : 'error',
+        payload,
+      );
     } else reply.code(status).send(payload);
   }
 
@@ -485,7 +487,7 @@ export class Api {
       reply.code(204).headers({
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'access-control-allow-headers':
-          'authorization, content-type, x-file-name, x-tyloinfer-server, x-tyloinfer-session-id, x-tyloinfer-output-budget, last-event-id, x-api-key, anthropic-version',
+          'authorization, content-type, x-file-name, x-tyloinfer-server, last-event-id, x-api-key, anthropic-version',
       });
       return reply.send();
     });
@@ -546,28 +548,16 @@ export class Api {
     const generate = { onRequest: this.auth.authorize('generate'), preParsing: this.#admitBody };
     const decisions = { ...generate, bodyLimit: 16 * 1024 * 1024 };
     const admin = { onRequest: this.auth.authorize('admin') };
-    const sessionAccess = this.auth.authorize('sessions');
 
-    app.post(
-      '/v1/chat/completions',
-      {
-        preParsing: this.#admitBody,
-        onRequest: [
-          generate.onRequest,
-          async (request) => {
-            if (request.headers['x-tyloinfer-session-id'] !== undefined)
-              await sessionAccess(request);
-          },
-        ],
-      },
-      ({ http }) => this.track(this.#generation.openai(http)),
+    app.post('/v1/chat/completions', generate, ({ http }) =>
+      this.track(this.#generation.openai(http)),
     );
     app.post('/v1/messages', generate, ({ http }) => this.track(this.#generation.anthropic(http)));
     for (const path of ['/v1/systemone', '/v1/decisions'])
       app.post(path, decisions, ({ http }) => this.track(this.#generation.decide(http)));
     app.get('/v1/models', read, async ({ http, headers }) => {
       let names = await models.listPublicNames(http.signal);
-      if (headers['anthropic-version'] || headers['x-api-key']) {
+      if (headers['anthropic-version']) {
         const limit = integer(this.queryInt(http, 'limit', 20), 'limit', 1, 1000);
         for (const key of ['after_id', 'before_id']) {
           const id = http.url.searchParams.get(key);
@@ -595,9 +585,7 @@ export class Api {
       async ({ params, headers, http }) => {
         const selector = params['*'];
         await models.get(selector, http.signal, 'public');
-        return headers['anthropic-version'] || headers['x-api-key']
-          ? anthropicModel(selector)
-          : openAIModel(selector);
+        return headers['anthropic-version'] ? anthropicModel(selector) : openAIModel(selector);
       },
     );
 

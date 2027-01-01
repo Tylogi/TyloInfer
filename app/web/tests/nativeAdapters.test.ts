@@ -1322,7 +1322,6 @@ it('retains native request_metrics_json in saved responses and normalizes MTP fl
       frequency_penalty: 0,
       repetition_penalty: 1,
       seed: -1,
-      enable_thinking: true,
       enable_mtp: false,
       mtp_max_draft_tokens: 3,
     },

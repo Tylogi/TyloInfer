@@ -160,8 +160,8 @@ message RuntimeInfo {
   int32 vocab_size = 4;
   RuntimeCapabilities capabilities = 5;
   RuntimeCapabilities decision_capabilities = 6;
-  bool thinking = 7;
-  repeated string reasoning_effort_values = 8;
+  repeated string thinking_levels = 7;
+  string default_thinking_level = 8;
   bool mtp_available = 9;
   bool duplex = 10;
   bool probability = 11;

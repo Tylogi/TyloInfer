@@ -10,56 +10,32 @@
 namespace tyloi::text {
 
 struct TextProcessor::Impl {
-    Impl(std::unique_ptr<Tokenizer> input_tokenizer, std::int32_t expected_vocabulary)
-        : tokenizer(std::move(input_tokenizer)) {
+    Impl(std::unique_ptr<Tokenizer> input_tokenizer, std::int32_t expected_vocabulary,
+         engine::ChatTemplateCapabilities capabilities)
+        : tokenizer(std::move(input_tokenizer)), capabilities(std::move(capabilities)) {
         if (expected_vocabulary > 0 && tokenizer->vocab_size() != expected_vocabulary) {
             throw std::runtime_error(
                 "tokenizer/model vocabulary mismatch: tokenizer=" + std::to_string(tokenizer->vocab_size()) +
                 " model=" + std::to_string(expected_vocabulary));
         }
-        const auto source = tokenizer->chat_template();
-        if (!source.empty())
+        if (!tokenizer->chat_template().empty())
             templates = chat::load_chat_templates(*tokenizer);
-        capabilities.thinking = source.find("enable_thinking") != std::string::npos;
-        if (source.find("reasoning_effort") != std::string::npos) {
-            const auto accepts = [&](const char* value) {
-                return source.find(std::string("'") + value + "'") != std::string::npos ||
-                       source.find(std::string("\"") + value + "\"") != std::string::npos;
-            };
-            // Some templates expose the off switch only as an effort value.
-            if (!capabilities.thinking && accepts("no_think")) {
-                disabled_effort = R"("no_think")";
-                capabilities.thinking = true;
-            }
-            // An effort scale can be independent of a thinking on/off switch.
-            // Only match "none" inside the scale, never in an unrelated tool choice.
-            const auto scale = source.find("effort_map");
-            if (scale != std::string::npos) {
-                const auto definition = source.substr(scale, source.find("%}", scale) - scale);
-                if (definition.find("\"none\"") != std::string::npos ||
-                    definition.find("'none'") != std::string::npos) {
-                    capabilities.reasoning_effort_values.emplace_back("none");
-                    if (!capabilities.thinking)
-                        disabled_effort = R"("none")";
-                }
-            }
-            for (const char* value : {"minimal", "low", "medium", "high", "xhigh", "max"})
-                if (accepts(value))
-                    capabilities.reasoning_effort_values.emplace_back(value);
-        }
     }
 
     std::unique_ptr<Tokenizer> tokenizer;
     std::shared_ptr<chat::ChatTemplates> templates;
     engine::ChatTemplateCapabilities capabilities;
-    std::string disabled_effort;
 };
 
-TextProcessor::TextProcessor(const std::string& tokenizer_path, std::int32_t expected_vocabulary)
-    : impl_(std::make_unique<Impl>(std::make_unique<Tokenizer>(tokenizer_path), expected_vocabulary)) {}
+TextProcessor::TextProcessor(const std::string& tokenizer_path, std::int32_t expected_vocabulary,
+                             engine::ChatTemplateCapabilities capabilities)
+    : impl_(std::make_unique<Impl>(std::make_unique<Tokenizer>(tokenizer_path), expected_vocabulary,
+                                   std::move(capabilities))) {}
 
-TextProcessor::TextProcessor(const std::vector<std::uint8_t>& tokenizer_gguf, std::int32_t expected_vocabulary)
-    : impl_(std::make_unique<Impl>(std::make_unique<Tokenizer>(tokenizer_gguf), expected_vocabulary)) {}
+TextProcessor::TextProcessor(const std::vector<std::uint8_t>& tokenizer_gguf, std::int32_t expected_vocabulary,
+                             engine::ChatTemplateCapabilities capabilities)
+    : impl_(std::make_unique<Impl>(std::make_unique<Tokenizer>(tokenizer_gguf), expected_vocabulary,
+                                   std::move(capabilities))) {}
 
 TextProcessor::~TextProcessor() = default;
 
@@ -89,8 +65,45 @@ engine::InferenceRequest TextProcessor::prepare(engine::InferenceInput input, st
                                               "messages");
         }
         auto& chat = *input.chat_input;
-        if (!impl_->disabled_effort.empty() && !chat.template_inputs.enable_thinking)
-            chat.template_inputs.chat_template_kwargs.try_emplace("reasoning_effort", impl_->disabled_effort);
+        auto& inputs = chat.template_inputs;
+        auto& level = inputs.reasoning_effort;
+        const auto& levels = impl_->capabilities.thinking_levels;
+        const auto& default_level = impl_->capabilities.default_thinking_level;
+        if (impl_->capabilities.disable_thinking_for_audio && input.media && !input.media->audio_features.empty())
+            level = "none";
+        if (level.empty())
+            level = levels.empty() ? "none" : default_level;
+        const bool toggle = levels.size() == 2 && levels.front() == "none" && levels.back() == "on";
+        if (!levels.empty() && !toggle && level == "on") {
+            if (default_level != "none")
+                level = default_level;
+            else {
+                const auto first =
+                    std::find_if(levels.begin(), levels.end(), [](const auto& value) { return value != "none"; });
+                if (first != levels.end())
+                    level = *first;
+            }
+        }
+        if (toggle && (level == "minimal" || level == "low" || level == "medium" || level == "high" ||
+                       level == "xhigh" || level == "max"))
+            level = "on";
+        if (levels.empty() ? level != "none" : std::find(levels.begin(), levels.end(), level) == levels.end()) {
+            std::string allowed;
+            for (const auto& value : levels)
+                allowed += (allowed.empty() ? "" : ", ") + value;
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid,
+                                              "unsupported reasoning_effort: " + level +
+                                                  " (allowed: " + (allowed.empty() ? "none" : allowed) + ")",
+                                              "reasoning_effort");
+        }
+        inputs.enable_thinking = level != "none";
+        work.sampling.enable_thinking = inputs.enable_thinking;
+        if (inputs.enable_thinking && !impl_->capabilities.enabled_reasoning_effort.empty())
+            level = impl_->capabilities.enabled_reasoning_effort;
+        else if (!inputs.enable_thinking && !impl_->capabilities.disabled_reasoning_effort.empty())
+            level = impl_->capabilities.disabled_reasoning_effort;
+        else if (levels.empty() || toggle)
+            level.clear();
         const bool capture =
             capture_system && input.prefix_cache_enabled && !input.media && !input.benchmark_prompt_tokens;
         prompt = chat::render_chat(impl_->templates.get(), *impl_->tokenizer, chat, work, capture, system_prefix);

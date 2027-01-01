@@ -396,14 +396,25 @@ int main(int argc, char** argv) try {
     deepseek_templates.reset();
 
     tyloi::engine::Message previous, parsed;
-    previous.tool_calls = {{"lookup", "{", "stable"}};
+    previous.tool_calls = {{"look", "{", "stable"}};
     parsed.tool_calls = {{"lookup", "{}", ""}, {"save", "{}", "provided"}, {"close", "{}", ""}};
     tyloi::text::chat::set_tool_call_ids(parsed, previous, "test");
     const auto diffs = tyloi::text::chat::compute_diffs(previous, parsed);
     require(parsed.tool_calls[0].id == "stable" && diffs.size() == 3 && diffs[0].tool_call_delta.arguments == "}" &&
-                diffs[0].tool_call_delta.id.empty() && diffs[1].tool_call_delta.id == "provided" &&
-                diffs[2].tool_call_delta.id == "call_test_2",
+                diffs[0].tool_call_delta.name == "up" && diffs[0].tool_call_delta.id.empty() &&
+                diffs[1].tool_call_delta.id == "provided" && diffs[2].tool_call_delta.id == "call_test_2",
             "incremental tool calls lost their arguments or stable IDs");
+
+    previous.tool_calls = {{"lookup", R"({"body":"partial<)", "stable"}};
+    parsed.tool_calls = {{"lookup", R"({"body":"partial)", "stable"}};
+    require(tyloi::text::chat::compute_diffs(previous, parsed).empty(),
+            "partial stop-word rollback must not fail or emit a delta");
+    parsed.tool_calls.front().id = "replaced";
+    const auto rollback_id_diff = tyloi::text::chat::compute_diffs(previous, parsed);
+    require(rollback_id_diff.size() == 1 && rollback_id_diff.front().tool_call_delta.id == "replaced" &&
+                rollback_id_diff.front().tool_call_delta.name.empty() &&
+                rollback_id_diff.front().tool_call_delta.arguments.empty(),
+            "tool call ID changes must survive partial stop-word rollback");
 
     auto grammar = Grammar::create(tokenizer.vocab(), "root ::= \"h\"");
     require(grammar != nullptr, "cannot create grammar");

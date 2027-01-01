@@ -1,4 +1,5 @@
 import type { SamplingParams } from './sessions.ts';
+import type { NativeRuntimeStatus } from './native.ts';
 import type { ApiErrorBody, GenerationEvent } from './protocol.ts';
 import type { KvBits, KvPlacement } from '../rules/kv.ts';
 import type { ModelCapabilities } from './capabilities.ts';
@@ -134,10 +135,7 @@ export interface RuntimeStatus {
     repetition_penalty?: number;
     [key: string]: unknown;
   };
-  chat_template_capabilities?: {
-    thinking?: { supported?: boolean };
-    reasoning_effort?: { supported?: boolean; values?: string[] };
-  };
+  thinking?: NativeRuntimeStatus['thinking'];
   last_request?: RuntimeRequestMetrics | null;
   [key: string]: unknown;
 }

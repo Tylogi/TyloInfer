@@ -22,8 +22,6 @@ std::size_t request_bytes(const EngineRequest& request) {
         bytes += sizeof(stop) + stop.size();
     if (const auto& decision = request.decision) {
         bytes += decision->cache_salt.size() + decision->model_format_request.size();
-        for (const auto& [key, value] : decision->chat_template_kwargs)
-            bytes += sizeof(key) + sizeof(value) + key.size() + value.size();
         for (const auto& read : decision->reads) {
             bytes +=
                 sizeof(read) + read.prompt.size() + read.state.size() + read.instructions.size() + read.type.size();
@@ -51,8 +49,7 @@ std::size_t request_bytes(const EngineRequest& request) {
         }
         for (const auto& tool : value.tools)
             bytes += sizeof(tool) + tool.name.size() + tool.description.size() + tool.parameters.size();
-        for (const auto& [key, field] : value.chat_template_kwargs)
-            bytes += sizeof(key) + sizeof(field) + key.size() + field.size();
+        bytes += value.reasoning_effort.size();
     }
     if (input.media) {
         const auto& m = *input.media;
@@ -902,10 +899,10 @@ void Scheduler::loop() noexcept {
                                 request.output->poll_cancellation = [this, &request] { poll_cancellation(request); };
                         }
                     } catch (const InferenceInputError& error) {
-                        publish(request,
-                                {id, Failed{error.code == InferenceInputErrorCode::Unsupported ? "unsupported_input"
-                                                                                               : "invalid_request",
-                                            error.what()}});
+                        const auto code = error.field == "reasoning_effort" ? "unsupported_reasoning_effort"
+                                          : error.code == InferenceInputErrorCode::Unsupported ? "unsupported_input"
+                                                                                               : "invalid_request";
+                        publish(request, {id, Failed{code, error.what()}});
                         continue;
                     } catch (const std::invalid_argument& error) {
                         publish(request, {id, Failed{"invalid_request", error.what()}});

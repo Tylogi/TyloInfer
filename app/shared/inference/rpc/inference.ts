@@ -25,7 +25,12 @@ function json(value: unknown, field: string): string {
   try {
     return JSON.stringify(value) ?? '';
   } catch {
-    throw new ServerError(400, 'invalid_request_error', `${field} must be JSON serializable`);
+    throw new ServerError(
+      400,
+      'invalid_request_error',
+      `${field} must be JSON serializable`,
+      field,
+    );
   }
 }
 
@@ -51,25 +56,19 @@ function chatMessage(message: Message): ChatMessage {
   };
 }
 
-function templateKwargs(options: GenerationOptions): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(options.template ?? {}).map(([key, value]) => [
-      key,
-      json(value, `template.${key}`),
-    ]),
-  );
-}
-
 function responseSchema(value: Record<string, unknown> | undefined): string | undefined {
   if (!value || value.type === 'text') return undefined;
   if (value.type === 'json_object') return '{"type":"object"}';
-  if (value.type !== 'json_schema' || !isRecord(value.json_schema))
-    throw new ServerError(422, 'model_adapter', 'Invalid response format');
-  return json(value.json_schema.schema, 'responseFormat.json_schema.schema');
+  if (
+    value.type !== 'json_schema' ||
+    !isRecord(value.json_schema) ||
+    !isRecord(value.json_schema.schema)
+  )
+    throw new ServerError(400, 'model_adapter', 'Invalid response format', 'response_format');
+  return json(value.json_schema.schema, 'response_format.json_schema.schema');
 }
 
 function sampling(options: GenerationOptions) {
-  const template = options.template;
   return {
     ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
@@ -83,15 +82,13 @@ function sampling(options: GenerationOptions) {
       ? {}
       : { repetitionPenalty: options.repetitionPenalty }),
     ...(options.seed === undefined ? {} : { seed: BigInt(options.seed) }),
-    ...(template?.enable_thinking === undefined
-      ? {}
-      : { enableThinking: template.enable_thinking === true }),
+    ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
     ...(options.enableVision === undefined ? {} : { enableVision: options.enableVision }),
     ...(options.enableMtp === undefined ? {} : { enableMtp: options.enableMtp }),
     ...(options.mtpMaxDraftTokens === undefined
       ? {}
       : { mtpMaxDraftTokens: options.mtpMaxDraftTokens }),
-    stopSequences: [],
+    stopSequences: options.stop ?? [],
     stopTokenIds: [],
   };
 }
@@ -101,7 +98,7 @@ function toolsJson(options: GenerationOptions): string {
 }
 
 function toolChoiceJson(options: GenerationOptions): string {
-  return options.toolChoice === undefined ? '' : json(options.toolChoice, 'toolChoice');
+  return options.toolChoice === undefined ? '' : json(options.toolChoice, 'tool_choice');
 }
 
 export function generateRequest(
@@ -110,6 +107,7 @@ export function generateRequest(
   messages: Message[],
   options: GenerationOptions,
   media: readonly MediaAttachment[] = [],
+  reasoningFormat?: string,
 ): GenerateRequest {
   const schema = responseSchema(options.responseFormat);
   const chat: ChatInput = {
@@ -119,9 +117,8 @@ export function generateRequest(
     ...(options.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: options.parallelToolCalls }),
-    ...(options.reasoningFormat === undefined ? {} : { reasoningFormat: options.reasoningFormat }),
+    reasoningFormat,
     ...(schema === undefined ? {} : { jsonSchema: schema }),
-    chatTemplateKwargs: templateKwargs(options),
   };
   return {
     instanceId,
@@ -213,8 +210,7 @@ export function generationEvent(value: GenerateEvent): GenerationEvent | undefin
         ? {
             tool_calls: delta.toolCallDeltas.map((call) => ({
               index: call.index,
-              type: 'function' as const,
-              ...(call.id === undefined ? {} : { id: call.id }),
+              ...(call.id === undefined ? {} : { id: call.id, type: 'function' as const }),
               ...(call.name === undefined && call.argumentsDelta === undefined
                 ? {}
                 : {
@@ -347,29 +343,10 @@ export function decideRequest(
         );
     return decisionRead(state, instructions, question);
   });
-  const kwargs = isRecord(input.chat_template_kwargs)
-    ? Object.fromEntries(
-        Object.entries(input.chat_template_kwargs).map(([key, value]) => [
-          key,
-          json(value, `chat_template_kwargs.${key}`),
-        ]),
-      )
-    : {};
-  if (input.chat_template_kwargs !== undefined && !isRecord(input.chat_template_kwargs))
-    throw new ServerError(400, 'invalid_request_error', 'Invalid decision chat template arguments');
-  if ('chat_template' in kwargs)
-    throw new ServerError(400, 'invalid_request_error', 'chat_template cannot be overridden');
-  if (json(kwargs, 'chat_template_kwargs').length > 16384)
-    throw new ServerError(
-      400,
-      'invalid_request_error',
-      'Decision chat template arguments are too large',
-    );
   return {
     instanceId,
     targetPairedDecision,
     reads,
-    chatTemplateKwargs: kwargs,
     cacheSalt: input.cache_salt === undefined ? '' : text(input.cache_salt, 'cache_salt', 256),
     prefixCache: input.prefix_cache === true,
     fullVocabulary: input.full_vocabulary === true,
@@ -494,7 +471,6 @@ export function countTokensRequest(
             messages: input.map(chatMessage),
             toolsJson: '',
             toolChoiceJson: '',
-            chatTemplateKwargs: {},
           },
         },
       };

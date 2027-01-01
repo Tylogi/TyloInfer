@@ -20,10 +20,7 @@ function generationOptions(s: Partial<SamplingParams>): GenerationOptions {
     enableMtp: s.enable_mtp,
     enableVision: s.enable_vision,
     mtpMaxDraftTokens: s.mtp_max_draft_tokens,
-    template: {
-      enable_thinking: s.enable_thinking,
-      reasoning_effort: s.reasoning_effort ?? undefined,
-    },
+    reasoningEffort: s.reasoning_effort ?? undefined,
   };
 }
 

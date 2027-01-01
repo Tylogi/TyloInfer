@@ -53,9 +53,17 @@ function fields(value: Record<string, unknown>, allowed: string[], label: string
       throw new ServerError(400, 'unknown_field', `${label} does not accept ${key}.`);
 }
 
-export function messageParts(value: unknown): asserts value is MessagePart[] {
+interface MessageValidationOptions {
+  allowMediaId?: boolean;
+}
+
+export function messageParts(
+  value: unknown,
+  options: MessageValidationOptions = {},
+): asserts value is MessagePart[] {
   if (!Array.isArray(value))
     throw new ServerError(400, 'invalid_message', 'Expected an array of message parts.');
+  let writeIndex = 0;
   for (const part of value) {
     object(part, 'Message part');
     if (part.type === 'text') {
@@ -63,12 +71,15 @@ export function messageParts(value: unknown): asserts value is MessagePart[] {
       if (typeof part.text !== 'string')
         throw new ServerError(400, 'invalid_message', 'Text parts require text.');
     } else if (['image', 'video', 'audio', 'document'].includes(String(part.type))) {
+      if (options.allowMediaId === false)
+        throw new ServerError(400, 'invalid_media_id', 'Media IDs are not accepted here.');
       fields(part, ['type', 'mediaId'], 'Media part');
       if (typeof part.mediaId !== 'string' || !/^[a-f0-9]{64}$/.test(part.mediaId))
         throw new ServerError(400, 'invalid_media_id', 'Media IDs must be SHA-256 hashes.');
     } else if (part.type === 'image_url' || part.type === 'video_url') {
       fields(part, ['type', part.type], 'URL part');
       const reference = part[part.type];
+      if (part.type === 'video_url' && reference === null) continue;
       object(reference, 'Media URL');
       fields(reference, part.type === 'image_url' ? ['url', 'detail'] : ['url'], 'Media URL');
       if (
@@ -80,6 +91,7 @@ export function messageParts(value: unknown): asserts value is MessagePart[] {
           'invalid_media_url',
           'Media URLs must contain inline base64 data.',
         );
+      if (reference.detail === null) delete reference.detail;
       if (
         reference.detail !== undefined &&
         (typeof reference.detail !== 'string' ||
@@ -97,10 +109,15 @@ export function messageParts(value: unknown): asserts value is MessagePart[] {
         throw new ServerError(400, 'invalid_message', 'Audio input must contain base64 data.');
       text(part.input_audio.format, 'Audio format', 32);
     } else throw new ServerError(400, 'invalid_message', 'Unsupported message content part.');
+    value[writeIndex++] = part;
   }
+  value.length = writeIndex;
 }
 
-export function messages(value: unknown): asserts value is Message[] {
+export function messages(
+  value: unknown,
+  options: MessageValidationOptions = {},
+): asserts value is Message[] {
   if (!Array.isArray(value) || value.length > 10_000)
     throw new ServerError(
       400,
@@ -111,11 +128,28 @@ export function messages(value: unknown): asserts value is Message[] {
     object(message, 'Message');
     fields(
       message,
-      ['role', 'content', 'name', 'tool_calls', 'tool_call_id', 'reasoning_content'],
+      [
+        'role',
+        'content',
+        'name',
+        'function_call',
+        'tool_calls',
+        'tool_call_id',
+        'reasoning_content',
+        'refusal',
+        'annotations',
+        'audio',
+      ],
       'Message',
     );
-    if (!['system', 'user', 'assistant', 'tool'].includes(String(message.role)))
+    if (
+      typeof message.role !== 'string' ||
+      !['system', 'developer', 'user', 'assistant', 'tool'].includes(message.role)
+    )
       throw new ServerError(400, 'invalid_message', 'Invalid message role.');
+    if (message.content === undefined && message.role !== 'assistant')
+      throw new ServerError(400, 'invalid_message', 'Message content is required.');
+    if (message.content === undefined) message.content = null;
     if (
       message.content !== null &&
       typeof message.content !== 'string' &&
@@ -126,11 +160,18 @@ export function messages(value: unknown): asserts value is Message[] {
         'invalid_message',
         'Message content must be text, content parts, or null.',
       );
-    for (const key of ['name', 'tool_call_id'])
-      if (message[key] !== undefined) text(message[key], key, 256);
+    for (const key of ['name', 'tool_call_id']) {
+      if (message[key] == null) delete message[key];
+      else text(message[key], key, 256);
+    }
+    if (message.reasoning_content === null) delete message.reasoning_content;
+    if (message.function_call != null)
+      throw new ServerError(400, 'invalid_message', 'Use tool_calls instead of function_call.');
+    for (const key of ['function_call', 'refusal', 'annotations', 'audio']) delete message[key];
     if (message.reasoning_content !== undefined && typeof message.reasoning_content !== 'string')
       throw new ServerError(400, 'invalid_message', 'reasoning_content must be text.');
-    if (Array.isArray(message.content)) messageParts(message.content);
+    if (Array.isArray(message.content)) messageParts(message.content, options);
+    if (message.tool_calls === null) delete message.tool_calls;
     if (message.tool_calls !== undefined) {
       if (!Array.isArray(message.tool_calls) || message.tool_calls.length > 256)
         throw new ServerError(
@@ -140,7 +181,8 @@ export function messages(value: unknown): asserts value is Message[] {
         );
       for (const call of message.tool_calls) {
         object(call, 'Tool call');
-        fields(call, ['id', 'type', 'function'], 'Tool call');
+        fields(call, ['id', 'type', 'function', 'index'], 'Tool call');
+        delete call.index;
         text(call.id, 'Tool call ID', 256);
         if (call.type !== 'function')
           throw new ServerError(400, 'invalid_message', 'Tool calls require type function.');

@@ -2509,6 +2509,7 @@ void test('a paired worker reports loading, forwards concurrency settings and su
 
 void test('DeepSeek separates reasoning and final text during generation', async (t) => {
   const f = await fixture();
+  f.rpc.modelType = 'deepseek_v4';
   t.after(() => f.close());
   const model = await f.models.get('fixture');
   const events = await Array.fromAsync(
@@ -2525,7 +2526,7 @@ void test('a parser cannot hide a late delta after completion from the runtime',
   const run = (content: string) => Array.fromAsync(model.generate([{ role: 'user', content }]));
   await assert.rejects(run('late-marker'), { code: 'runtime_protocol' });
   assert.equal(model.describe().activeRequests, 0);
-  const retry = await run('</think>ok');
+  const retry = await run('ok');
   assert.equal(retry.map((event) => event.delta?.content).join(''), 'ok');
 });
 
@@ -2538,7 +2539,7 @@ void test('Qwen returns structured tool calls during generation', async (t) => {
   const events = await Array.fromAsync(
     model.generate([{ role: 'user', content }], {
       tools: [{ type: 'function', function: { name: 'weather', parameters: { type: 'object' } } }],
-      template: { enable_thinking: false },
+      reasoningEffort: 'none',
     }),
   );
   const call = events.find((event) => event.delta?.tool_calls)?.delta?.tool_calls?.[0];

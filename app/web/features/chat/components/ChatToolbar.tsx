@@ -35,10 +35,11 @@ export function ChatToolbar() {
     mtpSupported,
     mtpAvailable,
     mtpServiceEnabled,
-    thinkingSupported,
     reasoningValues,
     updateGlobalInference,
   } = inference;
+  const reasoningSwitch =
+    reasoningValues.length === 2 && reasoningValues[0] === 'none' && reasoningValues[1] === 'on';
   const { voiceState } = voice;
   const mode = active?.mode ?? 'text';
   return (
@@ -140,12 +141,13 @@ export function ChatToolbar() {
           MTP
         </button>
       )}
-      {active?.mode === 'text' && (
+      {active?.mode === 'text' && reasoningSwitch && (
         <button
-          aria-pressed={thinkingSupported && effectiveSettings.enableThinking}
-          disabled={!thinkingSupported}
+          aria-pressed={inference.sampling.reasoning_effort === 'on'}
           onClick={() => {
-            updateGlobalInference({ enableThinking: !effectiveSettings.enableThinking });
+            updateGlobalInference({
+              reasoningEffort: inference.sampling.reasoning_effort === 'on' ? 'none' : 'on',
+            });
           }}
           type="button"
         >
@@ -153,24 +155,21 @@ export function ChatToolbar() {
           {tr('思考', 'Thinking')}
         </button>
       )}
-      {active?.mode === 'text' &&
-        (!thinkingSupported || effectiveSettings.enableThinking) &&
-        reasoningValues.length > 0 && (
-          <select
-            aria-label={tr('思考档位', 'Reasoning effort')}
-            onChange={(event) => {
-              updateGlobalInference({ reasoningEffort: event.target.value });
-            }}
-            value={inference.sampling.reasoning_effort ?? ''}
-          >
-            <option value="">{tr('标准', 'Standard')}</option>
-            {reasoningValues.map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        )}
+      {active?.mode === 'text' && !reasoningSwitch && reasoningValues.length > 0 && (
+        <select
+          aria-label={tr('思考档位', 'Reasoning effort')}
+          onChange={(event) => {
+            updateGlobalInference({ reasoningEffort: event.target.value });
+          }}
+          value={inference.sampling.reasoning_effort ?? ''}
+        >
+          {reasoningValues.map((value) => (
+            <option key={value} value={value}>
+              {value}
+            </option>
+          ))}
+        </select>
+      )}
       <span className="composer-hint">
         {voiceState !== 'idle'
           ? voiceState

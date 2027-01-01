@@ -57,7 +57,9 @@ Use `GET /api/models?components=true` to include them in the catalog. A compatib
 loads with its model by default. Set `companionPaths` to an empty array for text-only loading or supply explicit
 companion paths. Select a separate prediction head with `mtpModelId` only when the model has no built-in head.
 
-The OpenAI and Anthropic endpoints are `/v1/chat/completions` and `/v1/messages`. Both use the same listener and reject unsupported request fields. [API overview](../architecture/app/server/README.md#7-interfaces)
+The OpenAI and Anthropic endpoints are `/v1/chat/completions` and `/v1/messages`. OpenAI requests ignore
+unknown forward-compatible fields while rejecting unsupported semantics. Anthropic requests remain strict.
+[API overview](../architecture/app/server/README.md#7-interfaces).
 
 ## Model and backend support
 

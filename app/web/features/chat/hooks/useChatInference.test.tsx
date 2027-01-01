@@ -49,14 +49,10 @@ it('still honors a disabled per-chat preference when the service permits MTP', (
 
 it('never forwards an unavailable or hidden effort after switching models', () => {
   settings.inheritModelDefaults = false;
-  settings.enableThinking = true;
   settings.reasoningEffort = 'max';
   context.runtime = {
     model: 'model',
-    chat_template_capabilities: {
-      thinking: { supported: false },
-      reasoning_effort: { supported: true, values: ['high', 'max'] },
-    },
+    thinking: { levels: ['high', 'max'], default_level: 'high' },
   };
   const view = renderHook(() => useChatInference('text'));
   expect(view.result.current.sampling.reasoning_effort).toBe('max');
@@ -65,18 +61,23 @@ it('never forwards an unavailable or hidden effort after switching models', () =
   expect(view.result.current.sampling.reasoning_effort).toBeNull();
   context.runtime = {
     model: 'model',
-    chat_template_capabilities: {
-      thinking: { supported: true },
-      reasoning_effort: { values: ['medium', 'high'] },
-    },
+    thinking: { levels: ['medium', 'high'], default_level: 'medium' },
   };
   view.rerender();
-  expect(view.result.current.sampling.reasoning_effort).toBeNull();
+  expect(view.result.current.sampling.reasoning_effort).toBe('medium');
   expect(settings.reasoningEffort).toBe('max');
   settings.reasoningEffort = 'medium';
   view.rerender();
   expect(view.result.current.sampling.reasoning_effort).toBe('medium');
-  settings.enableThinking = false;
-  view.rerender();
-  expect(view.result.current.sampling.reasoning_effort).toBeNull();
+});
+
+it('forces thinking off for voice requests', () => {
+  settings.inheritModelDefaults = false;
+  settings.reasoningEffort = 'on';
+  context.runtime = {
+    model: 'model',
+    thinking: { levels: ['none', 'on'], default_level: 'on' },
+  };
+  const view = renderHook(() => useChatInference('voice'));
+  expect(view.result.current.sampling.reasoning_effort).toBe('none');
 });

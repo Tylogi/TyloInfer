@@ -179,8 +179,8 @@ export interface RuntimeInfo {
   vocabSize: number;
   capabilities?: RuntimeCapabilities | undefined;
   decisionCapabilities?: RuntimeCapabilities | undefined;
-  thinking: boolean;
-  reasoningEffortValues: string[];
+  thinkingLevels: string[];
+  defaultThinkingLevel: string;
   mtpAvailable: boolean;
   duplex: boolean;
   probability: boolean;

@@ -14,7 +14,7 @@ export interface SamplingParams {
   presencePenalty?: number | undefined;
   frequencyPenalty?: number | undefined;
   repetitionPenalty?: number | undefined;
-  enableThinking?: boolean | undefined;
+  reasoningEffort?: string | undefined;
   enableVision?: boolean | undefined;
   enableMtp?: boolean | undefined;
   mtpMaxDraftTokens?: number | undefined;
@@ -46,12 +46,6 @@ export interface ChatInput {
   jsonSchema?: string | undefined;
   reasoningFormat?: string | undefined;
   continuation?: boolean | undefined;
-  chatTemplateKwargs: { [key: string]: string };
-}
-
-export interface ChatInput_ChatTemplateKwargsEntry {
-  key: string;
-  value: string;
 }
 
 /** Tensor data uses contiguous little-endian values with no padding. */
@@ -165,17 +159,11 @@ export interface DecideRequest {
   instanceId: string;
   targetPairedDecision: boolean;
   reads: DecisionTextRead[];
-  chatTemplateKwargs: { [key: string]: string };
   cacheSalt: string;
   prefixCache: boolean;
   fullVocabulary: boolean;
   media: MediaAttachment[];
   mediaPrompt: string;
-}
-
-export interface DecideRequest_ChatTemplateKwargsEntry {
-  key: string;
-  value: string;
 }
 
 export interface DecisionReadResult {

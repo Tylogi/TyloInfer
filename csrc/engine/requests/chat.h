@@ -61,7 +61,7 @@ struct TemplateInputs {
     ReasoningFormat reasoning_format = ReasoningFormat::None;
     bool enable_thinking = true;
     std::chrono::system_clock::time_point now = std::chrono::system_clock::now();
-    std::map<std::string, std::string> chat_template_kwargs;
+    std::string reasoning_effort;
     bool add_bos = false;
     bool add_eos = false;
     bool force_pure_content = false;
@@ -78,8 +78,11 @@ struct ChatInput {
 };
 
 struct ChatTemplateCapabilities {
-    bool thinking = false;
-    std::vector<std::string> reasoning_effort_values;
+    std::vector<std::string> thinking_levels;
+    std::string default_thinking_level;
+    std::string enabled_reasoning_effort{};
+    std::string disabled_reasoning_effort{};
+    bool disable_thinking_for_audio = false;
 };
 
 } // namespace tyloi::engine

@@ -1,8 +1,11 @@
 #pragma once
 
+#include "engine/requests/chat.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tyloi::models {
@@ -20,6 +23,26 @@ struct ModelCapabilities {
     bool interleaved_vision = false;
     std::string media_processor;
 };
+
+// The closed model-family table is the sole source of chat thinking behavior.
+inline engine::ChatTemplateCapabilities thinking_capabilities(std::string_view backbone) {
+    if (backbone == "qwen4" || backbone == "qwen4_moe")
+        return {{"none", "low", "high", "xhigh"}, "high", {}, "off"};
+    if (backbone == "qwen4_exp")
+        return {{"none", "low", "medium", "xhigh"}, "xhigh", {}, "off"};
+    if (backbone == "inkling2_loop")
+        return {{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, "high"};
+    if (backbone == "hy_v4_flash")
+        return {{"none", "on"}, "on", "high", "no_think"};
+    if (backbone == "minicpmo45")
+        return {{"none", "on"}, "on", {}, {}, true};
+    if (backbone == "qwen3_5" || backbone == "deepseek_v4" || backbone == "deepseek_v41" || backbone == "glm5_next" ||
+        backbone == "glm_dsa" || backbone == "nemotron_h")
+        return {{"none", "on"}, "on"};
+    if (backbone == "gemma4")
+        return {{"none", "on"}, "none"};
+    return {};
+}
 
 } // namespace tyloi::models
 

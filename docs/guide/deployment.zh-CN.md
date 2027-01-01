@@ -124,8 +124,6 @@ curl http://127.0.0.1:8090/v1/models
   "messages": [{"role": "user", "content": "介绍一下月食形成的原因。"}],
   "max_tokens": 256,
   "temperature": 0.7,
-  "enable_mtp": true,
-  "mtp_max_draft_tokens": 3,
   "stream": false
 }
 ```
@@ -134,10 +132,9 @@ curl http://127.0.0.1:8090/v1/models
 curl -H "Content-Type: application/json" --data-binary "@request.json" http://127.0.0.1:8090/v1/chat/completions
 ```
 
-响应中的 `mfq_metrics` 提供 `prefill_tps`、`decode_tps`、`ttft_ms`、`mtp_used` 和
-`mtp_acceptance_rate`。流式请求加 `"stream_options":{"include_usage":true}`，在末尾获取指标。
-MTP 在有对应权重的模型上默认允许使用，会自适应决定是否采用；示例把深度上限明确设为 3。
-测试普通 decode 时设 `"enable_mtp":false`。
+OpenAI 响应不再携带私有顶层指标字段。推理指标走内部 `/api/models/{id}/generate` 的
+`metrics` 字段。要固定 MTP 深度，请使用内部 `options.enableMtp` 和
+`options.mtpMaxDraftTokens`，不要把这些运行时策略字段发送到 `/v1/chat/completions`。
 
 上面的短请求用于确认服务可用。比较 PP 时使用 **4K / 8K 的真实输入**，保持模型、上下文、
 分块和 MTP 设置相同；记录前缀命中情况，分别看首轮和热轮。前缀复用减少了实际 PP 工作量，

@@ -17,38 +17,6 @@ import {
 } from './validation.ts';
 import { errorMessage, ServerError } from '../../shared/inference/errors.ts';
 
-// A routed worker can attach arbitrary metadata. Expose only inference counters.
-function publicMetrics(metrics?: Record<string, unknown>) {
-  if (!metrics) return undefined;
-  const values: Record<string, number | boolean> = {};
-  for (const key of [
-    'cached_tokens',
-    'prefill_tokens',
-    'ttft_ms',
-    'first_step_ms',
-    'first_step_tokens',
-    'prefill_ms',
-    'prefill_tps',
-    'decode_ms',
-    'decode_tps',
-    'generation_ms',
-    'generation_tps',
-    'mtp_available',
-    'mtp_used',
-    'mtp_cycles',
-    'mtp_drafted_tokens',
-    'mtp_accepted_tokens',
-    'mtp_acceptance_rate',
-    'mtp_selected_depth',
-    'mtp_standard_tokens',
-  ]) {
-    const value = metrics[key];
-    if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)))
-      values[key] = value;
-  }
-  return Object.keys(values).length ? values : undefined;
-}
-
 // Fastify has already validated the request. Keep numeric tool IDs intact when
 // returning assistant history to the model without changing sampling parameters.
 export function restoreToolInputs(body: unknown, source: string): void {
@@ -195,10 +163,6 @@ export class GenerationController {
       sessionId,
       { requestId, expectedRevision, model: modelId, messages: history, options },
       result,
-      async (event, signal) => {
-        if (input.stream && event.event !== 'complete')
-          await http.event(event.event, event, undefined, signal);
-      },
       !!input.stream,
     );
     const session = this.#sessions.get(sessionId);
@@ -219,8 +183,7 @@ export class GenerationController {
     sessionId: string,
     input: BeginGeneration,
     result: GenerationResult,
-    onEvent: (event: GenerationEvent, signal: AbortSignal) => Promise<void>,
-    emitAccepted = false,
+    stream: boolean,
   ) {
     http.signal.throwIfAborted();
     const session = this.#sessions.get(sessionId);
@@ -238,7 +201,7 @@ export class GenerationController {
       signal.throwIfAborted();
       pending?.commit();
       pending = undefined;
-      if (emitAccepted)
+      if (stream)
         await http.event('accepted', { requestId, session: session.snapshot() }, undefined, signal);
     };
     try {
@@ -252,7 +215,8 @@ export class GenerationController {
         pending ? accept : undefined,
       )) {
         result.accept(event);
-        await onEvent(event, signal);
+        if (stream && event.event !== 'complete')
+          await http.event(event.event, event, undefined, signal);
       }
       signal.throwIfAborted();
       result.finalizeMessage();
@@ -283,196 +247,121 @@ export class GenerationController {
   }
 
   async openai(http: HttpRequest): Promise<void> {
-    const input = object(http.request.body, [
-      'model',
-      'messages',
-      'stream',
-      'stream_options',
-      'max_tokens',
-      'max_completion_tokens',
-      'temperature',
-      'top_p',
-      'top_k',
-      'presence_penalty',
-      'frequency_penalty',
-      'repetition_penalty',
-      'seed',
-      'tools',
-      'tool_choice',
-      'parallel_tool_calls',
-      'response_format',
-      'reasoning_effort',
-      'reasoning_format',
-      'enable_mtp',
-      'mtp_max_draft_tokens',
-      'enable_vision',
-      'chat_template_kwargs',
-      'n',
-    ]);
-    const budget = http.request.headers['x-tyloinfer-output-budget'];
-    if (budget !== undefined) {
-      if (
-        typeof budget !== 'string' ||
-        (budget !== 'default' &&
-          (!/^[0-9]+$/.test(budget) || Number(budget) < 1 || Number(budget) > 2147483647))
-      )
-        throw new ServerError(400, 'invalid_output_budget', 'Invalid X-TyloInfer-Output-Budget');
-      delete input.max_tokens;
-      delete input.max_completion_tokens;
-      if (budget !== 'default') input.max_completion_tokens = Number(budget);
-    }
-    if (input.n !== undefined && input.n !== 1)
-      throw new ServerError(400, 'unsupported_candidates', 'Only n=1 is supported');
-    if (input.max_tokens !== undefined && input.max_completion_tokens !== undefined)
-      throw new ServerError(400, 'conflicting_tokens', 'Specify one output token limit');
-    if (input.stream !== undefined && typeof input.stream !== 'boolean')
-      throw new ServerError(400, 'invalid_stream', 'stream must be boolean');
+    const input = object(http.request.body);
+    const unsupported = (param: string, message: string) => {
+      throw new ServerError(400, 'invalid_request_error', message, param);
+    };
+    if (input.n != null && input.n !== 1) unsupported('n', 'Only n=1 is supported');
+    if (input.logprobs != null && input.logprobs !== false)
+      unsupported('logprobs', 'Token log probabilities are not supported');
+    if (input.top_logprobs != null)
+      unsupported('top_logprobs', 'Token log probabilities are not supported');
+    if (
+      input.logit_bias != null &&
+      (!isRecord(input.logit_bias) || Object.keys(input.logit_bias).length)
+    )
+      unsupported('logit_bias', 'Logit bias is not supported');
+    const modalities = input.modalities;
+    if (
+      modalities != null &&
+      (!Array.isArray(modalities) || modalities.length !== 1 || modalities[0] !== 'text')
+    )
+      unsupported('modalities', 'Only text output is supported');
+    if (input.reasoning_effort === 'on')
+      throw new ServerError(
+        400,
+        'invalid_reasoning_effort',
+        'Invalid reasoning effort',
+        'reasoning_effort',
+      );
+    if (input.max_tokens != null && input.max_completion_tokens != null)
+      throw new ServerError(
+        400,
+        'conflicting_tokens',
+        'Specify one output token limit',
+        'max_completion_tokens',
+      );
+    if (input.stream != null && typeof input.stream !== 'boolean')
+      throw new ServerError(400, 'invalid_stream', 'stream must be boolean', 'stream');
+    const streamOptions = input.stream_options ?? {};
+    if (!isRecord(streamOptions))
+      throw new ServerError(
+        400,
+        'invalid_stream_options',
+        'stream_options must be an object',
+        'stream_options',
+      );
+    const includeUsage = streamOptions.include_usage ?? false;
+    if (typeof includeUsage !== 'boolean')
+      throw new ServerError(
+        400,
+        'invalid_stream_options',
+        'include_usage must be boolean',
+        'stream_options.include_usage',
+      );
+
     const modelName = string(input.model, 'model');
-    const history = messages(input.messages);
-    const mapping: Record<string, string> = {
-      max_tokens: 'maxTokens',
-      max_completion_tokens: 'maxTokens',
-      top_p: 'topP',
-      top_k: 'topK',
-      presence_penalty: 'presencePenalty',
-      frequency_penalty: 'frequencyPenalty',
-      repetition_penalty: 'repetitionPenalty',
-      tool_choice: 'toolChoice',
-      parallel_tool_calls: 'parallelToolCalls',
-      response_format: 'responseFormat',
-      reasoning_format: 'reasoningFormat',
-      enable_mtp: 'enableMtp',
-      mtp_max_draft_tokens: 'mtpMaxDraftTokens',
-      enable_vision: 'enableVision',
-      chat_template_kwargs: 'template',
+    const history = messages(input.messages, { allowMediaId: false });
+    if (!history.length) unsupported('messages', 'messages must be a non-empty array');
+    const fields = {
+      maxTokens: input.max_completion_tokens != null ? 'max_completion_tokens' : 'max_tokens',
+      temperature: 'temperature',
+      topP: 'top_p',
+      topK: 'top_k',
+      presencePenalty: 'presence_penalty',
+      frequencyPenalty: 'frequency_penalty',
+      repetitionPenalty: 'repetition_penalty',
+      seed: 'seed',
+      stop: 'stop',
+      tools: 'tools',
+      toolChoice: 'tool_choice',
+      parallelToolCalls: 'parallel_tool_calls',
+      responseFormat: 'response_format',
+      reasoningEffort: 'reasoning_effort',
     };
     const raw: Record<string, unknown> = {};
-    for (const field of [
-      'max_tokens',
-      'max_completion_tokens',
-      'temperature',
-      'top_p',
-      'top_k',
-      'presence_penalty',
-      'frequency_penalty',
-      'repetition_penalty',
-      'seed',
-      'tools',
-      'tool_choice',
-      'parallel_tool_calls',
-      'response_format',
-      'reasoning_format',
-      'enable_mtp',
-      'mtp_max_draft_tokens',
-      'enable_vision',
-      'chat_template_kwargs',
-    ])
-      if (input[field] !== undefined) raw[mapping[field] ?? field] = input[field];
-    const options = generationOptions(raw);
-    const effort = input.reasoning_effort;
-    if (effort != null) {
-      if (
-        typeof effort !== 'string' ||
-        !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)
-      )
-        throw new ServerError(
-          400,
-          'invalid_reasoning_effort',
-          'Expected none, minimal, low, medium, high, xhigh or max',
-        );
-      const enabled = effort !== 'none';
-      const { reasoning_effort: nested, ...template } = options.template ?? {};
-      const templateEffort = nested === 'off' ? 'none' : nested;
-      if (
-        (template.enable_thinking !== undefined && template.enable_thinking !== enabled) ||
-        (templateEffort != null && templateEffort !== effort)
-      )
-        throw new ServerError(
-          400,
-          'conflicting_reasoning_effort',
-          'reasoning_effort conflicts with chat_template_kwargs',
-        );
-      template.enable_thinking = enabled;
-      if (enabled) template.reasoning_effort = effort;
-      options.template = template;
-    }
-    const streamOptions =
-      input.stream_options === undefined ? {} : object(input.stream_options, ['include_usage']);
-    if (
-      streamOptions.include_usage !== undefined &&
-      typeof streamOptions.include_usage !== 'boolean'
-    )
-      throw new ServerError(400, 'invalid_stream_options', 'include_usage must be boolean');
-    const result = new GenerationResult();
+    for (const [key, field] of Object.entries(fields))
+      if (input[field] != null) raw[key] = input[field];
+    const options = generationOptions(raw, fields);
     const model = await this.#models.get(modelName, http.signal, 'public');
     const base = {
       id: `chatcmpl-${randomUUID()}`,
       created: Math.floor(Date.now() / 1000),
       model: model.name,
     };
-    const writeDelta = async (event: GenerationEvent, signal = http.signal) => {
-      if (!input.stream || event.event !== 'delta' || !event.delta) return;
-      // Only expose tool calls after the whole batch has passed validation.
-      const { tool_calls, ...delta } = event.delta;
-      if (tool_calls && !Object.keys(delta).length) return;
-      await http.data(
+    using scope = model.generationScope(http.signal);
+    const result = new GenerationResult();
+    let first = true;
+    const chunk = (delta: GenerationEvent['delta'], finishReason: string | null = null) => {
+      const choice = {
+        index: 0,
+        delta: first ? { role: 'assistant', ...delta } : delta,
+        logprobs: null,
+        finish_reason: finishReason,
+      };
+      first = false;
+      return http.data(
         {
           ...base,
           object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta, finish_reason: null }],
+          choices: [choice],
+          ...(includeUsage ? { usage: null } : {}),
         },
-        signal,
+        scope.signal,
       );
     };
-    const header = http.request.headers['x-tyloinfer-session-id'];
-    if (header !== undefined) {
-      const sessionId = string(header, 'X-TyloInfer-Session-Id', 128);
-      const { revision } = this.#sessions.get(sessionId).snapshot();
-      await this.runSession(
-        http,
-        sessionId,
-        {
-          requestId: base.id,
-          expectedRevision: revision,
-          model: model.id,
-          messages: history,
-          options,
-        },
-        result,
-        writeDelta,
-      );
-    } else {
-      using scope = model.generationScope(http.signal);
-      const { signal, generate } = scope;
-      for await (const event of generate(history, options)) {
-        result.accept(event);
-        await writeDelta(event, signal);
-      }
-      result.finalizeMessage();
+    for await (const event of scope.generate(history, options)) {
+      result.accept(event);
+      if (input.stream && event.delta) await chunk(event.delta);
     }
-    const metrics = publicMetrics(result.metrics);
+    result.finalizeMessage();
+    const { message, usage } = result;
+    const finish_reason = message.tool_calls?.length ? 'tool_calls' : result.finishReason;
     if (input.stream) {
-      if (result.message.tool_calls?.length) {
-        const tool_calls = result.message.tool_calls.map((call, index) => ({ index, ...call }));
-        await http.data({
-          ...base,
-          object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: { tool_calls }, finish_reason: null }],
-        });
-      }
-      await http.data({
-        ...base,
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: {}, finish_reason: result.finishReason }],
-      });
-      if (streamOptions.include_usage)
-        await http.data({
-          ...base,
-          object: 'chat.completion.chunk',
-          choices: [],
-          usage: result.usage,
-          mfq_metrics: metrics,
-        });
+      if (first) await chunk({});
+      await chunk({}, finish_reason);
+      if (includeUsage)
+        await http.data({ ...base, object: 'chat.completion.chunk', choices: [], usage });
       await http.data('[DONE]');
       http.reply.raw.end();
     } else
@@ -482,12 +371,16 @@ export class GenerationController {
         choices: [
           {
             index: 0,
-            message: result.message,
-            finish_reason: result.finishReason,
+            message: {
+              ...message,
+              content: message.tool_calls && !message.content ? null : message.content,
+              refusal: null,
+            },
+            logprobs: null,
+            finish_reason,
           },
         ],
-        usage: result.usage,
-        mfq_metrics: metrics,
+        usage,
       });
   }
 
@@ -619,10 +512,22 @@ export class GenerationController {
     ] as const)
       if (input[key] !== undefined) rawOptions[target] = input[key];
     if (input.thinking !== undefined) {
-      const thinking = object(input.thinking, ['type']);
-      if (thinking.type !== 'adaptive' && thinking.type !== 'disabled')
-        throw new ServerError(400, 'unsupported_thinking', 'Use adaptive or disabled thinking');
-      rawOptions.template = { enable_thinking: thinking.type === 'adaptive' };
+      const thinking = object(input.thinking, ['type', 'budget_tokens']);
+      if (
+        thinking.type !== 'adaptive' &&
+        thinking.type !== 'enabled' &&
+        thinking.type !== 'disabled'
+      )
+        throw new ServerError(
+          400,
+          'unsupported_thinking',
+          'Use adaptive, enabled or disabled thinking',
+        );
+      if (thinking.type === 'disabled' && thinking.budget_tokens !== undefined)
+        throw new ServerError(400, 'invalid_thinking', 'Disabled thinking cannot have a budget');
+      if (thinking.budget_tokens !== undefined)
+        integer(thinking.budget_tokens, 'thinking.budget_tokens', 1);
+      rawOptions.reasoningEffort = thinking.type === 'disabled' ? 'none' : 'on';
     }
     if (input.tools !== undefined) {
       if (!Array.isArray(input.tools))

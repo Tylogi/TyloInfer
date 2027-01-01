@@ -13,7 +13,7 @@ export type SessionState =
   | 'error'
   | 'closed';
 
-export type MessageRole = 'system' | 'user' | 'assistant' | 'tool';
+export type MessageRole = ProtocolMessage['role'];
 
 export type ContentPart =
   | { type: 'text'; text: string }
@@ -134,7 +134,6 @@ export interface SamplingParams {
   frequency_penalty: number;
   repetition_penalty: number;
   seed?: number | null;
-  enable_thinking: boolean;
   enable_vision: boolean;
   enable_mtp: boolean;
   mtp_max_draft_tokens?: number;

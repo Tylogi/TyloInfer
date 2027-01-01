@@ -23,8 +23,10 @@ class TextProcessor {
   public:
     static std::unique_ptr<TextProcessor> load(const ModelSource& source, const std::string& tokenizer_path,
                                                std::int32_t vocabulary);
-    TextProcessor(const std::string& tokenizer_path, std::int32_t expected_vocabulary);
-    TextProcessor(const std::vector<std::uint8_t>& tokenizer_gguf, std::int32_t expected_vocabulary);
+    TextProcessor(const std::string& tokenizer_path, std::int32_t expected_vocabulary,
+                  engine::ChatTemplateCapabilities capabilities = {});
+    TextProcessor(const std::vector<std::uint8_t>& tokenizer_gguf, std::int32_t expected_vocabulary,
+                  engine::ChatTemplateCapabilities capabilities = {});
     ~TextProcessor();
 
     TextProcessor(const TextProcessor&) = delete;

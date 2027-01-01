@@ -115,25 +115,22 @@ beforeEach(() => {
 });
 
 describe('useChatInference', () => {
-  it('思考能力随运行时变化，只有支持且启用时发送 enable_thinking', () => {
+  it('思考能力随运行时变化，并只发送 reasoning_effort', () => {
     const { result, rerender } = renderHook(() => useChatInference('text'));
-    expect(result.current.thinkingSupported).toBe(false);
-    expect(result.current.sampling.enable_thinking).toBe(false);
-    runtime.runtime = { chat_template_capabilities: { thinking: { supported: true } } };
+    expect(result.current.reasoningValues).toEqual([]);
+    expect(result.current.sampling.reasoning_effort).toBeNull();
+    runtime.runtime = { thinking: { levels: ['none', 'on'], default_level: 'on' } };
     rerender();
-    expect(result.current.thinkingSupported).toBe(true);
-    expect(result.current.sampling.enable_thinking).toBe(true);
-    settings = { ...settings, enableThinking: false };
+    expect(result.current.reasoningValues).toEqual(['none', 'on']);
+    expect(result.current.sampling.reasoning_effort).toBe('on');
+    settings = { ...settings, reasoningEffort: 'none' };
     rerender();
-    expect(result.current.sampling.enable_thinking).toBe(false);
+    expect(result.current.sampling.reasoning_effort).toBe('none');
   });
 
-  it('返回 reasoning 档位并将所选档位或空值写入采样参数', () => {
+  it('返回 reasoning 档位并将所选档位或模型默认值写入采样参数', () => {
     runtime.runtime = {
-      chat_template_capabilities: {
-        thinking: { supported: true },
-        reasoning_effort: { values: ['low', 'high'] },
-      },
+      thinking: { levels: ['low', 'high'], default_level: 'low' },
     };
     settings = { ...settings, reasoningEffort: 'high' };
     const { result, rerender } = renderHook(() => useChatInference('text'));
@@ -309,50 +306,39 @@ describe('ChatToolbar', () => {
     expect(updateSettings).not.toHaveBeenCalled();
   });
 
-  it('keeps an independent effort scale available and hides unsupported previous choices', () => {
+  it('keeps an independent effort scale and falls back to the model default', () => {
     runtime.runtime = {
-      chat_template_capabilities: {
-        thinking: { supported: false },
-        reasoning_effort: { supported: true, values: ['none', 'high'] },
-      },
+      thinking: { levels: ['none', 'high'], default_level: 'none' },
     };
-    settings = { ...settings, enableThinking: false, reasoningEffort: 'max' };
+    settings = { ...settings, reasoningEffort: 'max' };
     const view = render(<ToolbarHarness />);
     const select = screen.getByRole('combobox', { name: 'Reasoning effort' });
-    expect(select).toHaveValue('');
+    expect(select).toHaveValue('none');
     settings = { ...settings, reasoningEffort: 'high' };
     view.rerender(<ToolbarHarness />);
     expect(select).toHaveValue('high');
   });
 
   it.each([
-    { supported: false, enabled: true, values: ['low'], visible: false },
-    { supported: true, enabled: false, values: ['low'], visible: false },
-    { supported: true, enabled: true, values: [], visible: false },
-    { supported: true, enabled: true, values: ['low', 'high'], visible: true },
-  ])(
-    'reasoning 档位支持=$supported 启用=$enabled values=$values 时可见=$visible',
-    ({ supported, enabled, values, visible }) => {
-      runtime.runtime = {
-        chat_template_capabilities: {
-          thinking: { supported },
-          reasoning_effort: { values },
-        },
-      };
-      settings = { ...settings, enableThinking: enabled };
-      render(<ToolbarHarness />);
-      const select = screen.queryByRole('combobox', { name: 'Reasoning effort' });
-      if (visible) expect(select).toBeInTheDocument();
-      else expect(select).not.toBeInTheDocument();
-    },
-  );
-
-  it('选择 reasoning 档位更新设置，关闭思考后隐藏档位', async () => {
+    { levels: [], visible: false },
+    { levels: ['none', 'on'], visible: false },
+    { levels: ['low', 'high'], visible: true },
+  ])('reasoning levels=$levels 时档位下拉可见=$visible', ({ levels, visible }) => {
     runtime.runtime = {
-      chat_template_capabilities: {
-        thinking: { supported: true },
-        reasoning_effort: { values: ['low', 'high'] },
-      },
+      thinking: { levels, default_level: levels[0] ?? '' },
+    };
+    render(<ToolbarHarness />);
+    const select = screen.queryByRole('combobox', { name: 'Reasoning effort' });
+    const toggle = screen.queryByRole('button', { name: 'Thinking' });
+    if (levels.includes('on')) expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    else expect(toggle).not.toBeInTheDocument();
+    if (visible) expect(select).toBeInTheDocument();
+    else expect(select).not.toBeInTheDocument();
+  });
+
+  it('选择 reasoning 档位更新设置', async () => {
+    runtime.runtime = {
+      thinking: { levels: ['low', 'high'], default_level: 'low' },
     };
     const user = userEvent.setup();
     const view = render(<ToolbarHarness />);
@@ -362,8 +348,17 @@ describe('ChatToolbar', () => {
     );
     view.rerender(<ToolbarHarness />);
     expect(screen.getByRole('combobox', { name: 'Reasoning effort' })).toHaveValue('high');
-    await user.click(screen.getByRole('button', { name: 'Thinking' }));
-    view.rerender(<ToolbarHarness />);
-    expect(screen.queryByRole('combobox', { name: 'Reasoning effort' })).not.toBeInTheDocument();
+  });
+
+  it('开关型思考模型直接切换 none 与 on', async () => {
+    runtime.runtime = { thinking: { levels: ['none', 'on'], default_level: 'on' } };
+    const user = userEvent.setup();
+    render(<ToolbarHarness />);
+    const button = screen.getByRole('button', { name: 'Thinking' });
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    await user.click(button);
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoningEffort: 'none' }),
+    );
   });
 });

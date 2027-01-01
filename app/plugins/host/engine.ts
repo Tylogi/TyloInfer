@@ -26,13 +26,6 @@ type ReadImage = (
   signal?: AbortSignal,
 ) => Promise<{ ref: ImageRef; data: Uint8Array }>;
 
-// DSH validates the effort against the model's advertised choices before dispatch.
-function thinkingTemplate(effort?: ReasoningEffortId) {
-  if (effort === undefined) return undefined;
-  if (effort === 'off' || effort === 'on') return { enable_thinking: effort === 'on' };
-  return { enable_thinking: true, reasoning_effort: effort };
-}
-
 export class EngineAdapter extends LlmAdapter {
   private readonly models;
   private readonly readImage;
@@ -76,24 +69,17 @@ export class EngineAdapter extends LlmAdapter {
     const status = await waitWithSignal(model.status(signal), signal);
     signal?.throwIfAborted();
     const native = status.runtime;
-    const capabilities = native?.chat_template_capabilities;
-    const efforts = [];
-    if (capabilities?.thinking?.supported) {
-      // Existing DSH sessions store "on" for enabled thinking without an explicit effort.
-      efforts.push(
-        { id: ReasoningEffortId('off'), name: 'off' },
-        { id: ReasoningEffortId('on'), name: 'default' },
-      );
-    }
-    for (const level of capabilities?.reasoning_effort?.values ?? []) {
-      efforts.push({ id: ReasoningEffortId(level), name: level });
-    }
+    const thinking = native?.thinking;
+    const levels = thinking?.levels ?? [];
+    const efforts = levels.map((level) => ({
+      id: ReasoningEffortId(level),
+      name: level === 'none' ? 'off' : level === 'on' ? 'default' : level,
+    }));
     const defaults = this.defaults(id);
-    // DSH adds a separate "Default" row when the adapter leaves defaultEffort unset.
-    const switchDefault = native?.sampling_defaults?.enable_thinking === false ? 'off' : 'on';
+    const configured = defaults.reasoningEffort === 'off' ? 'none' : defaults.reasoningEffort;
     const defaultEffort =
-      efforts.find((e) => e.id === defaults.reasoningEffort)?.id ??
-      efforts.find((e) => e.id === switchDefault)?.id;
+      efforts.find((e) => e.id === configured)?.id ??
+      efforts.find((e) => e.id === thinking?.default_level)?.id;
     const context = native?.max_context ?? model.describe().settings.contextSize;
     return {
       provider,
@@ -247,7 +233,7 @@ export class EngineAdapter extends LlmAdapter {
       presencePenalty: defaults.presencePenalty,
       frequencyPenalty: defaults.frequencyPenalty,
       repetitionPenalty: defaults.repetitionPenalty,
-      template: thinkingTemplate(options.reasoningEffort),
+      reasoningEffort: options.reasoningEffort === 'off' ? 'none' : options.reasoningEffort,
       tools: options.tools
         ?.filter((tool) => !tool.deferLoading)
         .map((tool) => ({
