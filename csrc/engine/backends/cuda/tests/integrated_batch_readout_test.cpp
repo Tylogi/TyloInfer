@@ -2,6 +2,9 @@
 // blocks or checkpoint/model loader. Exercises the actual production batch owner.
 #include "execution_fixture.h"
 #include "engine/error.h"
+#include "engine/generation/batch/batch.h"
+#include "engine/generation/batch/ops.h"
+#include "engine/generation/output.h"
 #include "engine/models/qwen35/batch.h"
 #include "paged_quantized_attention_rows_cases.h"
 #include "engine/models/qwen4/components.h"
@@ -72,22 +75,27 @@ void pinned_admission(TestExecution& ex) {
     throw std::runtime_error("graph accepted oversized pin");
 }
 
-void qwen35_retention(TestExecution& ex) {
-    phase = "qwen35 retention";
+models::qwen35::Model qwen35_fixture_model(tyloi::tensor::Device device) {
     namespace fixture = paged_quantized_attention_rows_test;
     models::qwen35::Model model;
-    model.device = ex.device;
+    model.device = device;
     model.metadata.max_position_embeddings = 96;
     model.metadata.hidden_size = model.metadata.vocab_size = 32;
-    model.embed = model.lm_head = fixture::data({32, 32}, 9, ex.device, tyloi::tensor::kFloat16);
+    model.embed = model.lm_head = fixture::data({32, 32}, 9, device, tyloi::tensor::kFloat16);
     models::qwen35::Full layer;
-    layer.attention = fixture::attention(ex.device);
+    layer.attention = fixture::attention(device);
     layer.attention.no_rope = true;
     model.output_norm = layer.ffn_norm = layer.attention.attn_norm;
     auto& mlp = std::get<models::Mlp>(layer.ffn);
     mlp.gate_up() = {model.embed, model.embed};
     mlp.down() = model.embed;
-    model.layers.push_back({std::move(layer), ex.device, {}});
+    model.layers.push_back({std::move(layer), device, {}});
+    return model;
+}
+
+void qwen35_retention(TestExecution& ex) {
+    phase = "qwen35 retention";
+    auto model = qwen35_fixture_model(ex.device);
     auto batch = model.make_batch({.slots = 2, .preallocate = true, .graph = true});
     batch->initialize();
     auto a = batch->make_state(1), b = batch->make_state(1);
@@ -130,8 +138,44 @@ void qwen35_retention(TestExecution& ex) {
     run(3, true);
     require(a->position() == 1 && b->position() == 1, "refusal advanced Qwen3.5 state");
     run(3, false);
-    fixture::exact(peer, saved, "Qwen3.5 peer history overwritten by replay");
+    paged_quantized_attention_rows_test::exact(peer, saved, "Qwen3.5 peer history overwritten by replay");
     require(ops::read_floats(peer) != ops::read_floats(right), "replay did not change Qwen3.5 output");
+}
+
+void qwen35_paged_unload(TestExecution& ex) {
+    phase = "qwen35 paged unload";
+    auto model = qwen35_fixture_model(ex.device);
+
+    engine::Config config;
+    config.device = ex.device;
+    config.continuous_batch.max_sequences = 1;
+    config.continuous_batch.prefill_token_budget = 8;
+    config.continuous_batch.packed_tokens = 8;
+    config.continuous_batch.paged_kv = true;
+    config.continuous_batch.preallocate = true;
+    config.continuous_batch.cuda_graph = false;
+    config.continuous_batch.packed_prefill = false;
+    config.generation.prefill_chunk_size = 8;
+    auto batch = engine::make_batch(model, ex.executor, ex.weights, ex.budget, ex.sessions, config, {}, nullptr);
+    require(batch != nullptr, "Qwen3.5 continuous batch was not created");
+
+    engine::InferenceRequest request;
+    request.prompt = {1};
+    request.sampling.max_tokens = 1;
+    request.sampling.temperature = 0;
+    engine::InferenceOutput output(request, nullptr, "qwen35-paged-unload");
+    {
+        auto generation = batch->generate("qwen35-paged-unload", request, output);
+        auto step = generation.next();
+        for (int iteration = 0; iteration < 64 && step; ++iteration) {
+            batch->step({"qwen35-paged-unload"});
+            step = generation.next();
+        }
+        require(!step, "Qwen3.5 continuous generation did not finish");
+    }
+    // The completed request leaves a reusable paged state in Ops. Unloading
+    // must release that state before its model-owned PagedKv pool.
+    batch.reset();
 }
 
 template <class Model, class State, class Graph, class Predictor> void contract(const char* name, TestExecution& ex) {
@@ -385,6 +429,7 @@ int main() try {
             "wrong GDN checkpoint device");
     pinned_admission(ex);
     qwen35_retention(ex);
+    qwen35_paged_unload(ex);
     contract<models::qwen4::Model, models::qwen4::State, models::qwen4::Qwen4BatchDecodeGraph,
              models::qwen4::Predictor>("qwen4", ex);
     contract<models::qwen4_exp::Model, models::qwen4_exp::State, models::qwen4_exp::Qwen4BatchDecodeGraph,

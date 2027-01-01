@@ -2710,10 +2710,12 @@ class Ops {
         return {std::move(next), token, {request->prompt.size(), ms, 0.0, ms}};
     }
     models::CausalModel& model_;
+    // The model-owned batch contains the PagedKv pool. Declare it before states so
+    // reverse member destruction releases every sequence while the pool is alive.
+    std::unique_ptr<models::Batch> batch_;
     std::unique_ptr<models::BatchState> idle_state_;
     std::vector<std::unique_ptr<models::BatchState>> prepared_states_;
     bool states_prepared_ = false;
-    std::unique_ptr<models::Batch> batch_;
     models::BatchState* paused_graph_ = nullptr;
     Executor& executor_;
     Residency& weights_;
