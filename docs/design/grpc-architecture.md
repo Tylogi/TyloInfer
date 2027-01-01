@@ -1069,41 +1069,40 @@ message ComputeMelResponse {
   int32 bins = 3;
 }
 
-// RGB24 frames or 16 kHz mono f32le, in stream order.
+message DecodeAudioRequest {
+  string instance_id = 1;
+  bytes data = 2;
+}
+
+message DecodeAudioResponse {
+  // 16 kHz mono, little-endian float32 samples.
+  bytes pcm_f32 = 1;
+}
+
+// Encoded image, video, or audio bytes in stream order.
 message MediaItem {
   string type = 1;
   string role = 2;
   uint32 size = 3;
-  int32 width = 4;
-  int32 height = 5;
-  double fps = 6;
-  double duration = 7;
-  repeated int32 indices = 8;
-  repeated double timestamps = 9;
 }
 
 message MediaInput {
   string processor = 1;
   repeated string texts = 2;
   repeated MediaItem items = 3;
-  bool plan_only = 4;
-  optional uint32 video_index = 5;
-  repeated double times = 6;
-  double fps = 7;
 }
 
 message PrepareMediaChunk {
   string instance_id = 1;
   string mime_type = 2;
   bytes data = 3;
-  // Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload.
+  // Only the first chunk can describe encoded input. Otherwise data encodes MediaPayload.
   MediaInput input = 4;
 }
 
 message PrepareMediaResponse {
   string media_handle = 1;
   string separator = 3;
-  repeated int32 indices = 4;
   repeated string placeholders = 5;
 }
 ```
@@ -1151,6 +1150,7 @@ service HostInferenceService {
   rpc Score(ScoreRequest) returns (ScoreResponse);
   rpc PrepareMedia(stream PrepareMediaChunk) returns (PrepareMediaResponse);
   rpc ComputeMel(ComputeMelRequest) returns (ComputeMelResponse);
+  rpc DecodeAudio(DecodeAudioRequest) returns (DecodeAudioResponse);
 }
 ```
 
@@ -1196,6 +1196,7 @@ service WorkerInferenceService {
   rpc Score(ScoreRequest) returns (ScoreResponse);
   rpc PrepareMedia(stream PrepareMediaChunk) returns (PrepareMediaResponse);
   rpc ComputeMel(ComputeMelRequest) returns (ComputeMelResponse);
+  rpc DecodeAudio(DecodeAudioRequest) returns (DecodeAudioResponse);
 }
 ```
 
@@ -1356,7 +1357,11 @@ ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure --no-test
 
 每个 Worker 由独立监管线程启动并等待退出，Linux 父线程与子进程寿命一致。Unix 使用独立的私有运行目录和 `worker.sock`，Windows 使用 Job Object 和带进程 ID 的私有发现文件。Host 保持双向租约，使用独立的控制与推理 Channel。下游 RPC 从上游的 `ServerContext` 派生，继承截止时间和取消通知。
 
-`Decide` 接管独立 D1 进程的推理入口。上传解码后的媒体时，首包 `input` 描述各项的顺序、字节长度和帧信息，后续分块发送 RGB24 或 16 kHz 单声道 f32le。设置 `plan_only` 可仅验证输入及查询抽帧下标。Worker 在内存内预处理并返回占位符、分隔符、视频摘要和句柄。对于已预处理的多模态张量，`inline_bytes` 或按发送顺序拼接的 `PrepareMediaChunk.data` 均编码一个 `MediaPayload`，各张量直接携带二进制数据、类型和形状。句柄仅对当前已加载的实例有效。每个实例最多保留 256 个句柄和 1 GiB 的已上传数据，超限按上传顺序淘汰，已有请求持有的数据保留到请求结束。
+`Decide` 接管独立 D1 进程的推理入口。上传编码媒体时，首包 `input` 描述各项的顺序、类型和字节长度，后续分块发送原始媒体文件。Worker 在进程内解码并预处理，返回占位符、分隔符和句柄。一个请求内的所有附件共用 512 MiB 解码预算和 120 秒截止时间。单次 `DecodeAudio` 使用同一个解码器，向 Token2Wav 返回 16 kHz 单声道、每个采样 32 位的小端浮点 PCM。
+
+媒体无效或解码超限时，Worker 将 `media_invalid` 或 `media_too_large` 写入 `ErrorDetail.metadata.reason`，通过 `tyloi-error-bin` 传给客户端，分别映射到 HTTP 422 和 413。取消和超时分别映射到 499 和 504。
+
+对于已预处理的多模态张量，`inline_bytes` 或按发送顺序拼接的 `PrepareMediaChunk.data` 均编码一个 `MediaPayload`，各张量直接携带二进制数据、类型和形状。句柄仅对当前已加载的实例有效。每个实例最多保留 256 个句柄和 1 GiB 的已上传数据，超限按上传顺序淘汰，已有请求持有的数据保留到请求结束。
 
 ## 9. 验证面与分阶段落地路线图
 

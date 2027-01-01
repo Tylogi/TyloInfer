@@ -1,36 +1,16 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace tyloi::media {
-struct PlanInput {
-    std::string type;
-    std::string role;
-};
-
-struct PlanRequest {
-    std::string processor;
-    std::vector<PlanInput> inputs;
-    std::vector<std::string> texts;
-    std::optional<std::size_t> video_index;
-    bool validate_only = false;
-    double fps = 0;
-    std::vector<double> times;
-};
-
-struct PlanResult {
-    std::string separator;
-    std::optional<std::vector<int>> indices;
-};
-
 struct Tensor {
     std::string dtype;
     std::vector<std::int64_t> shape;
@@ -43,22 +23,44 @@ struct Image {
     std::vector<float> rgb;
 };
 struct Input {
-    std::string type;      // image_url, video_url or input_audio
-    std::string_view data; // RGB24 frames or mono f32le samples at 16 kHz
+    std::string type; // image_url, video_url or input_audio
+    std::string data; // RGB24 frames or mono f32le samples at 16 kHz
     int width = 0, height = 0;
-    double fps = 0, duration = 0;
+    double fps = 0;
     std::vector<int> indices;
     std::vector<double> timestamps;
     Image frame(std::size_t index = 0) const;
     std::vector<float> audio() const;
 };
 
-struct PrepareRequest {
-    std::string processor;
-    std::vector<Input> inputs;
+struct EncodedInput {
+    std::string type;      // image_url, video_url or input_audio
+    std::string role;      // user, system, assistant, etc.
+    std::string_view data; // encoded media file bytes
 };
 
-enum class Resize { pil, tensor_float, tensor_uint8 };
+struct EncodedRequest {
+    std::string processor;
+    std::vector<std::string> texts;
+    std::vector<EncodedInput> inputs;
+};
+
+inline constexpr std::size_t max_audio_samples = 16000ULL * 600;
+inline constexpr std::size_t max_decoded_bytes = 512ULL * 1024 * 1024;
+inline constexpr std::size_t max_payload_bytes = 1ULL << 30; // Serialized tensors and worker handle cache.
+
+struct DecodeControl {
+    std::function<bool()> cancelled = {};
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    void check() const;
+};
+
+enum class VideoSampling : std::uint8_t { none, qwen, d3, minicpm };
+std::vector<int> grid_frames(VideoSampling sampling, std::size_t count, double fps);
+Input decode_encoded(const EncodedInput& input, std::size_t budget, const DecodeControl& control = {},
+                     VideoSampling sampling = VideoSampling::none);
+
+enum class Resize : std::uint8_t { pil, tensor_float, tensor_uint8 };
 Image resize(const Image& image, int width, int height, Resize mode = Resize::pil);
 std::vector<float> mel(std::span<const float> samples, bool fixed_floor);
 
@@ -84,21 +86,11 @@ void deepseek(bool v41, const std::vector<Input>& inputs, Output& output);
 void radio(const std::vector<Input>& inputs, Output& output);
 void minicpm(const std::vector<Input>& inputs, Output& output);
 
-// Each family owns both frame selection and the corresponding tensor layout.
-struct Processor {
-    std::function<void(const std::vector<Input>&, Output&)> prepare;
-    std::vector<int> (*frames)(std::span<const double>, double fps) = nullptr;
-    const char* separator = "";
-    std::vector<std::string_view> reserved;
-    bool audio = false;
-    bool system_image = true;
-    bool interleaved_vision = false;
+struct EncodedOutput {
+    std::string separator;
+    Output output;
 };
-std::vector<int> qwen_frames(std::span<const double> times, double fps);
-std::vector<int> d3_frames(std::span<const double> times, double fps);
-std::vector<int> minicpm_frames(std::span<const double> times, double fps);
 
-PlanResult plan(const PlanRequest& request);
-Output prepare(const PrepareRequest& request);
+EncodedOutput prepare_encoded(const EncodedRequest& request, const DecodeControl& control = {});
 
 } // namespace tyloi::media

@@ -8,6 +8,7 @@
 #include "engine/media/prepare.h"
 #include "engine/requests/request.h"
 #include "engine/requests/result.h"
+#include "transport/rpc/transport.h"
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +20,7 @@
 #include <limits>
 #include <string_view>
 #include <stdexcept>
+#include <system_error>
 #include <string>
 #include <type_traits>
 #include <unordered_set>
@@ -30,7 +32,6 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr std::size_t maximum_media_bytes = 1ULL << 30;
 constexpr std::size_t mel_bins = 80;
 constexpr std::int32_t mel_sample_rate = 16'000;
 
@@ -38,6 +39,33 @@ std::atomic<std::uint64_t> request_sequence{0};
 std::atomic<std::uint64_t> media_sequence{0};
 
 grpc::Status status(grpc::StatusCode code, std::string message) { return {code, std::move(message)}; }
+
+grpc::Status handle_media(grpc::ServerContext& context, auto&& work) {
+    const auto failure = [&](grpc::StatusCode code, const char* reason, const char* message) {
+        ErrorDetail detail;
+        detail.set_code(code == grpc::StatusCode::CANCELLED ? ERROR_CODE_CANCELLED : ERROR_CODE_INVALID_SPEC);
+        detail.set_message(message);
+        (*detail.mutable_metadata())["reason"] = reason;
+        return rpc::failure(context, code, detail);
+    };
+    try {
+        const media::DecodeControl control{.cancelled = [&context] { return context.IsCancelled(); }};
+        work(control);
+        return grpc::Status::OK;
+    } catch (const std::system_error& error) {
+        if (error.code() == std::errc::operation_canceled)
+            return failure(grpc::StatusCode::CANCELLED, "cancelled", error.what());
+        if (error.code() == std::errc::timed_out)
+            return failure(grpc::StatusCode::DEADLINE_EXCEEDED, "timeout", error.what());
+        return status(grpc::StatusCode::INTERNAL, error.what());
+    } catch (const std::length_error& error) {
+        return failure(grpc::StatusCode::RESOURCE_EXHAUSTED, "media_too_large", error.what());
+    } catch (const std::bad_alloc&) {
+        return failure(grpc::StatusCode::RESOURCE_EXHAUSTED, "media_too_large", "insufficient memory for media");
+    } catch (const std::exception& error) {
+        return failure(grpc::StatusCode::INVALID_ARGUMENT, "media_invalid", error.what());
+    }
+}
 
 grpc::Status unavailable() { return status(grpc::StatusCode::UNAVAILABLE, "worker runtime is not loaded"); }
 
@@ -140,7 +168,7 @@ std::pair<std::vector<Value>, std::vector<std::int64_t>> decode_tensor(const Med
         throw std::invalid_argument(field + " must use dtype " + dtype);
     const auto shape = tensor_shape(tensor, field, allow_zero);
     const auto count = tensor_count(shape, field, allow_zero);
-    if (count > maximum_media_bytes / sizeof(Value))
+    if (count > media::max_payload_bytes / sizeof(Value))
         throw std::invalid_argument(field + " exceeds the media size limit");
     const auto& bytes = tensor.data();
     if (bytes.size() != count * sizeof(Value))
@@ -179,18 +207,18 @@ engine::MultimodalInput decode_media_payload(std::string_view encoded) {
         result.patch_mask_shape = std::move(mask.second);
         result.vision_grid = std::move(grid.first);
         result.vision_grid_shape = std::move(grid.second);
-        if (result.pixel_shape.size() != 3 || result.pixel_shape[0] <= 0 || result.pixel_shape[2] != 3 * 14 * 14 ||
+        if (result.pixel_shape.size() != 3 || result.pixel_shape[0] <= 0 || result.pixel_shape[2] != 3LL * 14 * 14 ||
             result.patch_mask_shape.size() != 2 || result.vision_grid_shape.size() != 2 ||
             result.vision_grid_shape[1] != 4 || result.pixel_shape[0] != result.patch_mask_shape[0] ||
             result.pixel_shape[0] != result.vision_grid_shape[0] || result.pixel_shape[1] != result.patch_mask_shape[1])
             throw std::invalid_argument("DeepSeek media tensor geometry is invalid");
         for (std::int64_t item = 0; item < result.pixel_shape[0]; ++item) {
-            const auto vit_h = result.vision_grid[4 * item];
-            const auto vit_w = result.vision_grid[4 * item + 1];
+            const std::int64_t vit_h = result.vision_grid[4 * item];
+            const std::int64_t vit_w = result.vision_grid[4 * item + 1];
             const auto llm_h = result.vision_grid[4 * item + 2];
             const auto llm_w = result.vision_grid[4 * item + 3];
-            if (vit_h <= 0 || vit_w <= 0 || vit_h > std::numeric_limits<std::int64_t>::max() / vit_w ||
-                vit_h * vit_w > result.pixel_shape[1] || llm_h != (vit_h + 2) / 3 || llm_w != (vit_w + 2) / 3)
+            if (vit_h <= 0 || vit_w <= 0 || vit_h * vit_w > result.pixel_shape[1] || llm_h != (vit_h + 2) / 3 ||
+                llm_w != (vit_w + 2) / 3)
                 throw std::invalid_argument("DeepSeek media vision grid is invalid");
             const auto active = vit_h * vit_w;
             for (std::int64_t patch = 0; patch < result.pixel_shape[1]; ++patch) {
@@ -295,7 +323,7 @@ engine::MultimodalInput decode_media_payload(std::string_view encoded) {
             result.patch_mask_shape[1] != result.pixel_shape[3] / 14)
             throw std::invalid_argument("MiniCPM image tensor geometry is invalid");
         for (std::int64_t item = 0; item < result.pixel_shape[0]; ++item) {
-            const auto rows = result.target_sizes[2 * item];
+            const std::int64_t rows = result.target_sizes[2 * item];
             const auto columns = result.target_sizes[2 * item + 1];
             if (rows <= 0 || columns <= 0 || rows * columns > result.patch_mask_shape[1])
                 throw std::invalid_argument("MiniCPM target size disagrees with image geometry");
@@ -399,62 +427,40 @@ grpc::Status realtime_error(grpc::ServerContext& context,
     return status(code, message);
 }
 
-void prepare_input(const MediaInput& input, std::string& data, PrepareMediaResponse& response) {
+void prepare_input(const MediaInput& input, std::string& data, PrepareMediaResponse& response,
+                   const media::DecodeControl& control) {
     if (input.items_size() == 0 || input.items_size() > 64)
         throw std::invalid_argument("invalid media count");
-    media::PlanRequest plan;
-    plan.processor = input.processor();
-    plan.texts.assign(input.texts().begin(), input.texts().end());
-    for (const auto& item : input.items())
-        plan.inputs.push_back({item.type(), item.role()});
-    plan.validate_only = !input.has_video_index();
-    if (input.has_video_index()) {
-        if (!input.plan_only())
-            throw std::invalid_argument("video selection requires plan_only");
-        plan.video_index = input.video_index();
-        plan.fps = input.fps();
-        plan.times.assign(input.times().begin(), input.times().end());
-    }
-    const auto selection = media::plan(plan);
-    response.set_separator(selection.separator);
-    if (input.plan_only()) {
-        if (!data.empty())
-            throw std::invalid_argument("media planning cannot include pixel data");
-        if (selection.indices)
-            response.mutable_indices()->Assign(selection.indices->begin(), selection.indices->end());
-        return;
-    }
 
-    media::PrepareRequest request;
+    media::EncodedRequest request;
     request.processor = input.processor();
+    request.texts.assign(input.texts().begin(), input.texts().end());
     std::string_view bytes(data);
     for (const auto& item : input.items()) {
         if (item.size() > bytes.size())
             throw std::invalid_argument("truncated media upload");
         auto& value = request.inputs.emplace_back();
         value.type = item.type();
+        value.role = item.role();
         value.data = bytes.substr(0, item.size());
         bytes.remove_prefix(item.size());
-        value.width = item.width();
-        value.height = item.height();
-        value.fps = item.fps();
-        value.duration = item.duration();
-        value.indices.assign(item.indices().begin(), item.indices().end());
-        value.timestamps.assign(item.timestamps().begin(), item.timestamps().end());
     }
     if (!bytes.empty())
         throw std::invalid_argument("unexpected media upload bytes");
-    auto prepared = media::prepare(request);
-    response.mutable_placeholders()->Assign(prepared.placeholders.begin(), prepared.placeholders.end());
+
+    auto prepared = media::prepare_encoded(request, control);
+    response.set_separator(prepared.separator);
+    response.mutable_placeholders()->Assign(prepared.output.placeholders.begin(), prepared.output.placeholders.end());
+
     MediaPayload payload;
-    payload.set_processor(prepared.processor);
-    for (auto& [name, tensor] : prepared.tensors) {
+    payload.set_processor(prepared.output.processor);
+    for (auto& [name, tensor] : prepared.output.tensors) {
         auto& field = (*payload.mutable_tensors())[name];
         field.set_dtype(tensor.dtype);
         field.mutable_shape()->Assign(tensor.shape.begin(), tensor.shape.end());
         field.set_data(std::move(tensor.data));
     }
-    if (payload.ByteSizeLong() > maximum_media_bytes || !payload.SerializeToString(&data))
+    if (payload.ByteSizeLong() > media::max_payload_bytes || !payload.SerializeToString(&data))
         throw std::length_error("prepared media exceeds the size limit");
 }
 
@@ -463,7 +469,7 @@ void prepare_input(const MediaInput& input, std::string& data, PrepareMediaRespo
 void Runtime::store_media(PreparedMedia media) {
     std::lock_guard lock(media_mutex_);
     // Active requests retain their shared blobs across FIFO eviction.
-    while (!media_.empty() && (media_.size() >= 256 || media_bytes_ > maximum_media_bytes - media.data.size())) {
+    while (!media_.empty() && (media_.size() >= 256 || media_bytes_ > media::max_payload_bytes - media.data.size())) {
         media_bytes_ -= media_.front()->data.size();
         media_.pop_front();
     }
@@ -555,45 +561,34 @@ grpc::Status MediaService::PrepareMedia(grpc::ServerContext* context, grpc::Serv
                                       : status(grpc::StatusCode::INVALID_ARGUMENT, "empty media stream");
     if (auto result = check_instance(*runtime, chunk.instance_id()); !result.ok())
         return result;
-    const auto instance_id = chunk.instance_id();
-    auto mime_type = chunk.mime_type();
-    const auto input = std::unique_ptr<MediaInput>(chunk.release_input());
-    if ((!input && mime_type.empty()) || mime_type.size() > 255 || mime_type.find('\0') != std::string::npos)
-        return status(grpc::StatusCode::INVALID_ARGUMENT, "invalid media MIME type");
-    std::string data = std::move(*chunk.mutable_data());
-    try {
+    return handle_media(*context, [&](const media::DecodeControl& control) {
+        const auto instance_id = chunk.instance_id();
+        auto mime_type = chunk.mime_type();
+        const auto input = std::unique_ptr<MediaInput>(chunk.release_input());
+        if ((!input && mime_type.empty()) || mime_type.size() > 255 || mime_type.find('\0') != std::string::npos)
+            throw std::invalid_argument("invalid media MIME type");
+        std::string data = std::move(*chunk.mutable_data());
+        if (data.size() > media::max_payload_bytes)
+            throw std::length_error("media upload exceeds the size limit");
         while (reader->Read(&chunk)) {
-            if (context->IsCancelled())
-                return grpc::Status::CANCELLED;
+            control.check();
             if (chunk.has_input() || chunk.instance_id() != instance_id || chunk.mime_type() != mime_type)
-                return status(grpc::StatusCode::INVALID_ARGUMENT, "inconsistent media stream");
-            if (chunk.data().size() > maximum_media_bytes - data.size())
-                return status(grpc::StatusCode::RESOURCE_EXHAUSTED, "media upload exceeds the size limit");
+                throw std::invalid_argument("inconsistent media stream");
+            if (chunk.data().size() > media::max_payload_bytes - data.size())
+                throw std::length_error("media upload exceeds the size limit");
             data.append(chunk.data());
         }
-        if (context->IsCancelled())
-            return grpc::Status::CANCELLED;
-        if (input) {
-            prepare_input(*input, data, *response);
-            if (input->plan_only())
-                return grpc::Status::OK;
-        }
-    } catch (const std::bad_alloc&) {
-        return status(grpc::StatusCode::RESOURCE_EXHAUSTED, "insufficient memory for media");
-    } catch (const std::length_error& error) {
-        return status(grpc::StatusCode::RESOURCE_EXHAUSTED, error.what());
-    } catch (const std::exception& error) {
-        return status(grpc::StatusCode::INVALID_ARGUMENT, error.what());
-    }
-    if (context->IsCancelled())
-        return grpc::Status::CANCELLED;
-    if (data.empty())
-        return status(grpc::StatusCode::INVALID_ARGUMENT, "empty media payload");
+        control.check();
+        if (input)
+            prepare_input(*input, data, *response, control);
+        control.check();
+        if (data.empty())
+            throw std::invalid_argument("empty media payload");
 
-    const auto handle = "media-" + std::to_string(media_sequence.fetch_add(1, std::memory_order_relaxed) + 1);
-    runtime->store_media({handle, std::move(mime_type), std::move(data)});
-    response->set_media_handle(handle);
-    return grpc::Status::OK;
+        const auto handle = "media-" + std::to_string(media_sequence.fetch_add(1, std::memory_order_relaxed) + 1);
+        runtime->store_media({handle, std::move(mime_type), std::move(data)});
+        response->set_media_handle(handle);
+    });
 }
 
 grpc::Status MediaService::ComputeMel(grpc::ServerContext* context, const ComputeMelRequest* request,
@@ -610,7 +605,7 @@ grpc::Status MediaService::ComputeMel(grpc::ServerContext* context, const Comput
     if (request->sample_rate() != mel_sample_rate)
         return status(grpc::StatusCode::INVALID_ARGUMENT, "sample_rate must be 16000");
     try {
-        const auto samples = decode_f32(request->pcm_f32(), 16000ULL * 600, "pcm_f32");
+        const auto samples = decode_f32(request->pcm_f32(), media::max_audio_samples, "pcm_f32");
         const auto mel = media::mel(samples, !request->has_fixed_floor() || request->fixed_floor());
         response->set_frames(static_cast<std::int32_t>(mel.size() / mel_bins));
         response->set_bins(mel_bins);
@@ -624,6 +619,21 @@ grpc::Status MediaService::ComputeMel(grpc::ServerContext* context, const Comput
     } catch (const std::exception& error) {
         return status(grpc::StatusCode::FAILED_PRECONDITION, error.what());
     }
+}
+
+grpc::Status MediaService::DecodeAudio(grpc::ServerContext* context, const DecodeAudioRequest* request,
+                                       DecodeAudioResponse* response) {
+    if (auto result = control_.authorize(*context); !result.ok())
+        return result;
+    auto runtime = control_.acquire(context);
+    if (!runtime)
+        return unavailable();
+    if (auto result = check_instance(*runtime, request->instance_id()); !result.ok())
+        return result;
+    return handle_media(*context, [&](const media::DecodeControl& control) {
+        auto audio = media::decode_encoded({"input_audio", "user", request->data()}, media::max_decoded_bytes, control);
+        response->set_pcm_f32(std::move(audio.data));
+    });
 }
 
 grpc::Status MediaService::Decide(grpc::ServerContext* context, const DecideRequest* request,

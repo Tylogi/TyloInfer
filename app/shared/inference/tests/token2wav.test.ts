@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { HostRpcClient } from '../rpc/client.ts';
 import { InferenceSession, Tensor } from 'onnxruntime-node';
 import { Token2Wav } from '../token2wav.ts';
 
-void test('Token2Wav loads graphs beside weights and removes temporary copies', async (t) => {
+void test('Token2Wav decodes the reference through the host and cleans up temporary graphs', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-token2wav-'));
   const assets = join(root, 'assets', 'token2wav');
   await mkdir(assets, { recursive: true });
@@ -38,8 +38,16 @@ void test('Token2Wav loads graphs beside weights and removes temporary copies', 
     });
   });
   try {
-    const wav = new Token2Wav(new HostRpcClient(), 'fixture', root);
-    await wav.prepare(new Float32Array(1600));
+    const encoded = Buffer.from('encoded reference audio');
+    await writeFile(join(root, 'assets', 'system_ref_audio.wav'), encoded);
+    const host = new HostRpcClient();
+    const pcm = new Float32Array(1600).fill(0.25);
+    t.mock.method(host, 'decodeAudio', (request: unknown) => {
+      assert.deepEqual(request, { instanceId: 'fixture', data: encoded });
+      return Promise.resolve({ pcmF32: new Uint8Array(pcm.buffer) });
+    });
+    const wav = new Token2Wav(host, 'fixture', root);
+    assert.deepEqual(await wav.prepare(), pcm);
     assert.deepEqual(sources.slice(1, 3), [
       join(assets, 'speech_tokenizer_v2_25hz.onnx'),
       join(assets, 'campplus.onnx'),

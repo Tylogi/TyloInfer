@@ -138,6 +138,32 @@ describe('native session generation', () => {
     ).rejects.toThrow(message);
     expect(fetch).toHaveBeenCalledOnce();
   });
+  it('omits blank system_prompt and forwards non-empty system_prompt', async () => {
+    respondWith([accepted, delta, completed]);
+    await streamResponse(
+      'session-1',
+      { ...request, system_prompt: '   ' },
+      vi.fn(),
+      new AbortController().signal,
+    );
+    const firstInit = itemAt(vi.mocked(fetch).mock.calls, 0)[1];
+    if (typeof firstInit?.body !== 'string') throw new Error('Expected a JSON request');
+    const firstBody = JSON.parse(firstInit.body) as { options: Record<string, unknown> };
+    expect(firstBody.options).not.toHaveProperty('systemPrompt');
+
+    respondWith([accepted, delta, completed]);
+    await streamResponse(
+      'session-1',
+      { ...request, system_prompt: 'Be concise.' },
+      vi.fn(),
+      new AbortController().signal,
+    );
+    const secondInit = itemAt(vi.mocked(fetch).mock.calls, 0)[1];
+    if (typeof secondInit?.body !== 'string') throw new Error('Expected a JSON request');
+    const secondBody = JSON.parse(secondInit.body) as { options: Record<string, unknown> };
+    expect(secondBody.options.systemPrompt).toBe('Be concise.');
+  });
+
   it('preserves a native error without automatic resubmission', async () => {
     respondWith([{ error: { code: 'model_busy', message: 'model busy' } }]);
     const promise = streamResponse('session-1', request, vi.fn(), new AbortController().signal);

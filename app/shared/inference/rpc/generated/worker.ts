@@ -44,6 +44,8 @@ import {
   CountTokensResponse,
   DecideRequest,
   DecideResponse,
+  DecodeAudioRequest,
+  DecodeAudioResponse,
   GenerateEvent,
   GenerateRequest,
   PrepareMediaChunk,
@@ -448,6 +450,17 @@ export const WorkerInferenceServiceService = {
       Buffer.from(ComputeMelResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ComputeMelResponse => ComputeMelResponse.decode(value),
   },
+  decodeAudio: {
+    path: '/tyloi.WorkerInferenceService/DecodeAudio',
+    requestStream: false,
+    responseStream: false,
+    requestSerialize: (value: DecodeAudioRequest): Buffer =>
+      Buffer.from(DecodeAudioRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DecodeAudioRequest => DecodeAudioRequest.decode(value),
+    responseSerialize: (value: DecodeAudioResponse): Buffer =>
+      Buffer.from(DecodeAudioResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DecodeAudioResponse => DecodeAudioResponse.decode(value),
+  },
 } as const;
 
 export interface WorkerInferenceServiceServer extends UntypedServiceImplementation {
@@ -458,6 +471,7 @@ export interface WorkerInferenceServiceServer extends UntypedServiceImplementati
   score: handleUnaryCall<ScoreRequest, ScoreResponse>;
   prepareMedia: handleClientStreamingCall<PrepareMediaChunk, PrepareMediaResponse>;
   computeMel: handleUnaryCall<ComputeMelRequest, ComputeMelResponse>;
+  decodeAudio: handleUnaryCall<DecodeAudioRequest, DecodeAudioResponse>;
 }
 
 export interface WorkerInferenceServiceClient extends Client {
@@ -553,6 +567,21 @@ export interface WorkerInferenceServiceClient extends Client {
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ComputeMelResponse) => void,
+  ): ClientUnaryCall;
+  decodeAudio(
+    request: DecodeAudioRequest,
+    callback: (error: ServiceError | null, response: DecodeAudioResponse) => void,
+  ): ClientUnaryCall;
+  decodeAudio(
+    request: DecodeAudioRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DecodeAudioResponse) => void,
+  ): ClientUnaryCall;
+  decodeAudio(
+    request: DecodeAudioRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DecodeAudioResponse) => void,
   ): ClientUnaryCall;
 }
 

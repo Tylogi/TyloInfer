@@ -142,6 +142,11 @@ class Forwarder final : public HostInferenceService::WithCallbackMethod_Realtime
         return unary(context, request->instance_id(), *request, response, &WorkerInferenceService::Stub::ComputeMel);
     }
 
+    Status DecodeAudio(ServerContext* context, const DecodeAudioRequest* request,
+                       DecodeAudioResponse* response) override {
+        return unary(context, request->instance_id(), *request, response, &WorkerInferenceService::Stub::DecodeAudio);
+    }
+
   private:
     struct RouteResult {
         Route value;
@@ -191,9 +196,9 @@ class Forwarder final : public HostInferenceService::WithCallbackMethod_Realtime
         void OnReadDone(bool ok) override {
             if (!child_) {
                 if (!ok || !input_.has_init() || input_.init().instance_id().empty()) {
-                    Finish(context_.IsCancelled() ? Status::CANCELLED
-                                                  : invalid(context_, "Realtime stream must start with init",
-                                                            "init.instance_id"));
+                    Finish(context_.IsCancelled()
+                               ? Status::CANCELLED
+                               : invalid(context_, "Realtime stream must start with init", "init.instance_id"));
                     return;
                 }
                 const auto route = host_.route_for(context_, input_.init().instance_id());

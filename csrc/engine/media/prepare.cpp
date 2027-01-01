@@ -104,8 +104,8 @@ Image Input::frame(size_t index) const {
 
 std::vector<float> Input::audio() const {
     const auto n = data.size();
-    require(n && n % 4 == 0 && n <= 16000 * 600 * 4, "Invalid audio size");
-    std::vector<float> samples(n / 4);
+    require(n && n % sizeof(float) == 0 && n <= max_audio_samples * sizeof(float), "Invalid audio size");
+    std::vector<float> samples(n / sizeof(float));
     std::memcpy(samples.data(), data.data(), n);
     for (float x : samples)
         require(std::isfinite(x), "Non-finite audio");
@@ -121,7 +121,8 @@ void Output::write(const std::string& name, std::vector<int64_t> shape, const ch
     }
     require(count == expected, "Media tensor size mismatch");
     const size_t bytes = count * item_size;
-    require(bytes <= (1ull << 30) - total_bytes, "Media tensors exceed 1 GiB");
+    if (bytes > max_payload_bytes - total_bytes)
+        throw std::length_error("Media tensors exceed 1 GiB");
     total_bytes += bytes;
     auto& tensor = tensors[name];
     tensor.dtype = dtype;
@@ -141,6 +142,16 @@ ADD_TENSOR(uint8_t, "uint8")
 #undef ADD_TENSOR
 
 namespace {
+struct Processor {
+    std::function<void(const std::vector<Input>&, Output&)> prepare;
+    VideoSampling sampling = VideoSampling::none;
+    const char* separator = "";
+    std::vector<std::string_view> reserved;
+    bool audio = false;
+    bool system_image = true;
+    bool interleaved_vision = false;
+};
+
 const Processor& processor_for(const std::string& name) {
     static const std::vector<std::string_view> qwen = {"<|vision_start|>", "<|image_pad|>", "<|video_pad|>",
                                                        "<|vision_end|>"};
@@ -148,25 +159,25 @@ const Processor& processor_for(const std::string& name) {
         {"qwen_image", {.prepare = qwen_grid, .reserved = qwen}},
         {"qwen_grid",
          {.prepare = qwen_grid,
-          .frames = qwen_frames,
+          .sampling = VideoSampling::qwen,
           .reserved = qwen,
           .system_image = false,
           .interleaved_vision = true}},
         {"d3",
          {.prepare = d3_grid,
-          .frames = d3_frames,
+          .sampling = VideoSampling::d3,
           .reserved = qwen,
           .system_image = false,
           .interleaved_vision = true}},
         {"d1",
          {.prepare = d1_grid,
-          .frames = qwen_frames,
+          .sampling = VideoSampling::qwen,
           .reserved = {"<|vision_start|>", "<|image|>", "<|video|>", "<|vision_end|>"},
           .system_image = false,
           .interleaved_vision = true}},
         {"minicpm",
          {.prepare = minicpm,
-          .frames = minicpm_frames,
+          .sampling = VideoSampling::minicpm,
           .separator = "\n",
           .reserved = {"<image_id>", "</image_id>", "<image>", "</image>", "<slice>", "</slice>", "<audio>", "</audio>",
                        "<|audio_start|>", "<|audio_end|>"},
@@ -192,69 +203,40 @@ const Processor& processor_for(const std::string& name) {
 
 void validate(const Processor& processor, const std::string& type, size_t count) {
     require(type == "image_url" || (type == "input_audio" && processor.audio) ||
-                (type == "video_url" && processor.frames && (count == 1 || processor.interleaved_vision)),
+                (type == "video_url" && processor.sampling != VideoSampling::none &&
+                 (count == 1 || processor.interleaved_vision)),
             "Unsupported media for this model");
 }
 } // namespace
 
-PlanResult plan(const PlanRequest& request) {
+EncodedOutput prepare_encoded(const EncodedRequest& request, const DecodeControl& control) {
+    control.check();
     const auto& processor = processor_for(request.processor);
     require(!request.inputs.empty() && request.inputs.size() <= 64, "Invalid media count");
     for (const auto& value : request.texts) {
         for (const auto marker : processor.reserved)
             require(value.find(marker) == std::string::npos, "Media placeholder tokens cannot be supplied as text");
     }
-    PlanResult result{processor.separator, std::nullopt};
-    if (request.video_index) {
-        require(*request.video_index < request.inputs.size(), "Invalid video index");
-        require(request.inputs[*request.video_index].type == "video_url", "video_index must point to a video input");
-    }
-    for (size_t input_index = 0; input_index < request.inputs.size(); ++input_index) {
-        const auto& item = request.inputs[input_index];
+    for (const auto& item : request.inputs) {
         validate(processor, item.type, request.inputs.size());
         require(item.role != "system" || processor.system_image, "Unsupported system media");
-        if (item.type != "video_url")
-            continue;
-        require(item.role == "user", "Video requires a user message");
-        if (request.validate_only)
-            continue;
-        if (request.video_index && input_index != *request.video_index)
-            continue;
-        require(!result.indices, "Multiple videos require video_index");
-        const double fps = request.fps;
-        const auto& times = request.times;
-        require(std::isfinite(fps) && fps > 0 && !times.empty() && times.size() <= INT32_MAX &&
-                    std::all_of(times.begin(), times.end(), [](double t) { return std::isfinite(t); }),
-                "Invalid video timestamps");
-        result.indices = processor.frames(times, fps);
+        if (item.type == "video_url")
+            require(item.role == "user", "Video requires a user message");
     }
-    return result;
-}
 
-Output prepare(const PrepareRequest& request) {
-    const auto& processor = processor_for(request.processor);
-    const auto& inputs = request.inputs;
-    require(!inputs.empty() && inputs.size() <= 64, "Invalid media count");
-    Output out;
-    for (const auto& input : inputs) {
-        validate(processor, input.type, inputs.size());
-        if (input.type != "input_audio") {
-            const size_t bytes = pixels(input.width, input.height);
-            const size_t frames = input.indices.size();
-            require(frames && frames <= 2048 && (input.type == "video_url" || frames == 1) &&
-                        input.timestamps.size() == frames && std::isfinite(input.fps) && input.fps > 0 &&
-                        std::isfinite(input.duration) && input.duration >= 0 &&
-                        std::all_of(input.timestamps.begin(), input.timestamps.end(),
-                                    [](double t) { return std::isfinite(t) && t >= 0; }),
-                    "Invalid frame metadata");
-            require(input.indices.front() >= 0 && std::adjacent_find(input.indices.begin(), input.indices.end(),
-                                                                     std::greater_equal<int>()) == input.indices.end(),
-                    "Invalid frame indices");
-            require(input.data.size() == bytes * frames, "Incorrect RGB byte count");
-        }
+    std::vector<Input> inputs;
+    inputs.reserve(request.inputs.size());
+    std::size_t remaining = max_decoded_bytes;
+    for (const auto& item : request.inputs) {
+        inputs.push_back(decode_encoded(item, remaining, control, processor.sampling));
+        remaining -= inputs.back().data.size();
     }
-    processor.prepare(inputs, out);
-    require(out.placeholders.size() == inputs.size(), "Incorrect media placeholder count");
-    return out;
+
+    control.check();
+    EncodedOutput result{processor.separator, {}};
+    processor.prepare(inputs, result.output);
+    control.check();
+    require(result.output.placeholders.size() == inputs.size(), "Incorrect media placeholder count");
+    return result;
 }
 } // namespace tyloi::media

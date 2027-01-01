@@ -24,6 +24,7 @@ class MediaService : public WorkerInferenceService::Service {
     grpc::Status PrepareMedia(grpc::ServerContext*, grpc::ServerReader<PrepareMediaChunk>*,
                               PrepareMediaResponse*) override;
     grpc::Status ComputeMel(grpc::ServerContext*, const ComputeMelRequest*, ComputeMelResponse*) override;
+    grpc::Status DecodeAudio(grpc::ServerContext*, const DecodeAudioRequest*, DecodeAudioResponse*) override;
 
   protected:
     WorkerControl& control_;

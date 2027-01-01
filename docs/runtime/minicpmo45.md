@@ -1,6 +1,6 @@
 # MiniCPM-o 4.5 Runtime
 
-Use [the Server](../guide/server.md) with a matching Host and Engine. Install FFmpeg with ffprobe for media decoding.
+Use [the Server](../guide/server.md) with a matching Host and Engine. Media decoding is built into the native engine.
 
 ## Voice component
 

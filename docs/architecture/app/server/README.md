@@ -42,9 +42,9 @@ flowchart LR
     session -->|"orders"| message["Message"]
     message -->|"references"| media["Media"]
     model -->|"controls"| serverEngine["TypeScript Engine"]
-    serverEngine -->|"dual-channel NDJSON"| nativeHost["C++ Host"]
-    nativeHost -->|"dual-channel NDJSON"| engine["C++ Engine"]
-    model -->|"prepares input with"| processor["C++ media::Processor"]
+    serverEngine -->|"gRPC"| nativeHost["C++ Host"]
+    nativeHost -->|"gRPC"| engine["C++ Engine"]
+    engine -->|"decodes and prepares media with"| processor["C++ media::Processor"]
     model -->|"sends HTTP requests to"| remote["Remote Server"]
     api -->|"creates and queries"| download["Download"]
     voice["Voice"] -->|"obtains files through"| download
@@ -115,11 +115,11 @@ are read from the designated environment variable.
 After a remote failure, local fallback may be chosen only when no increment has been sent to the client yet. Body, thinking, and
 tool calls all count as increments. When a remote model has no local files, local deletion or load operations are rejected explicitly.
 
-[Model.generate](../../../../app/inference/models/model.ts) checks media references and the loaded model's capabilities.
-The model selects a [media processor](../../../../csrc/engine/requests/media/prepare.h) through
-`model_capabilities.media_processor`. Node passes that selection to the native Host for both frame
-planning and tensor preparation. The processor defines sampling, resize geometry, placeholders and
-supported inputs. Node runs FFmpeg and removes temporary files after completion, cancellation or failure.
+[Model.generate](../../../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
+The model selects a [media processor](../../../../csrc/engine/media/prepare.cpp) through
+`model_capabilities.media_processor`. Node streams encoded media to the Host. The Host forwards
+the stream to the Engine for in-process decoding, frame selection and tensor preparation. The processor defines sampling, resize
+geometry, placeholders and supported inputs.
 For a loaded local model, the session checks the entire history against a snapshot of the model’s media
 capabilities before committing a new turn. The execution node checks again before decoding. For a cold
 or remote model the execution node determines which combinations it supports.
@@ -135,16 +135,8 @@ covers. Appending a video can reuse earlier KV. Replacing a video with one of th
 checkpoints that include any part of the changed video. Qwen visual checkpoints stay out of the paged
 text cache.
 
-For processors that return video digests, each loaded model keeps up to 64 recent plans keyed by session
-and media content. An earlier video can reuse its grid, timestamps and normalized pixel digest without
-reading the file or running FFprobe, FFmpeg or the vision encoder. The engine still reconstructs all
-positions and validates the restored KV through the last omitted video span. A missing or partial
-prefix raises `prefix_cache_miss` before output. The server retries once with pixels, keeping the original
-session and cache policy. Unloading the model discards the plans.
-
 Realtime voice uses the `/api/models/:id/realtime` WebSocket connection. Authentication uses a subprotocol and does not put keys
-in the URL. Model wraps the native channel; C++ computes Mel features, and TypeScript converts audio tokens to PCM through ONNX
-Runtime.
+in the URL. The Engine decodes the reference audio to 16 kHz mono PCM and computes Mel features. TypeScript converts audio tokens to PCM through ONNX Runtime.
 
 ## 6. Downloads and model operations
 

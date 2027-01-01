@@ -397,6 +397,15 @@ void check_realtime_exchange(const fs::path& worker) {
     Harness harness(worker);
     const auto model = harness.model("realtime.model");
     ABSL_CHECK(harness.load("realtime", model).status.ok());
+    grpc::ClientContext decode_context;
+    harness.authenticate(decode_context);
+    decode_context.set_deadline(std::chrono::system_clock::now() + 5s);
+    DecodeAudioRequest decode_request;
+    decode_request.set_instance_id("realtime");
+    decode_request.set_data("fixture-audio");
+    DecodeAudioResponse decode_response;
+    ABSL_CHECK(harness.inference()->DecodeAudio(&decode_context, decode_request, &decode_response).ok());
+    ABSL_CHECK(decode_response.pcm_f32() == "fixture-audio");
     grpc::ClientContext context;
     harness.authenticate(context);
     context.set_deadline(std::chrono::system_clock::now() + 5s);

@@ -12,6 +12,17 @@ const MODE_LABELS: Record<SessionMode, [string, string]> = {
   full_duplex: ['全双工', 'Full duplex'],
 };
 
+const REASONING_LEVEL_LABELS: Record<string, [string, string]> = {
+  none: ['关闭', 'Off'],
+  on: ['开启', 'On'],
+  minimal: ['极低', 'Minimal'],
+  low: ['低', 'Low'],
+  medium: ['中', 'Medium'],
+  high: ['高', 'High'],
+  xhigh: ['超高', 'Extra High'],
+  max: ['最高', 'Max'],
+};
+
 export function ChatToolbar() {
   const { settings, updateSettings, tr, english } = useSettings();
   const active = useConversationSelector(
@@ -156,19 +167,33 @@ export function ChatToolbar() {
         </button>
       )}
       {active?.mode === 'text' && !reasoningSwitch && reasoningValues.length > 0 && (
-        <select
-          aria-label={tr('思考档位', 'Reasoning effort')}
-          onChange={(event) => {
-            updateGlobalInference({ reasoningEffort: event.target.value });
-          }}
-          value={inference.sampling.reasoning_effort ?? ''}
+        <label
+          className="composer-reasoning-control"
+          data-active={
+            Boolean(
+              inference.sampling.reasoning_effort && inference.sampling.reasoning_effort !== 'none',
+            ) || undefined
+          }
+          title={tr('思考档位', 'Reasoning effort')}
         >
-          {reasoningValues.map((value) => (
-            <option key={value} value={value}>
-              {value}
-            </option>
-          ))}
-        </select>
+          <span className="composer-reasoning-label" aria-hidden="true">
+            <Icon name="lightbulb" />
+            {tr('思考', 'Thinking')}
+          </span>
+          <select
+            aria-label={tr('思考档位', 'Reasoning effort')}
+            onChange={(event) => {
+              updateGlobalInference({ reasoningEffort: event.target.value });
+            }}
+            value={inference.sampling.reasoning_effort ?? ''}
+          >
+            {reasoningValues.map((value) => (
+              <option key={value} value={value}>
+                {REASONING_LEVEL_LABELS[value]?.[english ? 1 : 0] ?? value}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
       <span className="composer-hint">
         {voiceState !== 'idle'

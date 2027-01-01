@@ -2,7 +2,6 @@ import { copyFile, readFile, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { InferenceSession, Tensor } from 'onnxruntime-node';
-import { decodeMedia } from './media/prepare.ts';
 import type { HostRpcClient } from './rpc/client.ts';
 import { ServerError } from './errors.ts';
 
@@ -127,8 +126,15 @@ export class Token2Wav {
   async prepare(ref?: Float32Array) {
     if (!ref) {
       const wav = await readFile(join(this.#assets, 'system_ref_audio.wav'));
-      const data = (await decodeMedia('input_audio', wav, 16000 * 600 * 4)).data;
-      ref = new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      const { pcmF32 } = await this.#host.decodeAudio({
+        instanceId: this.#instanceId,
+        data: wav,
+      });
+      if (!pcmF32.byteLength || pcmF32.byteLength % Float32Array.BYTES_PER_ELEMENT)
+        throw new ServerError(502, 'runtime_protocol', 'Invalid decoded audio response');
+      ref = new Float32Array(
+        pcmF32.buffer.slice(pcmF32.byteOffset, pcmF32.byteOffset + pcmF32.byteLength),
+      );
     }
     if (ref.length < 1600 || ref.length > 16000 * 30)
       throw new ServerError(

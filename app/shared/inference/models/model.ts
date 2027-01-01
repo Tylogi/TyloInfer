@@ -738,11 +738,12 @@ export class Model {
         preparation.reserveMedia,
       );
       let snapshot = structuredClone(messages);
-      if (options.systemPrompt !== undefined)
-        snapshot = [
-          { role: 'system', content: options.systemPrompt },
-          ...snapshot.filter((message) => message.role !== 'system'),
-        ];
+      if (options.systemPrompt !== undefined) {
+        const rest = snapshot.filter((message) => message.role !== 'system');
+        snapshot = options.systemPrompt.trim()
+          ? [{ role: 'system', content: options.systemPrompt }, ...rest]
+          : rest;
+      }
       if (options.includeReasoningHistory === false)
         for (const message of snapshot) delete message.reasoning_content;
       if (!snapshot.length)

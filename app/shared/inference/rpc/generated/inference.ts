@@ -288,41 +288,40 @@ export interface ComputeMelResponse {
   bins: number;
 }
 
-/** RGB24 frames or 16 kHz mono f32le, in stream order. */
+export interface DecodeAudioRequest {
+  instanceId: string;
+  data: Uint8Array;
+}
+
+export interface DecodeAudioResponse {
+  /** 16 kHz mono, little-endian float32 samples. */
+  pcmF32: Uint8Array;
+}
+
+/** Encoded image, video, or audio bytes in stream order. */
 export interface MediaItem {
   type: string;
   role: string;
   size: number;
-  width: number;
-  height: number;
-  fps: number;
-  duration: number;
-  indices: number[];
-  timestamps: number[];
 }
 
 export interface MediaInput {
   processor: string;
   texts: string[];
   items: MediaItem[];
-  planOnly: boolean;
-  videoIndex?: number | undefined;
-  times: number[];
-  fps: number;
 }
 
 export interface PrepareMediaChunk {
   instanceId: string;
   mimeType: string;
   data: Uint8Array;
-  /** Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload. */
+  /** Only the first chunk can describe encoded input. Otherwise data encodes MediaPayload. */
   input?: MediaInput | undefined;
 }
 
 export interface PrepareMediaResponse {
   mediaHandle: string;
   separator: string;
-  indices: number[];
   placeholders: string[];
 }
 
@@ -3296,18 +3295,93 @@ export const ComputeMelResponse: MessageFns<ComputeMelResponse> = {
   },
 };
 
+function createBaseDecodeAudioRequest(): DecodeAudioRequest {
+  return { instanceId: '', data: new Uint8Array(0) };
+}
+
+export const DecodeAudioRequest: MessageFns<DecodeAudioRequest> = {
+  encode(message: DecodeAudioRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.instanceId !== '') {
+      writer.uint32(10).string(message.instanceId);
+    }
+    if (message.data.length !== 0) {
+      writer.uint32(18).bytes(message.data);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DecodeAudioRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseDecodeAudioRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.instanceId = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.data = reader.bytes();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseDecodeAudioResponse(): DecodeAudioResponse {
+  return { pcmF32: new Uint8Array(0) };
+}
+
+export const DecodeAudioResponse: MessageFns<DecodeAudioResponse> = {
+  encode(message: DecodeAudioResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.pcmF32.length !== 0) {
+      writer.uint32(10).bytes(message.pcmF32);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DecodeAudioResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseDecodeAudioResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.pcmF32 = reader.bytes();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
 function createBaseMediaItem(): MediaItem {
-  return {
-    type: '',
-    role: '',
-    size: 0,
-    width: 0,
-    height: 0,
-    fps: 0,
-    duration: 0,
-    indices: [],
-    timestamps: [],
-  };
+  return { type: '', role: '', size: 0 };
 }
 
 export const MediaItem: MessageFns<MediaItem> = {
@@ -3321,28 +3395,6 @@ export const MediaItem: MessageFns<MediaItem> = {
     if (message.size !== 0) {
       writer.uint32(24).uint32(message.size);
     }
-    if (message.width !== 0) {
-      writer.uint32(32).int32(message.width);
-    }
-    if (message.height !== 0) {
-      writer.uint32(40).int32(message.height);
-    }
-    if (message.fps !== 0) {
-      writer.uint32(49).double(message.fps);
-    }
-    if (message.duration !== 0) {
-      writer.uint32(57).double(message.duration);
-    }
-    writer.uint32(66).fork();
-    for (const v of message.indices) {
-      writer.int32(v);
-    }
-    writer.join();
-    writer.uint32(74).fork();
-    for (const v of message.timestamps) {
-      writer.double(v);
-    }
-    writer.join();
     return writer;
   },
 
@@ -3377,74 +3429,6 @@ export const MediaItem: MessageFns<MediaItem> = {
           message.size = reader.uint32();
           continue;
         }
-        case 4: {
-          if (tag !== 32) {
-            break;
-          }
-
-          message.width = reader.int32();
-          continue;
-        }
-        case 5: {
-          if (tag !== 40) {
-            break;
-          }
-
-          message.height = reader.int32();
-          continue;
-        }
-        case 6: {
-          if (tag !== 49) {
-            break;
-          }
-
-          message.fps = reader.double();
-          continue;
-        }
-        case 7: {
-          if (tag !== 57) {
-            break;
-          }
-
-          message.duration = reader.double();
-          continue;
-        }
-        case 8: {
-          if (tag === 64) {
-            message.indices.push(reader.int32());
-
-            continue;
-          }
-
-          if (tag === 66) {
-            const end2 = reader.uint32() + reader.pos;
-            while (reader.pos < end2) {
-              message.indices.push(reader.int32());
-            }
-
-            continue;
-          }
-
-          break;
-        }
-        case 9: {
-          if (tag === 73) {
-            message.timestamps.push(reader.double());
-
-            continue;
-          }
-
-          if (tag === 74) {
-            const end2 = reader.uint32() + reader.pos;
-            while (reader.pos < end2) {
-              message.timestamps.push(reader.double());
-            }
-
-            continue;
-          }
-
-          break;
-        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -3456,15 +3440,7 @@ export const MediaItem: MessageFns<MediaItem> = {
 };
 
 function createBaseMediaInput(): MediaInput {
-  return {
-    processor: '',
-    texts: [],
-    items: [],
-    planOnly: false,
-    videoIndex: undefined,
-    times: [],
-    fps: 0,
-  };
+  return { processor: '', texts: [], items: [] };
 }
 
 export const MediaInput: MessageFns<MediaInput> = {
@@ -3477,20 +3453,6 @@ export const MediaInput: MessageFns<MediaInput> = {
     }
     for (const v of message.items) {
       MediaItem.encode(v, writer.uint32(26).fork()).join();
-    }
-    if (message.planOnly !== false) {
-      writer.uint32(32).bool(message.planOnly);
-    }
-    if (message.videoIndex !== undefined) {
-      writer.uint32(40).uint32(message.videoIndex);
-    }
-    writer.uint32(50).fork();
-    for (const v of message.times) {
-      writer.double(v);
-    }
-    writer.join();
-    if (message.fps !== 0) {
-      writer.uint32(57).double(message.fps);
     }
     return writer;
   },
@@ -3524,48 +3486,6 @@ export const MediaInput: MessageFns<MediaInput> = {
           }
 
           message.items.push(MediaItem.decode(reader, reader.uint32()));
-          continue;
-        }
-        case 4: {
-          if (tag !== 32) {
-            break;
-          }
-
-          message.planOnly = reader.bool();
-          continue;
-        }
-        case 5: {
-          if (tag !== 40) {
-            break;
-          }
-
-          message.videoIndex = reader.uint32();
-          continue;
-        }
-        case 6: {
-          if (tag === 49) {
-            message.times.push(reader.double());
-
-            continue;
-          }
-
-          if (tag === 50) {
-            const end2 = reader.uint32() + reader.pos;
-            while (reader.pos < end2) {
-              message.times.push(reader.double());
-            }
-
-            continue;
-          }
-
-          break;
-        }
-        case 7: {
-          if (tag !== 57) {
-            break;
-          }
-
-          message.fps = reader.double();
           continue;
         }
       }
@@ -3649,7 +3569,7 @@ export const PrepareMediaChunk: MessageFns<PrepareMediaChunk> = {
 };
 
 function createBasePrepareMediaResponse(): PrepareMediaResponse {
-  return { mediaHandle: '', separator: '', indices: [], placeholders: [] };
+  return { mediaHandle: '', separator: '', placeholders: [] };
 }
 
 export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
@@ -3660,11 +3580,6 @@ export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
     if (message.separator !== '') {
       writer.uint32(26).string(message.separator);
     }
-    writer.uint32(34).fork();
-    for (const v of message.indices) {
-      writer.int32(v);
-    }
-    writer.join();
     for (const v of message.placeholders) {
       writer.uint32(42).string(v);
     }
@@ -3693,24 +3608,6 @@ export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
 
           message.separator = reader.string();
           continue;
-        }
-        case 4: {
-          if (tag === 32) {
-            message.indices.push(reader.int32());
-
-            continue;
-          }
-
-          if (tag === 34) {
-            const end2 = reader.uint32() + reader.pos;
-            while (reader.pos < end2) {
-              message.indices.push(reader.int32());
-            }
-
-            continue;
-          }
-
-          break;
         }
         case 5: {
           if (tag !== 42) {

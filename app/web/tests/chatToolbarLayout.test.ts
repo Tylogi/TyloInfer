@@ -15,12 +15,20 @@ it('keeps chat mode and reasoning selects the same height as toolbar buttons', (
     select.add(new Option(text, text));
     toolbar.append(select);
   }
+  const reasoning = document.createElement('label');
+  reasoning.className = 'composer-reasoning-control';
+  const reasoningSelect = document.createElement('select');
+  reasoningSelect.add(new Option('High', 'high'));
+  reasoning.append(reasoningSelect);
+  toolbar.append(reasoning);
   document.head.append(style);
   document.body.append(toolbar);
   try {
     const buttonHeight = getComputedStyle(button).height;
     expect(buttonHeight).toBe('31px');
-    for (const select of toolbar.querySelectorAll('select')) {
+    expect(getComputedStyle(reasoning).height).toBe(buttonHeight);
+    expect(getComputedStyle(reasoning).borderRadius).toBe('8px');
+    for (const select of toolbar.querySelectorAll(':scope > select')) {
       const computed = getComputedStyle(select);
       expect(computed.height).toBe(buttonHeight);
       expect(computed.minHeight).toBe(buttonHeight);

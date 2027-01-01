@@ -65,12 +65,7 @@ export function signBinary(
   run(['codesign', '--verify', '--strict', '--verbose=2', path], { cwd, env, capture: true });
 }
 
-export function signMacRuntime(
-  stage: string,
-  nodePath: string,
-  extraBinaries: readonly string[],
-  env: NodeJS.ProcessEnv,
-): void {
+export function signMacRuntime(stage: string, nodePath: string, env: NodeJS.ProcessEnv): void {
   if (process.platform !== 'darwin') return;
   const identity = resolveSigningIdentity(env, false);
 
@@ -88,7 +83,6 @@ export function signMacRuntime(
   }
 
   signDirectory(join(stage, 'node_modules'));
-  for (const binary of extraBinaries) signBinary(binary, identity, env, { cwd: stage });
   signBinary(nodePath, identity, env, { cwd: stage, entitlements: NODE_ENTITLEMENTS });
 }
 

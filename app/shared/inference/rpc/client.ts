@@ -42,6 +42,8 @@ import {
 import type {
   ComputeMelRequest,
   ComputeMelResponse,
+  DecodeAudioRequest,
+  DecodeAudioResponse,
   CountTokensRequest,
   CountTokensResponse,
   DecideRequest,
@@ -69,6 +71,7 @@ import { ServerError } from '../errors.ts';
 const messageLimit = 64 * 1024 * 1024;
 const startupTimeoutMs = 15_000;
 const requestTimeoutMs = 30_000;
+const mediaTimeoutMs = 120_000;
 const shutdownTimeoutMs = 5_000;
 const endpointRetryCodes = new Set(['ENOENT', 'EPERM', 'EACCES', 'EBUSY']);
 
@@ -151,8 +154,11 @@ export function detailError(detail: ErrorDetail, httpStatus?: number) {
   const reason = detail.metadata.reason;
   if (detail.metadata.field_path === 'reasoning_effort')
     return new ServerError(400, 'unsupported_reasoning_effort', detail.message, 'reasoning_effort');
-  if (detail.code === ErrorCode.ERROR_CODE_INVALID_SPEC && reason)
+  if (detail.code === ErrorCode.ERROR_CODE_INVALID_SPEC && reason) {
+    if (reason === 'media_too_large') return new ServerError(413, reason, detail.message);
+    if (reason === 'timeout') return new ServerError(504, reason, detail.message);
     return new ServerError(httpStatus === 503 ? 503 : 422, reason, detail.message);
+  }
   return new ServerError(
     httpStatus ?? errorStatuses[detail.code] ?? 502,
     errorCodeName(detail.code),
@@ -520,6 +526,18 @@ export class HostRpcClient {
     );
   }
 
+  async decodeAudio(
+    request: DecodeAudioRequest,
+    signal?: AbortSignal,
+  ): Promise<DecodeAudioResponse> {
+    return this.unary<DecodeAudioResponse>(
+      (metadata, options, callback) =>
+        this.requireInference().decodeAudio(request, metadata, options, callback),
+      signal,
+      mediaTimeoutMs,
+    );
+  }
+
   loadInstance(request: LoadSpec, signal?: AbortSignal): AsyncIterable<LoadEvent> {
     return this.readable(
       () => this.requireControl().loadInstance(request, this.metadata()),
@@ -582,11 +600,14 @@ export class HostRpcClient {
     await this.ensureStarted(signal);
     signal?.throwIfAborted();
     const result = Promise.withResolvers<PrepareMediaResponse>();
-    const stream = this.requireInference().prepareMedia(this.metadata(), (error, response) => {
-      if (error) {
-        result.reject(mapGrpcError(error));
-      } else result.resolve(response);
-    });
+    const stream = this.requireInference().prepareMedia(
+      this.metadata(),
+      { deadline: Date.now() + mediaTimeoutMs },
+      (error, response) => {
+        if (error) result.reject(mapGrpcError(error));
+        else result.resolve(response);
+      },
+    );
     const onError = (error: unknown) => result.reject(mapStreamError(error));
     stream.on('error', onError);
     let completed = false;

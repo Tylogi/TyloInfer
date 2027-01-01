@@ -51,7 +51,8 @@ Grid deepseek_grid(const Input& input, bool v41) {
         else if (cols * ratio < stride)
             grid = {3 * stride, 3 * ((budget - 2) / stride - 1)};
         else {
-            const double fit = std::min(int(cols) * 42. / w, (int(cols * ratio) / stride * stride) * 42. / h);
+            const int rows = int(cols * ratio) / stride * stride;
+            const double fit = std::min(int(cols) * 42. / w, rows * 42. / h);
             grid = {int(h * fit / 14), int(w * fit / 14)};
         }
     }
@@ -67,8 +68,8 @@ Image fit_image(const Image& src, int w, int h, bool stretch) {
     const int x = int(std::nearbyint((w - content.width) / 2.)), y = int(std::nearbyint((h - content.height) / 2.));
     Image out{w, h, std::vector<float>(size_t(w) * h * 3, 127.f)};
     for (int i = 0; i < content.height; ++i)
-        std::copy_n(content.rgb.begin() + 3 * i * content.width, 3 * content.width,
-                    out.rgb.begin() + 3 * ((y + i) * w + x));
+        std::copy_n(content.rgb.data() + 3 * size_t(i) * content.width, 3 * content.width,
+                    out.rgb.data() + 3 * (size_t(y + i) * w + x));
     return out;
 }
 } // namespace
@@ -83,8 +84,10 @@ void deepseek(bool v41, const std::vector<Input>& inputs, Output& output) {
         maximum = std::max(maximum, grid.rows * grid.columns);
         grids.insert(grids.end(), {grid.rows, grid.columns, grid.height(), grid.width()});
     }
-    const int64_t n = inputs.size(), channels = 3 * 14 * 14;
+    const int64_t n = int64_t(inputs.size()), channels = 3LL * 14 * 14;
     std::vector<float> pixels;
+    if (inputs.size() * maximum * channels > max_payload_bytes / sizeof(float))
+        throw std::length_error("DeepSeek tensor exceeds 1 GiB");
     pixels.reserve(n * maximum * channels);
     std::vector<uint8_t> mask(n * maximum);
     for (size_t i = 0; i < inputs.size(); ++i) {
@@ -93,7 +96,7 @@ void deepseek(bool v41, const std::vector<Input>& inputs, Output& output) {
         auto image = fit_image(source, cols * 14, rows * 14, !v41 && source.width >= source.height * 8);
         append_patches(image, 14, {.5f, .5f, .5f}, {.5f, .5f, .5f}, pixels);
         pixels.resize((i + 1) * maximum * channels);
-        std::fill_n(mask.begin() + i * maximum, rows * cols, 1);
+        std::fill_n(mask.data() + i * maximum, rows * cols, 1);
         output.placeholders.emplace_back("<｜deepseek_image｜>");
     }
     output.processor = v41 ? "deepseek_v41" : "deepseek_v4";
@@ -125,8 +128,8 @@ void radio(const std::vector<Input>& inputs, Output& output) {
         };
         rows = align(rows, cols);
         cols = align(cols, rows);
-        if (pixels.size() + size_t(rows) * cols * 768 > (1u << 29))
-            throw std::runtime_error("RADIO tensor exceeds 2 GiB");
+        if (pixels.size() + size_t(rows) * cols * 768 > max_payload_bytes / sizeof(float))
+            throw std::length_error("RADIO tensor exceeds 1 GiB");
         auto image = resize(input.frame(), cols * 16, rows * 16, Resize::tensor_float);
         append_patches(image, 16, {.48145466f, .4578275f, .40821073f}, {.26862954f, .26130258f, .27577711f}, pixels);
         grids.insert(grids.end(), {1, rows, cols});
@@ -135,7 +138,7 @@ void radio(const std::vector<Input>& inputs, Output& output) {
             placeholder += "<image>";
         output.placeholders.push_back(placeholder + "</img>");
     }
-    const int64_t n = inputs.size();
+    const int64_t n = int64_t(inputs.size());
     output.processor = "radio_cpe";
     output.add("pixel_values", {int64_t(pixels.size() / 768), 768}, pixels);
     output.add("vision_grid_thw", {n, 3}, grids);
