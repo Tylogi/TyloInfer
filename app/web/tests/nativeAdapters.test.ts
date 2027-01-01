@@ -1256,6 +1256,23 @@ it('aborts all readers of pending shared requests when the connection changes', 
   for (const reader of readers) await expect(reader).rejects.toMatchObject({ name: 'AbortError' });
 });
 
+it('clears cached samples without aborting in-flight reads on the same connection', async () => {
+  const pending = Promise.withResolvers<string>();
+  let aborted = false;
+  const inflight = cached('status', (signal) => {
+    signal.addEventListener('abort', () => {
+      aborted = true;
+    });
+    return pending.promise;
+  });
+  invalidateNativeState();
+  expect(aborted).toBe(false);
+  const fresh = cached('status', () => Promise.resolve('loaded'));
+  pending.resolve('loading');
+  await expect(inflight).resolves.toBe('loading');
+  await expect(fresh).resolves.toBe('loaded');
+});
+
 it.each(['update', 'rewind', 'fork'])('stops %s before writing to a new server', async (action) => {
   vi.spyOn(sessionsApi, 'getSession').mockImplementation(async () => {
     await Promise.resolve();

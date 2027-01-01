@@ -2791,3 +2791,45 @@ void test('disabling KV quantization also clears the saved QSA codec', () => {
     kvQuantizationBits: 0,
   });
 });
+
+void test('blank systemPrompt omits empty system messages instead of sending empty content to the worker', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load();
+  const captured: Array<Array<{ role: string; content: string }>> = [];
+  const originalGenerate = f.rpc.generate.bind(f.rpc);
+  t.mock.method(
+    f.rpc,
+    'generate',
+    (request: Parameters<FixtureRpc['generate']>[0], signal?: AbortSignal) => {
+      if (request.input?.$case === 'chat')
+        captured.push(
+          request.input.value.messages.map((message) => ({
+            role: message.role,
+            content: message.content,
+          })),
+        );
+      return originalGenerate(request, signal);
+    },
+  );
+  await Array.fromAsync(
+    model.generate(
+      [
+        { role: 'system', content: 'old' },
+        { role: 'user', content: 'hello' },
+      ],
+      { systemPrompt: '   ' },
+    ),
+  );
+  await Array.fromAsync(
+    model.generate([{ role: 'user', content: 'hello' }], { systemPrompt: 'be concise' }),
+  );
+  assert.deepEqual(captured, [
+    [{ role: 'user', content: 'hello' }],
+    [
+      { role: 'system', content: 'be concise' },
+      { role: 'user', content: 'hello' },
+    ],
+  ]);
+});

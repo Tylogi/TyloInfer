@@ -215,6 +215,14 @@
 .composer-toolbar > button, .composer-toolbar select { display: flex; height: 31px; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line); border-radius: 8px; padding: 0 7px; color: var(--muted); background: var(--surface-subtle); font-size: 11px; }
 .composer-toolbar > button:hover, .composer-toolbar select:hover { border-color: var(--line-strong); color: var(--ink); background: var(--surface-hover); }
 .composer-toolbar > button[aria-pressed="true"] { border-color: var(--accent-border); color: var(--ink); background: var(--accent-soft); }
+.composer-reasoning-control { display: inline-flex; height: 31px; align-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); background: var(--surface-subtle); font-size: 11px; transition: border-color 130ms ease, color 130ms ease, background-color 130ms ease; }
+.composer-reasoning-control:hover { border-color: var(--line-strong); color: var(--ink); background: var(--surface-hover); }
+.composer-reasoning-control:focus-within { border-color: var(--line-strong); box-shadow: 0 0 0 2px var(--accent-soft); }
+.composer-reasoning-control[data-active="true"] { border-color: var(--accent-border); color: var(--ink); background: var(--accent-soft); }
+.composer-reasoning-label { display: inline-flex; height: 100%; align-items: center; gap: 4px; border-right: 1px solid var(--line); padding: 0 7px; font-weight: 500; white-space: nowrap; }
+.composer-reasoning-control[data-active="true"] .composer-reasoning-label { border-right-color: var(--accent-border); }
+.composer-reasoning-control select { height: 100%; min-height: 0; border: 0; border-radius: 0; outline: 0; padding: 0 22px 0 7px; color: inherit; background-color: transparent; font-size: 11px; font-weight: 500; }
+.composer-reasoning-control select:hover { border-color: transparent; color: inherit; background-color: transparent; }
 .composer-toolbar .voice-button { position: relative; width: 28px; padding: 0; border-radius: 50%; }
 .voice-button span { position: absolute; inset: 8px; border-radius: 50%; background: var(--accent); transform: scale(calc(0.82 + var(--voice-level) * 0.38)); box-shadow: 0 0 calc(4px + var(--voice-level) * 9px) var(--accent-soft); }
 .composer-hint { margin-left: auto; color: var(--muted-light); font-size: 10.5px; }

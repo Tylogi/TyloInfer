@@ -313,10 +313,16 @@ describe('ChatToolbar', () => {
     settings = { ...settings, reasoningEffort: 'max' };
     const view = render(<ToolbarHarness />);
     const select = screen.getByRole('combobox', { name: 'Reasoning effort' });
+    const control = select.closest('.composer-reasoning-control');
+    expect(control).toHaveTextContent('Thinking');
+    expect(control).not.toHaveAttribute('data-active');
     expect(select).toHaveValue('none');
+    expect(screen.getByRole('option', { name: 'Off' })).toHaveValue('none');
+    expect(screen.getByRole('option', { name: 'High' })).toHaveValue('high');
     settings = { ...settings, reasoningEffort: 'high' };
     view.rerender(<ToolbarHarness />);
     expect(select).toHaveValue('high');
+    expect(control).toHaveAttribute('data-active', 'true');
   });
 
   it.each([

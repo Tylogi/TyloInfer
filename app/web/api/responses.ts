@@ -36,7 +36,7 @@ export async function streamResponse(
   assertApiConnection(revision, signal);
   const options = {
     ...generationOptions(body.sampling),
-    systemPrompt: body.system_prompt ?? undefined,
+    systemPrompt: body.system_prompt?.trim() ? body.system_prompt : undefined,
     includeReasoningHistory: body.include_reasoning_history,
     tools: body.tools,
     toolChoice: body.tool_choice,

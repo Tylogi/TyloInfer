@@ -220,7 +220,8 @@ export async function cached<T>(
   signal?.throwIfAborted();
   const current = apiConnectionRevision();
   if (current !== scope) {
-    invalidateNativeState();
+    for (const sample of samples.values()) if (!sample.settled) sample.controller.abort();
+    samples.clear();
     scope = current;
   }
   const now = Date.now();
@@ -267,7 +268,6 @@ export const nativeStatus = (id: string): Promise<ModelStatus> =>
     return statusWithCapabilities(status, capabilities);
   });
 export function invalidateNativeState() {
-  for (const sample of samples.values()) if (!sample.settled) sample.controller.abort();
   samples.clear();
 }
 export async function selectModel(id?: string | null): Promise<ModelDescription> {
