@@ -1,12 +1,10 @@
 import '../styles/primitives.css';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import {
-  CheckCircleIcon,
-  InfoIcon,
-  WarningCircleIcon,
-  WarningIcon,
-  XIcon,
-} from '@phosphor-icons/react';
+import { CheckCircleIcon } from '@phosphor-icons/react/CheckCircle';
+import { InfoIcon } from '@phosphor-icons/react/Info';
+import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle';
+import { WarningIcon } from '@phosphor-icons/react/Warning';
+import { XIcon } from '@phosphor-icons/react/X';
 import type { ToastItemData } from '@contracts/api/toast';
 
 export interface ToastItemProps {

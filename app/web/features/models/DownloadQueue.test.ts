@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { JobResource } from '@contracts/api';
 import { downloadEtaSeconds } from './DownloadQueue';

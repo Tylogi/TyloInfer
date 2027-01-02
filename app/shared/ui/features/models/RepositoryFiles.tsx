@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Icon } from '../../primitives/display';
-import { DownloadSimpleIcon } from '@phosphor-icons/react';
+import { DownloadSimpleIcon } from '@phosphor-icons/react/DownloadSimple';
 import type { HubModelInfo, HubModelVariant } from '@contracts/api';
 import type { DownloadOrigin } from './ModelBrowserView';
 import { downloadSize, repositoryFileGroups } from './repositoryFileGroups';

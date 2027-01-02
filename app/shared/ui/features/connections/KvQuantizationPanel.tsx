@@ -1,7 +1,7 @@
 import { KV_BITS, isKvBits } from '@contracts/rules/kv';
 import { useSharedDisplay } from '../../primitives/presentation';
 import { useId, useState } from 'react';
-import { CaretRightIcon } from '@phosphor-icons/react';
+import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 import { CompactSelect } from '../../primitives/CompactSelect';
 import type { KvQuantizationSettings } from '@contracts/api/runtime-settings';
 

@@ -1,4 +1,4 @@
-import { CaretDownIcon } from '@phosphor-icons/react';
+import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { useLayoutEffect, useRef, useState, type SelectHTMLAttributes } from 'react';
 
 export function CompactSelect({

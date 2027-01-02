@@ -10,16 +10,14 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
-import {
-  ArrowDownIcon,
-  ArrowSquareOutIcon,
-  ArrowUpIcon,
-  CubeIcon,
-  DownloadSimpleIcon,
-  HeartIcon,
-  MagnifyingGlassIcon,
-  XIcon,
-} from '@phosphor-icons/react';
+import { ArrowDownIcon } from '@phosphor-icons/react/ArrowDown';
+import { ArrowSquareOutIcon } from '@phosphor-icons/react/ArrowSquareOut';
+import { ArrowUpIcon } from '@phosphor-icons/react/ArrowUp';
+import { CubeIcon } from '@phosphor-icons/react/Cube';
+import { DownloadSimpleIcon } from '@phosphor-icons/react/DownloadSimple';
+import { HeartIcon } from '@phosphor-icons/react/Heart';
+import { MagnifyingGlassIcon } from '@phosphor-icons/react/MagnifyingGlass';
+import { XIcon } from '@phosphor-icons/react/X';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { ApiError } from '@contracts/api/error';

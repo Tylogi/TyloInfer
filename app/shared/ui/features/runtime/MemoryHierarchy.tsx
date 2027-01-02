@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { QuestionIcon } from '@phosphor-icons/react';
+import { QuestionIcon } from '@phosphor-icons/react/Question';
 import type { RuntimeInstance, RuntimeStatus } from '@contracts/api';
 import { formatBytes, formatNumber } from '@contracts/format/numbers';
 import { Icon, TMPanel } from '../../primitives/display';

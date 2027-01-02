@@ -1,4 +1,5 @@
-import { PauseIcon, PlayIcon } from '@phosphor-icons/react';
+import { PauseIcon } from '@phosphor-icons/react/Pause';
+import { PlayIcon } from '@phosphor-icons/react/Play';
 interface LogUpdateControlProps {
   paused: boolean;
   disabled?: boolean;

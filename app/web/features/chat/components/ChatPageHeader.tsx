@@ -7,7 +7,7 @@ import { ModelVendorMark } from '@ui/primitives/ModelVendorMark';
 import { useRef, useState } from 'react';
 import { Dialog } from '@ui/primitives/Dialog';
 import { InferenceDefaultsPanel } from '../../connections/InferenceDefaultsPanel';
-import { CaretRightIcon } from '@phosphor-icons/react';
+import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 
 export function ChatPageHeader({ page }: ChatPageProps) {
   const { tr } = useSettings();

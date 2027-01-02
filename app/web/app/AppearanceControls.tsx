@@ -1,4 +1,5 @@
-import { MoonIcon, SunIcon } from '@phosphor-icons/react';
+import { MoonIcon } from '@phosphor-icons/react/Moon';
+import { SunIcon } from '@phosphor-icons/react/Sun';
 import { useSettings } from '../features/settings/SettingsProvider';
 
 interface AppearanceControlsProps {

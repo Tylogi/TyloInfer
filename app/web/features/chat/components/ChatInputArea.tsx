@@ -1,4 +1,4 @@
-import { ArrowDownIcon } from '@phosphor-icons/react';
+import { ArrowDownIcon } from '@phosphor-icons/react/ArrowDown';
 import { useSettings } from '../../settings/SettingsProvider';
 import { useJobStore } from '../../../stores/jobStore';
 import { formatNumber, errorMessage } from '@contracts/format/numbers';

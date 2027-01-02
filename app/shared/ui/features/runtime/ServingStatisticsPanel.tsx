@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Icon, MetricTile, SectionLabel, TMPanel } from '../../primitives/display';
-import { ArrowDownLeftIcon, ArrowUpRightIcon } from '@phosphor-icons/react';
+import { ArrowDownLeftIcon } from '@phosphor-icons/react/ArrowDownLeft';
+import { ArrowUpRightIcon } from '@phosphor-icons/react/ArrowUpRight';
 import { formatDuration, formatNumber } from '@contracts/format/numbers';
 import type { RuntimeStatus, ServingStatistics } from '@contracts/api/runtime';
 import { useSharedDisplay } from '../../primitives/presentation';

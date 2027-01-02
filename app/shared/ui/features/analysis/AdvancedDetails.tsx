@@ -1,5 +1,5 @@
 import type { AnalysisProps } from './analysisData';
-import { CaretDownIcon } from '@phosphor-icons/react';
+import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { activationLabel, routerWeightLabel } from './analysisData';
 
 export function AdvancedDetails({ analysis, tr }: AnalysisProps) {

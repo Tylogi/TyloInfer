@@ -1,6 +1,8 @@
 import { useSharedDisplay } from './presentation';
 import { useEffect, useRef, type ReactNode } from 'react';
-import { CaretDownIcon, FunnelSimpleIcon, MagnifyingGlassIcon } from '@phosphor-icons/react';
+import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
+import { FunnelSimpleIcon } from '@phosphor-icons/react/FunnelSimple';
+import { MagnifyingGlassIcon } from '@phosphor-icons/react/MagnifyingGlass';
 
 interface ListToolbarProps {
   label: string;

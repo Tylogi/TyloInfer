@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, expect, it, vi } from 'vitest';
 import { runtimeApi } from '../api/runtime';
 import { modelObjects, invalidateNativeState } from '../api/state';

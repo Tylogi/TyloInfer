@@ -68,6 +68,8 @@ try {
       `
     export const channelOptions = {
       'grpc.use_local_subchannel_pool': useLocalSubchannelPool,
+      'grpc.initial_reconnect_backoff_ms': initialReconnectBackoffMs,
+      'grpc.max_reconnect_backoff_ms': maxReconnectBackoffMs,
       'grpc.max_receive_message_length': messageLimitBytes,
       'grpc.max_send_message_length': messageLimitBytes,
       'grpc.keepalive_time_ms': keepaliveTimeMs,
