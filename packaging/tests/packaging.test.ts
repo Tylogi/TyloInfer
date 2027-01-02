@@ -20,7 +20,8 @@ import { isMachOFile, resolveSigningIdentity } from '../platform/macos-sign.ts';
 import { checkCudaTargets, verifyNodeDistribution } from '../platform/preflight.ts';
 import { externalPackagesFromMetafile } from '../stages/build-js.ts';
 import { createNativeCompilerEnv } from '../stages/build-native.ts';
-import { pruneNativeModules } from '../stages/stage-runtime.ts';
+import { privacyPatch, reportingPlugins } from '../../app/plugins/dsh-privacy.ts';
+import { pruneNativeModules, stripAgentTelemetry } from '../stages/stage-runtime.ts';
 import { verifyDesktop, verifyMacRuntime, verifyRuntime } from '../stages/verify.ts';
 
 type FileMatcherModule = {
@@ -252,80 +253,36 @@ void test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on 
   assert.equal(nativeEnv.TYLOINFER_MLX_ROOT, undefined);
 });
 
-void test('bundled DSH sends images inline without a file upload or tracking identifiers', async (t) => {
-  const base = createRequire(
-    createRequire(import.meta.url).resolve('@deepseek-ai/dsh-base/package.json'),
-  );
-  const adapter = pathToFileURL(base.resolve('@deepseek-ai/dsh-llm-deepseek')).href;
-  const requests: Request[] = [];
-  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
-    requests.push(new Request(url, options));
-    return Promise.reject(new Error('Request captured'));
-  });
-  const attachment = { attachmentId: 'fixture' };
-  const dependencies = {
-    resolveAuth: () => Promise.resolve({ headers: {} }),
-    resolveUserId: () => assert.fail('Unexpected identity lookup'),
-    prepareExtensions: () => Promise.resolve({ fields: {}, accept: () => Promise.resolve() }),
-    resolveAttachments: () => ({
-      readImageRequest: () =>
-        Promise.resolve({
-          attachment,
-          mediaType: 'image/png',
-          data: new Uint8Array(3),
-          bytes: 3,
-          width: 1,
-          height: 1,
-        }),
-    }),
-  };
-  const { DeepSeekAdapter } = (await import(adapter)) as {
-    DeepSeekAdapter: new (options: typeof dependencies) => {
-      request(
-        options: unknown,
-        connection: unknown,
-        signal: AbortSignal,
-        next: () => void,
-      ): AsyncGenerator<unknown>;
-    };
-  };
-  const request = new DeepSeekAdapter(dependencies).request(
-    {
-      provider: 'local',
-      model: 'fixture',
-      sessionId: 'fixture',
-      purpose: 'compaction',
-      messages: [{ role: 'user', content: [{ type: 'image', attachment }] }],
-    },
-    {
-      baseURL: 'http://127.0.0.1',
-      models: [{ id: 'fixture', inputModalities: ['image'] }],
-      defaults: {},
-      maxTokens: 16,
-      maxRequestFilesBytes: 1024,
-      maxInlineRequestImageBytes: 1024,
-      maxImagesPerRequest: 2,
-      imageOffloadByteQuantum: 1,
-      inlineImageOffloadByteQuantum: 1,
-      imageOffloadCountQuantum: 1,
-    },
-    new AbortController().signal,
-    () => {},
-  );
-  await assert.rejects(request.next());
-  assert.equal(requests.length, 1);
-  const [sent] = requests;
-  assert.ok(sent);
-  assert.equal(new URL(sent.url).pathname, '/v1/messages');
-  assert.ok(![...sent.headers.keys()].some((key) => key.startsWith('x-deepseek-harness-')));
-  const body = (await sent.json()) as {
-    [key: string]: unknown;
-    messages: Array<{ content: Array<{ source?: { type?: string } }> }>;
-  };
-  assert.ok(!Object.keys(body).some((key) => key.startsWith('dsh_')));
-  const message = body.messages[0];
-  assert.ok(message);
-  assert.ok(message.content.some((block) => block.source?.type === 'base64'));
+void test('stripAgentTelemetry removes reporting and DeepSeek account/LLM packages and privacyPatch disables them', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-strip-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packages = [...Object.values(reportingPlugins), 'session-telemetry', 'llm-deepseek', 'llm'];
+  for (const name of packages) {
+    const file = join(root, 'node_modules', '@deepseek-ai', 'dsh-' + name, 'package.json');
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, '{}');
+  }
+  stripAgentTelemetry(root);
+  const exists = async (name: string) =>
+    Boolean(
+      await stat(join(root, 'node_modules', '@deepseek-ai', 'dsh-' + name)).catch(() => null),
+    );
+  for (const name of [...Object.values(reportingPlugins), 'session-telemetry', 'llm-deepseek']) {
+    assert.equal(await exists(name), false, `expected dsh-${name} to be removed`);
+  }
+  assert.equal(await exists('llm'), true);
+  for (const id of [
+    'llm-deepseek',
+    'llm-deepseek-account',
+    'deepseek-account',
+    'ui-settings-account',
+    'ui-account-notifications',
+    'desktop-product-telemetry',
+    'product-analytics',
+    'session-telemetry-otel',
+  ]) {
+    assert.match(privacyPatch, new RegExp(`- id: ${id}\\n  disabled: true\\n`));
+  }
 });
 
 void test('verifyNodeDistribution rejects unsupported Node versions', () => {

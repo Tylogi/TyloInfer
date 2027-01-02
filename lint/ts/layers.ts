@@ -112,7 +112,7 @@ function allowedPackage(
     from === 'client' &&
     (specifier === 'tyloinfer:studio-styles' ||
       name.startsWith('@deepseek-ai/dsh-client-') ||
-      name === '@deepseek-ai/dsh-api-session-controller' ||
+      name === '@deepseek-ai/dsh-api-settings-controller' ||
       name === '@deepseek-ai/dsh-typert-protocol')
   );
 }

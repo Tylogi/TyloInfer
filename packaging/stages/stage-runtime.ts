@@ -178,19 +178,9 @@ export function pruneNativeModules(
   }
 }
 
-function stripAgentTelemetry(stage: string): void {
+export function stripAgentTelemetry(stage: string): void {
   const scope = join(stage, 'node_modules', '@deepseek-ai');
-  const adapter = join(scope, 'dsh-llm-deepseek', 'lib', 'index.js');
-  const source = readFileSync(adapter, 'utf8');
-  if (
-    /x-deepseek-harness-|\.resolveUserId\(|dsh_session_log|dsh_plugin_packages/i.test(source) ||
-    !source.includes('let inline = true;')
-  ) {
-    throw new Error(
-      'Bundled @deepseek-ai/dsh-llm-deepseek is missing the privacy/inline patch from pnpm-workspace.yaml.',
-    );
-  }
-  for (const name of [...Object.values(reportingPlugins), 'session-telemetry']) {
+  for (const name of [...Object.values(reportingPlugins), 'session-telemetry', 'llm-deepseek']) {
     rmSync(join(scope, 'dsh-' + name), { recursive: true, force: true });
   }
 }

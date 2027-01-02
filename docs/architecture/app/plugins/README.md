@@ -70,7 +70,7 @@ app/plugins/
 | 源子层 | 允许导入（白名单） | 明确禁止（黑名单） |
 | --- | --- | --- |
 | `app/plugins/host/`（`host` 层） | `app/contracts/`、`app/inference/`、`#manifest`（`package.json`）、`node:*`、`@deepseek-ai/dsh`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery` | `app/ui/`、`app/server/`、`app/plugins/client/`、`app/web/`、`app/desktop/`、`packaging/`、`scripts/`、React、DOM 全局对象及 `lib.dom` 专属符号 |
-| `app/plugins/client/`（`client` 层） | `app/contracts/`、`app/ui/`、虚拟模块 `tyloinfer:studio-styles`、浏览器渲染白名单（`react`、`@phosphor-icons/react`、`dompurify`、`katex`、`marked`、`prismjs`）、DSH Client SDK（`@deepseek-ai/dsh-client-*`、`@deepseek-ai/dsh-api-session-controller`、`@deepseek-ai/dsh-typert-protocol`） | `app/inference/`、`app/server/`、`app/plugins/host/`、`app/web/`、`app/desktop/`、`packaging/`、`scripts/`、`node:*`、Node 全局对象、`react-router`、`zustand`、`react-dom` 及其子路径、`@radix-ui/*` |
+| `app/plugins/client/`（`client` 层） | `app/contracts/`、`app/ui/`、虚拟模块 `tyloinfer:studio-styles`、浏览器渲染白名单（`react`、`@phosphor-icons/react`、`dompurify`、`katex`、`marked`、`prismjs`）、DSH Client SDK（`@deepseek-ai/dsh-client-*`、`@deepseek-ai/dsh-api-settings-controller`、`@deepseek-ai/dsh-typert-protocol`） | `app/inference/`、`app/server/`、`app/plugins/host/`、`app/web/`、`app/desktop/`、`packaging/`、`scripts/`、`node:*`、Node 全局对象、`react-router`、`zustand`、`react-dom` 及其子路径、`@radix-ui/*` |
 | `app/plugins/` 根构建脚本（`plugins` 层） | `#manifest`、`node:*`、`vite`、`postcss`、`typescript` | 任何业务运行时代码层（构建产物通过文件拷贝与生成入口组合） |
 
 ### 关键隔离边界

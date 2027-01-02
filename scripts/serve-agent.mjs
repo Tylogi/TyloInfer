@@ -11,6 +11,8 @@ const { getDshRuntimeVersion, initProfile, loadLayeredEnv, readProfilePlugins, r
 
 process.env.DSH_HOME ||= join(homedir(), '.tyloinfer', 'dsh');
 process.env.TYLOINFER_DSH_VERSION = getDshRuntimeVersion();
+process.env.DSH_TELEMETRY_DISABLED = '1';
+process.env.OTEL_SDK_DISABLED = 'true';
 const profile = 'tyloinfer';
 const profileDir = resolveProfileDir(profile);
 initProfile(profileDir, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']);

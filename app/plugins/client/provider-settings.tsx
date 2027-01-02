@@ -1,5 +1,6 @@
 import type { ProviderCardExtrasOwnerProps } from '@deepseek-ai/dsh-client-ui-settings-models/client';
-import type { ModelCatalogModel } from '@deepseek-ai/dsh-api-session-controller';
+import type { ModelCatalogModel } from '@deepseek-ai/dsh-api-settings-controller/types';
+import type {} from '@deepseek-ai/dsh-api-settings-controller/remote';
 import type { Translate } from '@ui/primitives/presentation';
 import type { SlotProps } from './client';
 import type React from 'react';
@@ -108,7 +109,7 @@ export function ProviderSettings(props: SlotProps<'provider'> & ProviderCardExtr
     async function refresh() {
       const current = ++revision;
       try {
-        const reply = await remote.session.modelCatalog();
+        const reply = await remote.models.catalog();
         if (!reply.ok || reply.value.failures.some((f) => f.id === providerId)) throw new Error();
         if (current === revision)
           setModels(reply.value.groups.find((group) => group.id === providerId)?.models ?? []);
