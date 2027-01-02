@@ -2,6 +2,8 @@
   "message_limit_bytes": 67108864,
   "error_metadata_key": "tyloi-error-bin",
   "use_local_subchannel_pool": 1,
+  "initial_reconnect_backoff_ms": 25,
+  "max_reconnect_backoff_ms": 1000,
   "keepalive_time_ms": 30000,
   "keepalive_timeout_ms": 10000,
   "keepalive_min_recv_ping_interval_without_data_ms": 15000,

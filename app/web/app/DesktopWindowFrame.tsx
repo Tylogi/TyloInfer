@@ -1,6 +1,9 @@
 import type { ChildrenProps } from '@ui/primitives/presentation';
 import { useEffect, useState } from 'react';
-import { CopySimpleIcon, MinusIcon, SquareIcon, XIcon } from '@phosphor-icons/react';
+import { CopySimpleIcon } from '@phosphor-icons/react/CopySimple';
+import { MinusIcon } from '@phosphor-icons/react/Minus';
+import { SquareIcon } from '@phosphor-icons/react/Square';
+import { XIcon } from '@phosphor-icons/react/X';
 import { useSettings } from '../features/settings/SettingsProvider';
 import { studioCustomTitlebar, studioWindowControls } from '../platform/studio';
 import tyloInferMark from '@ui/assets/tylogi-ai-lab-mark.svg';

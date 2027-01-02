@@ -3,7 +3,8 @@ import { Icon } from '@ui/primitives/display';
 import { useConversationStore } from '../state/conversationStore';
 import type { ChatPageProps } from '../hooks/useChatPageState';
 import { useEffect, useRef, useState } from 'react';
-import { CaretRightIcon, XIcon } from '@phosphor-icons/react';
+import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
+import { XIcon } from '@phosphor-icons/react/X';
 
 export function ChatSessionSidebar({ page }: ChatPageProps) {
   const { tr } = useSettings();

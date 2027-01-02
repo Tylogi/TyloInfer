@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { EyeIcon, EyeSlashIcon } from '@phosphor-icons/react';
+import { EyeIcon } from '@phosphor-icons/react/Eye';
+import { EyeSlashIcon } from '@phosphor-icons/react/EyeSlash';
 import { useSettings } from '../features/settings/SettingsProvider';
 import { ApiError, getApiBaseUrl, getApiToken, setApiToken, verifyApiToken } from '../api/client';
 import { saveStudioCredential } from '../platform/studio';

@@ -3,7 +3,9 @@ import { useSharedDisplay } from '../../primitives/presentation';
 import type { ModelCatalog } from './catalog';
 import { formatBytes } from '@contracts/format/numbers';
 import type { ModelDirectoryEntry } from '@contracts/api/models';
-import { ArrowUpIcon, HardDriveIcon, HouseIcon } from '@phosphor-icons/react';
+import { ArrowUpIcon } from '@phosphor-icons/react/ArrowUp';
+import { HardDriveIcon } from '@phosphor-icons/react/HardDrive';
+import { HouseIcon } from '@phosphor-icons/react/House';
 import { useEffect, useRef } from 'react';
 
 type DirectoryDialogState = Pick<

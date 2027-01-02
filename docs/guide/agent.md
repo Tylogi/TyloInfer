@@ -25,7 +25,7 @@ pnpm build:plugins
 
 The build writes the DSH plugin to `app/plugins/dist/dsh/`. Its manifest lists the Host and Client entry points.
 
-Run `pnpm test:plugins` to build and test the DSH plugin. Studio, plugin tests, and the plugin manifest use the React version from the app manifest. The official DSH `0.2.3-alpha.3` frontend provides React `19.3.1`. [App manifest](../../package.json) · [Agent architecture](../architecture/app/plugins/README.md)
+Run `pnpm test:plugins` to build and test the DSH plugin. Studio, plugin tests, and the plugin manifest use the React version from the app manifest. The official DSH `0.4.0-rc.2` frontend provides React `19.3.1`. [App manifest](../../package.json) · [Agent architecture](../architecture/app/plugins/README.md)
 
 ## Installation layout and versions
 
@@ -34,10 +34,10 @@ The plugin package is named `@tyloinfer/dsh-plugin`. `lib/index.js` and `lib/cli
 Three checks must pass before startup. The official CLI does not perform these checks; it starts as usual and produces hard-to-locate failures (a blank web page or an unloaded bundle):
 
 1. The three packages `@deepseek-ai/dsh`, `@deepseek-ai/dsh-base`, and `@deepseek-ai/dsh-web-app` have exactly matching versions: `pnpm list --depth=0`.
-2. `engines.dsh` in `app/plugins/dist/dsh/package.json` equals the CLI version: `./node_modules/.bin/dsh --version`. The current plugin only declares the verified DSH `0.2.3-alpha.3`; simulating future-version metadata only validates the declaration mechanism and is not compatibility evidence for a real new release.
+2. `engines.dsh` in `app/plugins/dist/dsh/package.json` equals the CLI version: `./node_modules/.bin/dsh --version`. The current plugin only declares the verified DSH `0.4.0-rc.2`; simulating future-version metadata only validates the declaration mechanism and is not compatibility evidence for a real new release.
 3. `app/plugins/dist/dsh/lib/client.js` is built. When it is missing, do not borrow artifacts from another installation.
 
-Upstream versions are pinned by `package.json` to the official `0.2.3-alpha.3` release package. The official source is not distributed with this repository and there are no local Core patches; the runtime package still comes from the official release artifacts, and byte-for-byte reproduction from source is not verified.
+Upstream versions are pinned by `package.json` to the official `0.4.0-rc.2` release package. The official source is not distributed with this repository and there are no local Core patches; the runtime package still comes from the official release artifacts, and byte-for-byte reproduction from source is not verified.
 
 ## Usage
 

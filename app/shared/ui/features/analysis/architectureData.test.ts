@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
 import { analysisFixture } from '../../tests/fixtures/checkpointAnalysis';

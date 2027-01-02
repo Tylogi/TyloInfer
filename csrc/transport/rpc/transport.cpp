@@ -10,6 +10,8 @@ namespace tyloi::rpc {
 Channels make_channels(const std::string& endpoint) {
     grpc::ChannelArguments options;
     options.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, use_local_subchannel_pool);
+    options.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, initial_reconnect_backoff_ms);
+    options.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, max_reconnect_backoff_ms);
     options.SetMaxReceiveMessageSize(message_limit_bytes);
     options.SetMaxSendMessageSize(message_limit_bytes);
     options.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, keepalive_time_ms);

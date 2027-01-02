@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import * as React from 'react';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
 interface Store {
@@ -17,7 +17,10 @@ interface Slot {
 }
 interface Definition {
   id: string;
-  factory(load: (name: string) => unknown): { apply(context: unknown): void };
+  factory(load: (name: string) => unknown): {
+    inject?: string[];
+    apply(context: unknown): void;
+  };
 }
 
 // DSH exposes each injected store as a selector hook on the registered component.
@@ -78,15 +81,45 @@ it('renders the packaged DSH brand, navigates from chat through inference and re
   const call = vi.fn(() => new Promise<never>(() => {}));
   const releaseTheme = vi.fn();
   const openSettings = vi.fn();
+  const catalog = vi.fn(() =>
+    Promise.resolve({
+      ok: true,
+      value: {
+        groups: [
+          {
+            id: 'tyloinfer-engine',
+            name: 'TyloInfer',
+            models: [{ id: 'local-model', name: 'Local Model' }],
+          },
+        ],
+        failures: [],
+      },
+    }),
+  );
+  const settingsSnapshot = {
+    status: 'ready',
+    writable: true,
+    revision: 1,
+    value: { generation: {} },
+  };
+  const settingsForm = {
+    subscribe: () => () => {},
+    getSnapshot: () => settingsSnapshot,
+    mutate: vi.fn(() => Promise.resolve(true)),
+  };
   const theme = { preference: 'light' };
   const needsScroll = !('scrollTo' in HTMLElement.prototype);
+  expect(plugin.inject).toContain('remote:models');
+  expect(plugin.inject).not.toContain('remote.session');
   plugin.apply({
     effect,
+    configForms: { get: () => settingsForm },
     connection: { rpc: { call } },
     layout: { selectPanel },
     modules: { manifest: { release: { version: '9.8.7-test' } } },
     locale: { register: () => {} },
     on: () => () => {},
+    remote: { models: { catalog }, $on: () => () => {} },
     theme: { getTheme: () => theme, overrideTokens: () => releaseTheme },
     slots: {
       inject: (_name: string, register: () => () => void) => effect(register),
@@ -112,7 +145,8 @@ it('renders the packaged DSH brand, navigates from chat through inference and re
     const main = slot('main');
     expect(main.options.key).toBe('tyloinfer.inference');
     expect(launcher.options.priority).toBe(-100);
-    expect(slot('settings.models.provider-card').options.key).toBe('tyloinfer-host');
+    const providerCard = slot('settings.models.provider-card');
+    expect(providerCard.options.key).toBe('tyloinfer-host');
     expect(document.body.classList.contains('tylo-studio-product')).toBe(true);
     const href = document.querySelector<HTMLLinkElement>(icon)?.href;
     expect(href).toMatch(/^data:image\/svg\+xml/);
@@ -179,6 +213,18 @@ it('renders the packaged DSH brand, navigates from chat through inference and re
     }
     fireEvent.click(within(panel).getByRole('button', { name: 'back' }));
     expect(selectPanel).toHaveBeenLastCalledWith(null);
+
+    render(
+      <providerCard.Component
+        {...bindings(providerCard.options)}
+        provider={{ provider: 'tyloinfer-engine' }}
+        t={t}
+      />,
+    );
+    await waitFor(() => {
+      expect(catalog).toHaveBeenCalledOnce();
+      expect(screen.getByRole('option', { name: 'Local Model' })).toBeTruthy();
+    });
   } finally {
     cleanup();
     if (needsScroll) Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');

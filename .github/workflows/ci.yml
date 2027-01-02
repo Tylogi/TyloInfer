@@ -2,6 +2,10 @@ name: CI
 
 on: [push, pull_request]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -24,6 +28,7 @@ jobs:
       BUILD_DIR: build/ci-cpu
       JOBS: '4'
       CCACHE_MAXSIZE: 400M
+      VCPKG_BINARY_CACHE_DIR: ${{ runner.temp }}/vcpkg-archives
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -32,19 +37,26 @@ jobs:
       - run: npm install --global pnpm@11.28.5
       - run: pnpm install --frozen-lockfile
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y clang ninja-build cmake nasm perl pkg-config ccache
+        id: tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang lld ninja-build cmake nasm perl pkg-config ccache
+          echo "compiler=$(clang --version | head -n1 | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - name: Cache vcpkg binaries
         uses: actions/cache@v6
         with:
-          path: ~/.cache/vcpkg/archives
-          key: vcpkg-${{ runner.os }}-x64-linux-release-${{ hashFiles('csrc/vcpkg.json', 'csrc/vcpkg-configuration.json', 'csrc/cmake/ports/**', 'csrc/cmake/triplets/**') }}
-          restore-keys: vcpkg-${{ runner.os }}-x64-linux-release-
+          path: ${{ env.VCPKG_BINARY_CACHE_DIR }}
+          key: vcpkg-${{ runner.os }}-x64-linux-release-${{ steps.tools.outputs.compiler }}-${{ hashFiles('csrc/vcpkg.json', 'csrc/vcpkg-configuration.json', 'csrc/cmake/ports/**', 'csrc/cmake/triplets/**') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-x64-linux-release-${{ steps.tools.outputs.compiler }}-
+            vcpkg-${{ runner.os }}-x64-linux-release-
       - name: Cache ccache
         uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-cpu-${{ hashFiles('csrc/**/CMakeLists.txt', 'csrc/**/*.h') }}
-          restore-keys: ccache-${{ runner.os }}-cpu-
+          key: ccache-${{ runner.os }}-cpu-${{ steps.tools.outputs.compiler }}-${{ hashFiles('csrc/**/CMakeLists.txt', 'csrc/**/*.h') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-cpu-${{ steps.tools.outputs.compiler }}-
+            ccache-${{ runner.os }}-cpu-
       - name: Setup vcpkg from the locked manifest baseline
         uses: lukka/run-vcpkg@v11
         with:
@@ -52,11 +64,15 @@ jobs:
           vcpkgConfigurationJsonGlob: 'csrc/vcpkg-configuration.json'
       - name: Configure CPU tests
         env:
+          # Override lukka/run-vcpkg's per-run UUID binary cache directory so actions/cache persists built archives.
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ env.VCPKG_BINARY_CACHE_DIR }}
           VCPKG_BINARY_SOURCES: clear;default,readwrite
         run: >-
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" &&
           make configure
           CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=x64-linux-release -DVCPKG_HOST_TRIPLET=x64-linux-release
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld
           -DTYLOINFER_BUILD_CUDA_ENGINE=OFF -DTYLOINFER_BUILD_HIP_RUNTIME=OFF -DTYLOINFER_BUILD_METAL_RUNTIME=OFF"
       - run: make lint cpp TIDY=0
       - run: make test cpp

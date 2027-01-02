@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { itemAt } from './itemAt.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {

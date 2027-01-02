@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from 'vitest';
 import type { Message } from '@contracts/api/protocol';
 import { messageText } from './messageParts';

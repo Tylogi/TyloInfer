@@ -1,6 +1,6 @@
 import { useSharedDisplay } from '../../primitives/presentation';
 import { useId, useState } from 'react';
-import { CaretRightIcon } from '@phosphor-icons/react';
+import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 import { formatNumber } from '@contracts/format/numbers';
 import type { RuntimeInstance } from '@contracts/api';
 import type { LoadPlan } from '@contracts/api/native';

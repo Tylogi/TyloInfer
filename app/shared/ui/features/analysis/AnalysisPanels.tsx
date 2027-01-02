@@ -1,6 +1,6 @@
 import type { AnalysisProps } from './analysisData';
 import { useState } from 'react';
-import { CaretRightIcon } from '@phosphor-icons/react';
+import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 import { Icon } from '../../primitives/display';
 import { formatBytes } from '@contracts/format/numbers';
 import type { ModelArtifact } from '@contracts/api';

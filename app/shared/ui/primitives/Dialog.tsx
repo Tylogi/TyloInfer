@@ -1,5 +1,5 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { XIcon } from '@phosphor-icons/react';
+import { XIcon } from '@phosphor-icons/react/X';
 import { useRef, type ReactNode, type RefObject } from 'react';
 
 export interface DialogProps {

@@ -571,7 +571,7 @@ export const inject = [
   'modules',
   'configForms',
   'remote',
-  'remote.session',
+  'remote:models',
 ];
 export function apply(ctx: PluginContext) {
   ctx.effect(() => ctx.locale.register(namespace, messages));

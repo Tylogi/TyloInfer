@@ -1,9 +1,7 @@
-import {
-  ArrowLeftIcon,
-  ArrowClockwiseIcon,
-  PlugsIcon,
-  WarningCircleIcon,
-} from '@phosphor-icons/react';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise';
+import { ArrowLeftIcon } from '@phosphor-icons/react/ArrowLeft';
+import { PlugsIcon } from '@phosphor-icons/react/Plugs';
+import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle';
 import { useNavigate } from 'react-router';
 import { useSettings } from '../features/settings/SettingsProvider';
 import tyloInferMark from '@ui/assets/tylogi-ai-lab-mark.svg';

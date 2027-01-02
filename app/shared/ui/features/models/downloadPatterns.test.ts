@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { HubModelVariant } from '@contracts/api';
 import { downloadPatterns, isSharedEngram } from './downloadPatterns';

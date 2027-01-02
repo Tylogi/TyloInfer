@@ -5,6 +5,8 @@ namespace tyloi::rpc {
 inline constexpr int message_limit_bytes = 67108864;
 inline constexpr char error_metadata_key[] = "tyloi-error-bin";
 inline constexpr int use_local_subchannel_pool = 1;
+inline constexpr int initial_reconnect_backoff_ms = 25;
+inline constexpr int max_reconnect_backoff_ms = 1000;
 inline constexpr int keepalive_time_ms = 30000;
 inline constexpr int keepalive_timeout_ms = 10000;
 inline constexpr int keepalive_min_recv_ping_interval_without_data_ms = 15000;

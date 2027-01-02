@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GenerationState } from '@contracts/api';
 import { GenerationController, type ConversationSnapshot } from './generationController';

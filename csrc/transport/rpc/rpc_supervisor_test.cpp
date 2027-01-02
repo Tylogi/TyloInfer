@@ -93,6 +93,18 @@ class Harness final {
         return fs::exists(marker);
     }
 
+    bool wait_empty(std::chrono::milliseconds timeout = 5s) {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto [status, ids] = list();
+            if (status.ok() && ids.empty())
+                return true;
+            std::this_thread::sleep_for(10ms);
+        }
+        const auto [status, ids] = list();
+        return status.ok() && ids.empty();
+    }
+
     void close_host() { server_.reset(); }
 
     LoadResult load(const std::string& id, const fs::path& path, int device = 0, bool cancel = false) {
@@ -306,9 +318,12 @@ void check_overreservation_and_rollback(const fs::path& worker) {
     ABSL_CHECK(harness.load("cancelled", cancelled, 0, true).status.error_code() == grpc::StatusCode::CANCELLED);
     ABSL_CHECK(harness.wait_marker(cancelled, ".load-cancelled"));
     ABSL_CHECK(harness.wait_marker(cancelled, ".exit"));
+    // Client-side TryCancel returns before the host monitor finishes reaping the worker and releasing its reservation.
+    ABSL_CHECK(harness.wait_empty());
 
     const auto failed = harness.model("fail-init.model");
-    ABSL_CHECK(!harness.load("failed", failed).status.ok());
+    const auto failed_result = harness.load("failed", failed);
+    ABSL_CHECK(failed_result.status.error_code() == grpc::StatusCode::INTERNAL) << failed_result.status.error_message();
     ABSL_CHECK(harness.wait_marker(failed, ".init-failed"));
     const auto recovered = harness.model("recovered.model");
     ABSL_CHECK(harness.load("recovered", recovered).status.ok());
