@@ -3,11 +3,13 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
+import { connect } from 'node:http2';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { credentials, Metadata, status, type ServiceError } from '@grpc/grpc-js';
 import { ErrorCode } from '../../contracts/generated/common.ts';
 import { KvPrecisionMode, type LoadSpec } from '../../contracts/generated/spec.ts';
+import { channelOptions, errorMetadataKey } from '../rpc/generated/config.ts';
 import { ErrorDetail } from '../rpc/generated/common.ts';
 import { detailError } from '../rpc/client.ts';
 import { HostControlServiceClient } from '../rpc/generated/host.ts';
@@ -85,7 +87,7 @@ void test('LoadSpec preserves absent fields, explicit defaults and 64-bit limits
   }
 });
 
-void test('C++ PlanModel echoes LoadSpec and returns a binary ErrorDetail trailer', async (t) => {
+void test('C++ transport accepts idle pings, echoes LoadSpec and returns binary error trailers', async (t) => {
   const fixture = process.argv[2] ?? process.env.TYLOINFER_TEST_RPC;
   if (!fixture || !existsSync(fixture))
     return t.skip('Run tyloinfer-rpc-roundtrip via CTest with the native fixture');
@@ -106,7 +108,24 @@ void test('C++ PlanModel echoes LoadSpec and returns a binary ErrorDetail traile
     clearTimeout(timeout);
     lines.close();
   });
-  const client = new HostControlServiceClient(address, credentials.createInsecure());
+  assert.equal(channelOptions['grpc.keepalive_permit_without_calls'], 0);
+  assert.equal(channelOptions['grpc.http2.max_pings_without_data'], 0);
+  // An idle HTTP/2 connection must survive more pings than gRPC's strike limit.
+  const idle = connect(`http://${address}`);
+  t.after(() => idle.destroy());
+  await once(idle, 'remoteSettings');
+  for (let i = 0; i < 5; i++) {
+    await new Promise<void>((resolve, reject) => {
+      idle.ping((error) => (error ? reject(error) : resolve()));
+    });
+  }
+  idle.close();
+
+  const client = new HostControlServiceClient(
+    address,
+    credentials.createInsecure(),
+    channelOptions,
+  );
   t.after(() => client.close());
   const plan = (loadSpec?: LoadSpec) =>
     new Promise<PlanResult>((resolve, reject) => {
@@ -127,7 +146,7 @@ void test('C++ PlanModel echoes LoadSpec and returns a binary ErrorDetail traile
   await assert.rejects(plan(), (error: ServiceError) => {
     assert.equal(error.code, status.INVALID_ARGUMENT);
     assert.equal(error.details, 'Missing LoadSpec');
-    const [trailer] = error.metadata.get('tyloi-error-bin');
+    const [trailer] = error.metadata.get(errorMetadataKey);
     assert.ok(Buffer.isBuffer(trailer));
     assert.deepEqual(ErrorDetail.decode(trailer), {
       code: ErrorCode.ERROR_CODE_INVALID_SPEC,

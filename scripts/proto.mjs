@@ -9,6 +9,7 @@ import { format, resolveConfig } from 'prettier';
 const check = process.argv.includes('--check');
 const output = check ? mkdtempSync(join(tmpdir(), 'tyloinfer-proto-')) : '.';
 const contracts = 'app/shared/contracts/generated';
+const rpc = 'app/shared/inference/rpc/generated';
 const config = await resolveConfig('package.json');
 
 // ts-proto emits lint overrides, TS namespaces and untyped enum reads even in binary-only mode.
@@ -28,6 +29,12 @@ function normalize(source, typesOnly) {
     .replace(/^( +message\.(\w+) = reader\.int32\(\)) as any;$/gm, '$1 as typeof message.$2;');
 }
 
+function emit(path, code) {
+  if (!check) writeFileSync(path, code);
+  else if (readFileSync(path, 'utf8') !== code)
+    throw new Error('Run pnpm proto:gen to update ' + path);
+}
+
 try {
   const buf = fileURLToPath(import.meta.resolve('@bufbuild/buf/bin/buf'));
   execFileSync(
@@ -41,7 +48,34 @@ try {
       stdio: 'inherit',
     },
   );
-  for (const root of [contracts, 'app/shared/inference/rpc/generated']) {
+  const transport = JSON.parse(readFileSync('protocol/transport.json', 'utf8'));
+  const banner = '// Generated from protocol/transport.json by scripts/proto.mjs. Do not edit.\n';
+  let header = banner + '#pragma once\n\nnamespace tyloi::rpc {\n';
+  let constants = banner;
+  for (const [key, value] of Object.entries(transport)) {
+    const name = key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+    const literal = JSON.stringify(value);
+    const declaration = typeof value === 'string' ? `char ${key}[]` : `int ${key}`;
+    header += `inline constexpr ${declaration} = ${literal};\n`;
+    constants += `export const ${name} = ${literal};\n`;
+  }
+  emit('csrc/transport/rpc/config.h', header + '} // namespace tyloi::rpc\n');
+  writeFileSync(
+    join(output, rpc, 'config.ts'),
+    constants +
+      `
+    export const channelOptions = {
+      'grpc.use_local_subchannel_pool': useLocalSubchannelPool,
+      'grpc.max_receive_message_length': messageLimitBytes,
+      'grpc.max_send_message_length': messageLimitBytes,
+      'grpc.keepalive_time_ms': keepaliveTimeMs,
+      'grpc.keepalive_timeout_ms': keepaliveTimeoutMs,
+      'grpc.keepalive_permit_without_calls': clientKeepalivePermitWithoutCalls,
+      'grpc.http2.max_pings_without_data': http2MaxPingsWithoutData,
+    } as const;
+  `,
+  );
+  for (const root of [contracts, rpc]) {
     const generated = join(output, root);
     const files = readdirSync(generated).sort();
     if (check) assert.deepEqual(readdirSync(root).sort(), files, 'Stale files in ' + root);
@@ -52,9 +86,7 @@ try {
         ...config,
         filepath: path,
       });
-      if (!check) writeFileSync(path, code);
-      else if (readFileSync(path, 'utf8') !== code)
-        throw new Error('Run pnpm proto:gen to update ' + path);
+      emit(path, code);
     }
   }
 } finally {

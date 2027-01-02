@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { credentials, Metadata, status, type ServiceError } from '@grpc/grpc-js';
+import { channelOptions } from '../rpc/generated/config.ts';
 import { HostControlServiceClient, HostControlServiceService } from '../rpc/generated/host.ts';
 import { gguf } from './rpc-gguf.ts';
 import { HostRpcClient } from '../rpc/client.ts';
@@ -83,11 +84,11 @@ async function startHost(
       ? (await waitForFile(endpointFile),
         JSON.parse(await readFile(endpointFile, 'utf8')) as Endpoint)
       : { endpoint: listen };
-    const client = new HostControlServiceClient(endpoint.endpoint, credentials.createInsecure(), {
-      'grpc.use_local_subchannel_pool': 1,
-      'grpc.max_receive_message_length': 64 * 1024 * 1024,
-      'grpc.max_send_message_length': 64 * 1024 * 1024,
-    });
+    const client = new HostControlServiceClient(
+      endpoint.endpoint,
+      credentials.createInsecure(),
+      channelOptions,
+    );
     await new Promise<void>((resolve, reject) => {
       client.waitForReady(deadline(10_000), (error) => {
         if (error) {
