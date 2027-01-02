@@ -2,7 +2,11 @@
 
 int main() {
     using tyloi::util::set_log_level;
-    LOG_INF("suppressed");
+    int evaluated = 0;
+    LOG_DBG("suppressed %d", ++evaluated);
+    LOG_INF("suppressed %d", ++evaluated);
+    if (evaluated != 0)
+        return 1;
     LOG_WRN("warn ");
     LOG_ERR("error ");
     set_log_level("debug");
@@ -17,7 +21,10 @@ int main() {
     LOG_WRN("suppressed");
     LOG_ERR("error ");
     set_log_level("off");
-    LOG_ERR("suppressed");
+    LOG_WRN("suppressed %d", ++evaluated);
+    LOG_ERR("suppressed %d", ++evaluated);
+    if (evaluated != 0)
+        return 1;
     set_log_level("warn");
     LOG_WRN("warn ");
     set_log_level("none");

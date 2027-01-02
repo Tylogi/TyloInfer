@@ -13,9 +13,11 @@
 #include "engine/ops/qsa.h"
 #include "engine/generation/sequence.h"
 #include "engine/generation/prefill/budget.h"
+#include "engine/util/log.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <optional>
 #include <tuple>
 #include "engine/models/qwen4/runtime_family.h"
 
@@ -149,7 +151,8 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4::Model::prefill(tyloi::models:
     const bool bulk_gdn = bulk_gr && tokens <= 9216;
     const auto projection_rows = batch_experts ? std::min<int64_t>(1024, compute_chunk) : 0;
 
-    const auto started = std::chrono::steady_clock::now();
+    const auto started =
+        util::log_enabled(util::LogLevel::debug) ? std::optional{std::chrono::steady_clock::now()} : std::nullopt;
     const auto tap_plan = target_tap_plan(model.config.variant);
     std::optional<models::TargetTaps> taps(std::in_place, tap_layers, tap_plan.streams(model.metadata.hc_mult),
                                            model.device);
@@ -393,11 +396,11 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4::Model::prefill(tyloi::models:
         co_yield tyloi::LayerEvent{tyloi::LayerEvent::Phase::end};
         capture.resume();
         ++layer;
-        if (layer % 4 == 0 || layer == int(model.layers.size())) {
+        if (started && (layer % 4 == 0 || layer == int(model.layers.size()))) {
             tyloi::models::Prefill report;
             report.phase = tyloi::models::Prefill::Phase::progress;
             report.progress = tyloi::models::Prefill::Progress{
-                model.device, tokens, compute_chunk, layer, static_cast<std::int64_t>(model.layers.size()), started};
+                model.device, tokens, compute_chunk, layer, static_cast<std::int64_t>(model.layers.size()), *started};
             capture.suspend();
             co_yield std::move(report);
             capture.resume();

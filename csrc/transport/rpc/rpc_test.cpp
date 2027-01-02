@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
 
     PlanFixture fixture;
     grpc::ServerBuilder builder;
-    // Send test pings back to back while exercising the real idle-connection policy.
+    // gRPC uses the first matching argument, so set the test interval before configure_server for back-to-back pings.
     if (argc == 2)
         builder.AddChannelArgument(GRPC_ARG_HTTP2_MIN_RECV_PING_INTERVAL_WITHOUT_DATA_MS, 0);
     rpc::configure_server(builder);

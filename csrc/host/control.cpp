@@ -62,6 +62,10 @@ Options parse(int argc, char** argv) {
         if (const auto* level = std::getenv("TYLOINFER_LOG_LEVEL"))
             result.log_level = level;
     }
+    const auto& level = result.log_level;
+    if (!level.empty() && level != "debug" && level != "info" && level != "warn" && level != "warning" &&
+        level != "error" && level != "off" && level != "none")
+        throw std::invalid_argument("Expected log level debug, info, warn, error or off");
     return result;
 }
 

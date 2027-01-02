@@ -280,6 +280,8 @@ void qwen4_draft_taps(Variant variant) {
     while (auto step = job.next()) {
         if (step.graph)
             capture.step(*step.graph);
+        require(!step.value || step.value->phase != models::Prefill::Phase::progress,
+                "Qwen4 emitted diagnostic progress at the default log level");
         if (step.value && step.value->phase == models::Prefill::Phase::complete) {
             close(step.value->raw, reference);
             completed = true;

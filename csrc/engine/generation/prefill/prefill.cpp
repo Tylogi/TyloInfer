@@ -300,6 +300,8 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
             if (!step.value)
                 continue;
             if (step.value->phase == models::Prefill::Phase::progress) {
+                if (!util::log_enabled(util::LogLevel::debug))
+                    continue;
                 if (!step.value->progress)
                     throw std::logic_error("prefill progress data is missing");
                 const auto& report = *step.value->progress;

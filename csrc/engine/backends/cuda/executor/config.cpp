@@ -59,7 +59,7 @@ void validate_parallel_config(const tyloi::weights::ParallelConfig& config, cons
 }
 
 void print_parallel_config(const char* label, const tyloi::weights::ParallelConfig& config) {
-    if (!config.enabled())
+    if (!config.enabled() || !tyloi::util::log_enabled(tyloi::util::LogLevel::debug))
         return;
     std::ostringstream line;
     line << label << " devices=";
@@ -129,11 +129,12 @@ void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& op
     TYLOINFER_CUDA_CHECK(cudaGetDeviceCount(&available));
     if (options.device.index >= available)
         throw std::invalid_argument("CUDA primary device is unavailable");
-    if (!config.dsv4_cpu_offload_layers.empty()) {
+    for (int layer : config.dsv4_cpu_offload_layers)
+        if (layer < 0)
+            throw std::runtime_error("--cpu-offload-layers must be non-negative");
+    if (!config.dsv4_cpu_offload_layers.empty() && util::log_enabled(util::LogLevel::debug)) {
         std::vector<int> ordered(config.dsv4_cpu_offload_layers.begin(), config.dsv4_cpu_offload_layers.end());
         std::sort(ordered.begin(), ordered.end());
-        if (ordered.front() < 0)
-            throw std::runtime_error("--cpu-offload-layers must be non-negative");
         std::ostringstream line;
         line << "cpu_offload_layers=";
         for (std::size_t index = 0; index < ordered.size(); ++index) {

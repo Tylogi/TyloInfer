@@ -53,6 +53,8 @@ try {
   let header = banner + '#pragma once\n\nnamespace tyloi::rpc {\n';
   let constants = banner;
   for (const [key, value] of Object.entries(transport)) {
+    if (typeof value !== 'string' && !Number.isInteger(value))
+      throw new TypeError(`Expected a string or integer for ${key} in protocol/transport.json`);
     const name = key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
     const literal = JSON.stringify(value);
     const declaration = typeof value === 'string' ? `char ${key}[]` : `int ${key}`;

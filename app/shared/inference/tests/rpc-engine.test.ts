@@ -10,6 +10,7 @@ import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { credentials } from '@grpc/grpc-js';
+import { channelOptions } from '../rpc/generated/config.ts';
 import { WorkerControlServiceClient } from '../rpc/generated/worker.ts';
 import type { RealtimeClientEvent } from '../../contracts/generated/inference.ts';
 import { HostRpcClient } from '../rpc/client.ts';
@@ -200,7 +201,11 @@ await test('ending the Worker lease drains tyloi-engine and unlinks its socket',
   ]);
   const diagnostics = text(worker.stderr);
   const exited = once(worker, 'exit', { signal: AbortSignal.timeout(20000) });
-  const client = new WorkerControlServiceClient(address, credentials.createInsecure());
+  const client = new WorkerControlServiceClient(
+    address,
+    credentials.createInsecure(),
+    channelOptions,
+  );
   t.after(async () => {
     client.close();
     if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGKILL');
