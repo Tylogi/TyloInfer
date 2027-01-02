@@ -74,39 +74,35 @@ export function VideoWithFirstFrame({
 
 type MediaPart = Exclude<MessagePart, { type: 'text' | 'document' }>;
 
+function inlineSource(part: Exclude<MediaPart, { mediaId: string }>): string {
+  if (part.type === 'image_url') return part.image_url.url;
+  if (part.type === 'video_url') return part.video_url.url;
+  return `data:audio/${part.input_audio.format};base64,${part.input_audio.data}`;
+}
+
 // Server CSP permits blob URLs for playback, but blocks data URLs for audio and video.
-function inlineMedia(part: Exclude<MediaPart, { mediaId: string }>): Blob {
-  let data: string;
-  let type: string;
-  if (part.type === 'input_audio') {
-    data = part.input_audio.data;
-    type = `audio/${part.input_audio.format}`;
-  } else {
-    const url = part.type === 'image_url' ? part.image_url.url : part.video_url.url;
-    const match = /^data:((?:image|video)\/[\w.+-]+);base64,(.+)$/.exec(url);
-    if (!match) throw new Error('Invalid inline media');
-    type = match[1]!;
-    data = match[2]!;
-  }
-  const raw = atob(data);
+function inlineMedia(source: string): Blob {
+  const match = /^data:((?:image|video|audio)\/[\w.+-]+);base64,(.+)$/.exec(source);
+  if (!match) throw new Error('Invalid inline media');
+  const raw = atob(match[2]!);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; ++i) bytes[i] = raw.charCodeAt(i);
-  return new Blob([bytes], { type });
+  return new Blob([bytes], { type: match[1] });
 }
 
 export function MediaPartView({ part }: { part: MediaPart }) {
-  const source = 'mediaId' in part ? part.mediaId : part;
-  const [loaded, setLoaded] = useState<{ source: typeof source; url: string | null }>();
+  const stored = 'mediaId' in part;
+  const source = stored ? part.mediaId : inlineSource(part);
+  const [loaded, setLoaded] = useState<{ source: string; url: string | null }>();
 
   useEffect(() => {
     const controller = new AbortController();
     let url: string | undefined;
     async function load() {
       try {
-        const blob =
-          typeof source === 'string'
-            ? await mediaApi.fetchMedia(source, controller.signal)
-            : inlineMedia(source);
+        const blob = stored
+          ? await mediaApi.fetchMedia(source, controller.signal)
+          : inlineMedia(source);
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
         setLoaded({ source, url });
@@ -121,7 +117,7 @@ export function MediaPartView({ part }: { part: MediaPart }) {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [source]);
+  }, [source, stored]);
 
   const src = loaded?.source === source ? loaded.url : undefined;
   if (src === null) {
@@ -154,34 +150,38 @@ interface DocumentPartViewProps {
   part: Extract<MessagePart, { type: 'document' }>;
 }
 
-export function DocumentPartView({ part }: DocumentPartViewProps) {
-  const [downloadState, setDownloadState] = useState<'idle' | 'loading' | 'failed'>('idle');
-  const [metadata, setMetadata] = useState<MediaRecord | null>();
+export function DocumentPartView({ part: { mediaId } }: DocumentPartViewProps) {
+  const [file, setFile] = useState<{
+    mediaId: string;
+    metadata: MediaRecord | null;
+    download: 'idle' | 'loading' | 'failed';
+  }>();
+  if (file && file.mediaId !== mediaId) setFile(undefined);
+  const metadata = file?.metadata;
+  const downloadState = file?.download ?? 'idle';
   const downloadController = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     void mediaApi
-      .getMetadata(part.mediaId, controller.signal)
-      .then((value) => {
-        if (!controller.signal.aborted) setMetadata(value);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setMetadata(null);
+      .getMetadata(mediaId, controller.signal)
+      .catch(() => null)
+      .then((metadata) => {
+        if (!controller.signal.aborted) setFile({ mediaId, metadata, download: 'idle' });
       });
     return () => {
       controller.abort();
       downloadController.current?.abort();
     };
-  }, [part.mediaId]);
+  }, [mediaId]);
 
   async function downloadDocument() {
-    if (downloadState === 'loading') return;
-    setDownloadState('loading');
+    if (!file || downloadState === 'loading') return;
+    setFile({ ...file, download: 'loading' });
     const controller = new AbortController();
     downloadController.current = controller;
     try {
-      const blob = await mediaApi.fetchMedia(part.mediaId, controller.signal);
+      const blob = await mediaApi.fetchMedia(mediaId, controller.signal);
       if (controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -194,11 +194,11 @@ export function DocumentPartView({ part }: DocumentPartViewProps) {
       window.setTimeout(() => {
         URL.revokeObjectURL(url);
       }, 1000);
-      if (!controller.signal.aborted) setDownloadState('idle');
+      if (!controller.signal.aborted) setFile({ ...file, download: 'idle' });
     } catch (error) {
       if (!controller.signal.aborted) {
         console.error('Unable to download document', error);
-        setDownloadState('failed');
+        setFile({ ...file, download: 'failed' });
       }
     } finally {
       if (downloadController.current === controller) downloadController.current = null;

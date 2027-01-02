@@ -47,7 +47,7 @@ export async function streamResponse(
     },
   );
   assertApiConnection(revision, signal);
-  onAccepted?.();
+  let accepted = false;
   let terminal = false;
   let failure: ApiError | undefined;
   await readEventStream<SessionEvent>(
@@ -100,7 +100,8 @@ export async function streamResponse(
         case 'usage':
           return;
         case 'complete':
-          if (!data.request?.state) throw new Error('Invalid completion event');
+          if (!['completed', 'failed', 'cancelled', 'interrupted'].includes(data.request?.state))
+            throw new Error('Invalid completion event');
           terminal = true;
           break;
         case 'error':
@@ -111,6 +112,11 @@ export async function streamResponse(
           break;
         default:
           throw new Error('Invalid generation event');
+      }
+      if (!accepted && event !== 'error') {
+        accepted = true;
+        onAccepted?.();
+        assertApiConnection(revision, signal);
       }
       onEvent(frame);
     },

@@ -176,7 +176,7 @@ describe('GenerationController', () => {
     expect(ctx.controller.getSnapshot()).toMatchObject({ phase: 'failed', recoveryNeeded: false });
   });
 
-  it('成功响应头和历史确认只会通知一次接受', async () => {
+  it('流事件和历史同步都确认请求时只通知一次接受', async () => {
     const ctx = setup();
     const onAccepted = vi.fn();
     ctx.stream.mockImplementationOnce((_id, _body, _onFrame, _signal, accepted) => {

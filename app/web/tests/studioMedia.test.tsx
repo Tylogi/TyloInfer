@@ -241,6 +241,68 @@ describe('test_studio_fetches_protected_message_media_and_documents（行为）'
     expect(fetchMedia).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
+    { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWI=' } },
+    { type: 'input_audio', input_audio: { data: 'YWJj', format: 'wav' } },
+  ] as const)('keeps the $type element and blob URL across history refreshes', (part) => {
+    const view = render(<MediaPartView part={part} />);
+    const element = view.container.firstElementChild;
+    expect(element).toHaveAttribute('src', 'blob:protected');
+    view.rerender(<MediaPartView part={structuredClone(part)} />);
+    expect(view.container.firstElementChild).toBe(element);
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    view.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:protected');
+  });
+
+  it('discards the previous document and its pending download when mediaId changes', async () => {
+    const next = { ...media, id: 'next', name: 'next.md', size: 12 };
+    const metadata = Promise.withResolvers<typeof next>();
+    const pending = Promise.withResolvers<Blob>();
+    vi.spyOn(mediaApi, 'getMetadata')
+      .mockResolvedValueOnce({ ...media, name: 'old.md' })
+      .mockReturnValueOnce(metadata.promise);
+    const fetchMedia = vi
+      .spyOn(mediaApi, 'fetchMedia')
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(new Blob(['new document']));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const view = render(<DocumentPartView part={{ type: 'document', mediaId: media.id }} />);
+    fireEvent.click(await screen.findByText('old.md'));
+    expect(screen.getByRole('button')).toHaveTextContent('Downloading');
+
+    view.rerender(<DocumentPartView part={{ type: 'document', mediaId: next.id }} />);
+    expect(itemAt(fetchMedia.mock.calls, 0)[1]?.aborted).toBe(true);
+    const button = screen.getByRole('button');
+    expect(button).toHaveTextContent('Loading document details');
+    expect(button).not.toHaveTextContent('old.md');
+    expect(button).toBeDisabled();
+    metadata.resolve(next);
+    await screen.findByText('next.md');
+    expect(button).toHaveTextContent('12 B');
+    expect(button).toBeEnabled();
+    pending.resolve(new Blob(['late']));
+    fireEvent.click(button);
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(itemAt(click.mock.contexts, 0)).toHaveProperty('download', next.name);
+    expect(itemAt(fetchMedia.mock.calls, 1)[0]).toBe(next.id);
+  });
+
+  it('does not revive an aborted download on a quick switch back to the same document', async () => {
+    vi.spyOn(mediaApi, 'getMetadata')
+      .mockResolvedValueOnce({ ...media, name: 'old.md' })
+      .mockReturnValue(new Promise(() => {}));
+    vi.spyOn(mediaApi, 'fetchMedia').mockReturnValue(new Promise(() => {}));
+    const original = <DocumentPartView part={{ type: 'document', mediaId: media.id }} />;
+    const view = render(original);
+    fireEvent.click(await screen.findByText('old.md'));
+    view.rerender(<DocumentPartView part={{ type: 'document', mediaId: 'next' }} />);
+    view.rerender(original);
+    expect(screen.getByRole('button')).toHaveTextContent('Loading document details');
+  });
+
   it('shows a fallback for unavailable document metadata and aborts on unmount', async () => {
     const read = vi.spyOn(mediaApi, 'getMetadata').mockRejectedValue(new Error('offline'));
     const view = render(<DocumentPartView part={{ type: 'document', mediaId: media.id }} />);

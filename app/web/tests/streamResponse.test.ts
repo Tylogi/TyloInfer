@@ -107,6 +107,16 @@ describe('native session generation', () => {
     expect(JSON.parse(init.body)).toEqual({ ...request, model: selectedModel.id });
   });
 
+  it('accepts a delta-first stream once before forwarding output', async () => {
+    respondWith([delta, completed]);
+    const receive = vi.fn();
+    const onAccepted = vi.fn();
+    await streamResponse(session.id, request, receive, new AbortController().signal, onAccepted);
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onAccepted).toHaveBeenCalledBefore(receive);
+    expect(receive).toHaveBeenNthCalledWith(1, delta);
+  });
+
   it('accepts a replayed terminal event without resubmitting', async () => {
     const replay = {
       ...completed,
@@ -117,10 +127,40 @@ describe('native session generation', () => {
     };
     respondWith([replay]);
     const receive = vi.fn();
-    await streamResponse(session.id, request, receive, new AbortController().signal);
+    const onAccepted = vi.fn();
+    await streamResponse(session.id, request, receive, new AbortController().signal, onAccepted);
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onAccepted).toHaveBeenCalledBefore(receive);
     expect(receive).toHaveBeenCalledExactlyOnceWith(replay);
     expect(fetch).toHaveBeenCalledOnce();
   });
+  it('does not accept an HTTP 200 HTML page as a generation stream', async () => {
+    const page = new Response('<html>Login</html>', { headers: { 'content-type': 'text/html' } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(page));
+    const onAccepted = vi.fn();
+    await expect(
+      streamResponse(session.id, request, vi.fn(), new AbortController().signal, onAccepted),
+    ).rejects.toThrow('invalid streaming response');
+    expect(onAccepted).not.toHaveBeenCalled();
+  });
+  it.each(['running', 'unknown'])(
+    'rejects a completion with state %s before accepting',
+    async (state) => {
+      respondWith([
+        {
+          event: 'complete',
+          data: { ...completed.data, request: { ...completed.data.request, state } },
+        },
+      ]);
+      const receive = vi.fn();
+      const onAccepted = vi.fn();
+      await expect(
+        streamResponse(session.id, request, receive, new AbortController().signal, onAccepted),
+      ).rejects.toThrow('Invalid completion event');
+      expect(onAccepted).not.toHaveBeenCalled();
+      expect(receive).not.toHaveBeenCalled();
+    },
+  );
   it('does not accept or retry an HTTP rejection', async () => {
     vi.stubGlobal(
       'fetch',
@@ -193,11 +233,21 @@ describe('native session generation', () => {
     expect(receive).toHaveBeenCalledOnce();
   });
 
-  it('preserves a native error without automatic resubmission', async () => {
+  it('preserves an immediate native error without accepting or resubmitting', async () => {
     respondWith([failure]);
-    const promise = streamResponse('session-1', request, vi.fn(), new AbortController().signal);
+    const onAccepted = vi.fn();
+    const receive = vi.fn();
+    const promise = streamResponse(
+      session.id,
+      request,
+      receive,
+      new AbortController().signal,
+      onAccepted,
+    );
     await expect(promise).rejects.toBeInstanceOf(ApiError);
     await expect(promise).rejects.toThrow('model busy');
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(receive).toHaveBeenCalledExactlyOnceWith(failure);
     expect(fetch).toHaveBeenCalledOnce();
   });
 });
