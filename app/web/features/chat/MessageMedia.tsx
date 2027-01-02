@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { mediaApi } from '../../api/media';
-import type { ContentPart } from '@contracts/api';
+import type { MediaRecord } from '@contracts/api';
+import type { MessagePart } from '@contracts/api/protocol';
 import { formatNumber } from '@contracts/format/numbers';
 
 interface VideoWithFirstFrameProps {
@@ -71,47 +72,59 @@ export function VideoWithFirstFrame({
   );
 }
 
-interface MediaPartViewProps {
-  part: Extract<ContentPart, { media: unknown }>;
+type MediaPart = Exclude<MessagePart, { type: 'text' | 'document' }>;
+
+// Server CSP permits blob URLs for playback, but blocks data URLs for audio and video.
+function inlineMedia(part: Exclude<MediaPart, { mediaId: string }>): Blob {
+  let data: string;
+  let type: string;
+  if (part.type === 'input_audio') {
+    data = part.input_audio.data;
+    type = `audio/${part.input_audio.format}`;
+  } else {
+    const url = part.type === 'image_url' ? part.image_url.url : part.video_url.url;
+    const match = /^data:((?:image|video)\/[\w.+-]+);base64,(.+)$/.exec(url);
+    if (!match) throw new Error('Invalid inline media');
+    type = match[1]!;
+    data = match[2]!;
+  }
+  const raw = atob(data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; ++i) bytes[i] = raw.charCodeAt(i);
+  return new Blob([bytes], { type });
 }
 
-export function MediaPartView({ part }: MediaPartViewProps) {
-  return <MediaContent key={part.media.id} part={part} />;
-}
-function MediaContent({ part }: MediaPartViewProps) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+export function MediaPartView({ part }: { part: MediaPart }) {
+  const source = 'mediaId' in part ? part.mediaId : part;
+  const [loaded, setLoaded] = useState<{ source: typeof source; url: string | null }>();
 
   useEffect(() => {
     const controller = new AbortController();
-    let objectUrl: string | null = null;
-    const load = async () => {
-      if (!part.media.inline) return mediaApi.fetchMedia(part.media.id, controller.signal);
-      const raw = atob(part.media.inline.data);
-      const bytes = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; ++i) bytes[i] = raw.charCodeAt(i);
-      return new Blob([bytes], { type: part.media.mime_type });
-    };
-    void load()
-      .then((blob) => {
+    let url: string | undefined;
+    async function load() {
+      try {
+        const blob =
+          typeof source === 'string'
+            ? await mediaApi.fetchMedia(source, controller.signal)
+            : inlineMedia(source);
         if (controller.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob);
-        setLoadFailed(false);
-        setSrc(objectUrl);
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          console.error('Unable to load message media', error);
-          setLoadFailed(true);
-        }
-      });
+        url = URL.createObjectURL(blob);
+        setLoaded({ source, url });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        console.error('Unable to load message media', error);
+        setLoaded({ source, url: null });
+      }
+    }
+    void load();
     return () => {
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (url) URL.revokeObjectURL(url);
     };
-  }, [part.media.id, part.media.inline, part.media.inline?.data, part.media.mime_type]);
+  }, [source]);
 
-  if (loadFailed) {
+  const src = loaded?.source === source ? loaded.url : undefined;
+  if (src === null) {
     return (
       <span className="message-media-status" role="alert">
         Unable to load attachment
@@ -124,10 +137,10 @@ function MediaContent({ part }: MediaPartViewProps) {
         Loading attachment…
       </span>
     );
-  if (part.type === 'image') {
+  if (part.type === 'image' || part.type === 'image_url') {
     return <img alt="Attachment" className="message-media media-image" loading="lazy" src={src} />;
   }
-  if (part.type === 'video') {
+  if (part.type === 'video' || part.type === 'video_url') {
     return <VideoWithFirstFrame className="message-media media-video" controls src={src} />;
   }
   return (
@@ -138,21 +151,42 @@ function MediaContent({ part }: MediaPartViewProps) {
 }
 
 interface DocumentPartViewProps {
-  part: Extract<ContentPart, { type: 'document' }>;
+  part: Extract<MessagePart, { type: 'document' }>;
 }
 
 export function DocumentPartView({ part }: DocumentPartViewProps) {
   const [downloadState, setDownloadState] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const [metadata, setMetadata] = useState<MediaRecord | null>();
+  const downloadController = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void mediaApi
+      .getMetadata(part.mediaId, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setMetadata(value);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setMetadata(null);
+      });
+    return () => {
+      controller.abort();
+      downloadController.current?.abort();
+    };
+  }, [part.mediaId]);
 
   async function downloadDocument() {
     if (downloadState === 'loading') return;
     setDownloadState('loading');
+    const controller = new AbortController();
+    downloadController.current = controller;
     try {
-      const blob = await mediaApi.fetchMedia(part.media.id);
+      const blob = await mediaApi.fetchMedia(part.mediaId, controller.signal);
+      if (controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = part.name;
+      anchor.download = metadata?.name ?? 'document';
       anchor.hidden = true;
       document.body.appendChild(anchor);
       anchor.click();
@@ -160,10 +194,14 @@ export function DocumentPartView({ part }: DocumentPartViewProps) {
       window.setTimeout(() => {
         URL.revokeObjectURL(url);
       }, 1000);
-      setDownloadState('idle');
+      if (!controller.signal.aborted) setDownloadState('idle');
     } catch (error) {
-      console.error('Unable to download document', error);
-      setDownloadState('failed');
+      if (!controller.signal.aborted) {
+        console.error('Unable to download document', error);
+        setDownloadState('failed');
+      }
+    } finally {
+      if (downloadController.current === controller) downloadController.current = null;
     }
   }
 
@@ -172,17 +210,21 @@ export function DocumentPartView({ part }: DocumentPartViewProps) {
       ? 'Downloading…'
       : downloadState === 'failed'
         ? 'Download failed — click to retry'
-        : `${formatNumber(part.media.byte_size)} B`;
+        : metadata
+          ? `${formatNumber(metadata.size)} B`
+          : metadata === null
+            ? 'Document details unavailable'
+            : 'Loading document details…';
   return (
     <button
       className="message-document"
-      disabled={downloadState === 'loading'}
+      disabled={downloadState === 'loading' || metadata === undefined}
       onClick={() => void downloadDocument()}
       type="button"
     >
       <span>DOC</span>
       <div>
-        <strong>{part.name}</strong>
+        <strong>{metadata?.name ?? 'Document'}</strong>
         <small>{detail}</small>
       </div>
     </button>

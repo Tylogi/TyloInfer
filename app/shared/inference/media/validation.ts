@@ -32,7 +32,11 @@ export function inlineData(part: MessagePart): string {
     return data;
   }
   const image = part.type === 'image_url';
-  const url = image ? part.image_url?.url : part.video_url?.url;
+  const url = image
+    ? part.image_url?.url
+    : part.type === 'video_url'
+      ? part.video_url?.url
+      : undefined;
   const match = /^data:(image|video)\/[\w.+-]+;base64,([A-Za-z0-9+/]+={0,2})$/.exec(url ?? '');
   if (!match || match[1] !== (image ? 'image' : 'video') || match[2]!.length % 4)
     throw new ServerError(
@@ -63,7 +67,7 @@ export function validateMediaInput(
         const data = inlineData(part);
         bytes += (data.length / 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
       } else {
-        if (!part.mediaId || !media)
+        if (!('mediaId' in part) || !part.mediaId || !media)
           throw new ServerError(400, 'invalid_media_id', 'Media requires a stored media reference');
         const record = media.get(part.mediaId);
         if (storedKind(record.mimeType) !== kind)

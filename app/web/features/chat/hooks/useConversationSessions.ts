@@ -12,17 +12,16 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
   const sessions = useConversationStore((state) => state.sessions);
   const activeId = useConversationStore((state) => state.activeId);
   const messages = useConversationStore((state) => state.messages);
-  const responses = useConversationStore((state) => state.responses);
+  const requests = useConversationStore((state) => state.requests);
   const historyLoadedId = useConversationStore((state) => state.historyLoadedId);
   const setSessions = useConversationStore((state) => state.setSessions);
   const setActiveId = useConversationStore((state) => state.setActiveId);
   const setMessages = useConversationStore((state) => state.setMessages);
-  const setResponses = useConversationStore((state) => state.setResponses);
+  const setRequests = useConversationStore((state) => state.setRequests);
   const [transitionState, setTransitionState] = useState({
     revision: connectionRevision,
     value: false,
   });
-  const [importRevision, setImportRevision] = useState(0);
   const [errorState, setErrorState] = useState<{
     revision: number;
     value: string | null;
@@ -57,16 +56,6 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
       (instance) => instance.model === selectedModel && ['ready', 'busy'].includes(instance.state),
     );
   useEffect(() => {
-    const refresh = () => {
-      setImportRevision((current) => current + 1);
-    };
-    window.addEventListener('mfq:sessions-imported', refresh);
-    return () => {
-      window.removeEventListener('mfq:sessions-imported', refresh);
-    };
-  }, []);
-
-  useEffect(() => {
     const request = ++version.current;
     const store = useConversationStore.getState();
     store.reset();
@@ -75,11 +64,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     void sessionsApi
       .listSessions()
       .then((next) => {
-        if (
-          request !== version.current ||
-          !useConversationStore.getState().loadSessions(epoch, next)
-        )
-          return;
+        if (request === version.current) store.loadSessions(epoch, next);
       })
       .catch((cause) => {
         if (request === version.current) setError(errorMessage(cause));
@@ -87,7 +72,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     return () => {
       invalidate();
     };
-  }, [ready, enabled, connectionRevision, importRevision, invalidate, setError, setTransitioning]);
+  }, [ready, enabled, connectionRevision, invalidate, setError]);
 
   useEffect(() => {
     if (!activeId) return;
@@ -96,11 +81,13 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     const epoch = store.epoch;
     store.beginHistory(activeId);
     const controller = new AbortController();
-    const history = sessionsApi.listMessages(activeId, controller.signal);
-    void Promise.all([history, sessionsApi.listResponses(activeId, controller.signal, history)])
-      .then(([nextMessages, nextResponses]) => {
+    void Promise.all([
+      sessionsApi.listMessages(activeId, controller.signal),
+      sessionsApi.listRequests(activeId, controller.signal),
+    ])
+      .then(([nextMessages, nextRequests]) => {
         if (controller.signal.aborted) return;
-        useConversationStore.getState().applyHistory(epoch, activeId, nextMessages, nextResponses);
+        useConversationStore.getState().applyHistory(epoch, activeId, nextMessages, nextRequests);
       })
       .catch((cause) => {
         if (
@@ -267,8 +254,8 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     isActiveSession,
     messages,
     setMessages,
-    responses,
-    setResponses,
+    requests,
+    setRequests,
     transitioning,
     error,
     setError,

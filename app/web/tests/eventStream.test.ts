@@ -20,11 +20,14 @@ describe('SSE 传输', () => {
   it('UTF-8 多字节文本与 CRLF 跨块时只派发完整事件', async () => {
     const events: unknown[] = [];
     const response = eventResponse(
-      ': heartbeat\r\nid: 1\r\ndata: {"text":"中文🙂"}\r\n\r\ndata: {"done":true}\r\n\r\n',
+      ': heartbeat\r\nevent: delta\r\nid: 1\r\ndata: {"text":"中文🙂"}\r\n\r\ndata: {"done":true}\r\n\r\n',
       true,
     );
     await readEventStream(response, (event) => events.push(event));
-    expect(events).toEqual([{ text: '中文🙂' }, { done: true }]);
+    expect(events).toEqual([
+      { event: 'delta', data: { text: '中文🙂' } },
+      { event: 'message', data: { done: true } },
+    ]);
     expect(response.body?.locked).toBe(false);
   });
 
@@ -34,7 +37,7 @@ describe('SSE 传输', () => {
       eventResponse('event: message\ndata: {"text":\ndata: "hello"}\n\n'),
       onEvent,
     );
-    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ text: 'hello' });
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ event: 'message', data: { text: 'hello' } });
   });
 
   it.each(['data: {"text":"unfinished"}', 'data: {"text":"unfinished"}\n'])(
@@ -91,7 +94,7 @@ describe('SSE 传输', () => {
         abort.signal,
       ),
     ).rejects.toThrow('subscription ended');
-    expect(events).toEqual([{ sequence: 1 }]);
+    expect(events).toEqual([{ event: 'message', data: { sequence: 1 } }]);
     expect(response.body?.locked).toBe(false);
   });
 

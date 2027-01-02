@@ -8,13 +8,6 @@ export interface ApiErrorBody {
   };
 }
 
-export interface RealtimeFrame {
-  session_id: string;
-  sequence: number;
-  timestamp: string;
-  payload: Record<string, unknown> & { type: string };
-}
-
 export type JsonValue =
   null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
@@ -24,14 +17,15 @@ export interface ToolCall {
   function: { name: string; arguments: string };
 }
 
-export interface MessagePart {
-  type: string;
-  text?: string;
-  mediaId?: string;
-  image_url?: { url: string; detail?: string };
-  input_audio?: { data: string; format: string };
-  video_url?: { url: string };
-}
+export type MessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mediaId: string }
+  | { type: 'video'; mediaId: string }
+  | { type: 'audio'; mediaId: string }
+  | { type: 'document'; mediaId: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
+  | { type: 'video_url'; video_url: { url: string } }
+  | { type: 'input_audio'; input_audio: { data: string; format: string } };
 
 export interface Message {
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';

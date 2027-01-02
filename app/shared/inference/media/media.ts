@@ -5,17 +5,10 @@ import { basename, join } from 'node:path';
 import type { Database } from '../db/database.ts';
 import { ServerError } from '../errors.ts';
 import type { Message } from '../types.ts';
+import type { MediaRecord } from '../../contracts/api/media.ts';
 import { Documents, type DocumentRecord } from './documents.ts';
 
 export const MAX_MEDIA_BYTES = 512 * 1024 * 1024;
-
-export interface MediaRecord {
-  id: string;
-  name: string;
-  mimeType: string;
-  size: number;
-  createdAt: string;
-}
 
 interface MediaRow {
   id: string;
@@ -267,7 +260,7 @@ export class Media {
     for (const message of messages) {
       if (!Array.isArray(message.content)) continue;
       for (const part of message.content)
-        if (part.mediaId !== undefined) {
+        if ('mediaId' in part) {
           this.path(part.mediaId);
           ids.add(part.mediaId);
         }

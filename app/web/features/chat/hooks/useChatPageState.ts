@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { sessionMode } from '../../../api/sessions';
 import { useChat } from '../ChatProvider';
-import { useConversationSelector } from '../state/conversationStore';
+import { useConversationStore } from '../state/conversationStore';
 import { useChatAutoScroll } from './useChatAutoScroll';
 import type { EditDraft } from '../SavedMessageList';
 
 export function useChatPageState() {
   const chat = useChat();
   const navigate = useNavigate();
-  const activeId = useConversationSelector((state) => state.activeId);
-  const active = useConversationSelector(
+  const activeId = useConversationStore((state) => state.activeId);
+  const active = useConversationStore(
     (state) => state.sessions.find((session) => session.id === state.activeId) ?? null,
   );
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
@@ -34,16 +35,6 @@ export function useChatPageState() {
     };
   }, []);
 
-  async function saveCurrentEdit(message: Parameters<typeof chat.messageActions.saveEdit>[0]) {
-    const draft = editDraft;
-    if (!draft || draft.messageId !== message.id) return;
-    await chat.messageActions.saveEdit(message, draft.text, () => {
-      setEditDraft((current) =>
-        current?.messageId === draft.messageId && current.text === draft.text ? null : current,
-      );
-    });
-  }
-
   function selectSession(id: string) {
     if (chat.busy) return;
     chat.conversation.selectSession(id);
@@ -51,7 +42,7 @@ export function useChatPageState() {
   }
 
   async function createSession() {
-    await chat.conversation.createSession(active?.mode);
+    await chat.conversation.createSession(sessionMode(active));
     if (window.matchMedia('(max-width: 680px)').matches) setChatSessionsOpen(false);
   }
 
@@ -69,7 +60,6 @@ export function useChatPageState() {
     active,
     editDraft,
     setEditDraft,
-    saveCurrentEdit,
     chatSessionsOpen,
     setChatSessionsOpen,
     scroll,

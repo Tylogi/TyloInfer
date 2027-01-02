@@ -1,13 +1,13 @@
 import { useSettings } from '../../settings/SettingsProvider';
 import { Icon } from '@ui/primitives/display';
-import { useConversationSelector } from '../state/conversationStore';
+import { useConversationStore } from '../state/conversationStore';
 import type { ChatPageProps } from '../hooks/useChatPageState';
 import { useEffect, useRef, useState } from 'react';
 import { CaretRightIcon, XIcon } from '@phosphor-icons/react';
 
 export function ChatSessionSidebar({ page }: ChatPageProps) {
   const { tr } = useSettings();
-  const sessions = useConversationSelector((state) => state.sessions);
+  const sessions = useConversationStore((state) => state.sessions);
   const { activeId, chatSessionsOpen, setChatSessionsOpen, selectSession, createSession, chat } =
     page;
   const { busy, conversation, deleteConversation, deleteAllConversations } = chat;
@@ -151,7 +151,7 @@ export function ChatSessionSidebar({ page }: ChatPageProps) {
                     className="chat-session-action-button"
                     disabled={blocked}
                     onClick={() => {
-                      setTitle(session.title || '');
+                      setTitle(session.title);
                       setEditingId(session.id);
                     }}
                     title={tr('重命名对话', 'Rename chat')}

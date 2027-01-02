@@ -5,7 +5,8 @@ import { useSettings } from '../../settings/SettingsProvider';
 import { modeTemplateSettings, type GenerationSettings } from '../../settings/configuration';
 import { DOCUMENT_ACCEPT } from '../attachments';
 import { runtimeModelNames } from '@ui/features/runtime/modelSelection';
-import type { Message, SessionMode, SamplingParams } from '@contracts/api';
+import type { GenerationOptions } from '@contracts/api/protocol';
+import type { SessionMode, StoredMessage } from '@contracts/api';
 import type { PendingAttachment } from '../attachments';
 import { useJobStore } from '../../../stores/jobStore';
 
@@ -38,7 +39,7 @@ export function useChatInference(mode: SessionMode) {
       ? 'none'
       : reasoningValues.includes(effectiveSettings.reasoningEffort)
         ? effectiveSettings.reasoningEffort
-        : thinking?.default_level || null;
+        : thinking?.default_level || undefined;
   const capabilities =
     runtimeContext.capabilities?.model === model ? runtimeContext.capabilities : null;
   const visionSupported = Boolean(
@@ -47,13 +48,14 @@ export function useChatInference(mode: SessionMode) {
   );
   const visionAvailable = Boolean(capabilities?.vision_available || visionSupported);
   const mediaCombinationError = useCallback(
-    (history: Message[], pending: PendingAttachment[]): string | undefined => {
+    (history: StoredMessage[], pending: PendingAttachment[]): string | undefined => {
       const counts = { images: 0, videos: 0, audio: 0, documents: 0 };
       for (const message of history) {
-        for (const part of message.parts) {
-          if (part.type === 'image') counts.images++;
-          else if (part.type === 'video') counts.videos++;
-          else if (part.type === 'audio' || part.type === 'generated_audio') counts.audio++;
+        if (!Array.isArray(message.content)) continue;
+        for (const part of message.content) {
+          if (part.type === 'image' || part.type === 'image_url') counts.images++;
+          else if (part.type === 'video' || part.type === 'video_url') counts.videos++;
+          else if (part.type === 'audio' || part.type === 'input_audio') counts.audio++;
           else if (part.type === 'document') counts.documents++;
         }
       }
@@ -87,19 +89,23 @@ export function useChatInference(mode: SessionMode) {
   ]
     .filter(Boolean)
     .join(',');
-  const sampling: SamplingParams = useMemo(
+  const options: GenerationOptions = useMemo(
     () => ({
-      max_tokens: effectiveSettings.maxTokens,
+      maxTokens: effectiveSettings.maxTokens,
       temperature: effectiveSettings.temperature,
-      top_k: effectiveSettings.topK,
-      top_p: effectiveSettings.topP,
-      presence_penalty: effectiveSettings.presencePenalty,
-      frequency_penalty: effectiveSettings.frequencyPenalty,
-      repetition_penalty: effectiveSettings.repetitionPenalty,
-      seed: effectiveSettings.seed,
-      enable_vision: effectiveSettings.enableVision,
-      enable_mtp: mtpSupported && mtpAvailable && effectiveSettings.enableMtp,
-      reasoning_effort: reasoningEffort,
+      topK: effectiveSettings.topK,
+      topP: effectiveSettings.topP,
+      presencePenalty: effectiveSettings.presencePenalty,
+      frequencyPenalty: effectiveSettings.frequencyPenalty,
+      repetitionPenalty: effectiveSettings.repetitionPenalty,
+      seed: effectiveSettings.seed ?? undefined,
+      enableVision: effectiveSettings.enableVision,
+      enableMtp: mtpSupported && mtpAvailable && effectiveSettings.enableMtp,
+      reasoningEffort,
+      systemPrompt: effectiveSettings.systemPrompt.trim() || undefined,
+      includeReasoningHistory: !effectiveSettings.excludeReasoning,
+      tools: [],
+      toolChoice: 'none',
     }),
     [effectiveSettings, reasoningEffort, mtpSupported, mtpAvailable],
   );
@@ -124,7 +130,7 @@ export function useChatInference(mode: SessionMode) {
       ...runtimeContext,
       capabilities,
       effectiveSettings,
-      sampling,
+      options,
       reasoningValues,
       visionSupported,
       visionAvailable,
@@ -142,7 +148,7 @@ export function useChatInference(mode: SessionMode) {
       runtimeContext,
       capabilities,
       effectiveSettings,
-      sampling,
+      options,
       reasoningValues,
       visionSupported,
       visionAvailable,

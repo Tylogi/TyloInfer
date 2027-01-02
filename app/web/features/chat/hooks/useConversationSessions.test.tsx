@@ -3,7 +3,7 @@ import { itemAt } from '../../../tests/itemAt.ts';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { sessionsApi } from '../../../api/sessions';
-import type { Session, Message, RuntimeInstance } from '@contracts/api';
+import type { SessionSummary, StoredMessage, RuntimeInstance } from '@contracts/api';
 import { useConversationStore } from '../state/conversationStore';
 import { useDraftStore } from '../state/draftStore';
 import { useConversationSessions } from './useConversationSessions';
@@ -17,7 +17,15 @@ const runtime = vi.hoisted(() => ({
   instances: [] as RuntimeInstance[],
 }));
 vi.mock('../../../app/RuntimeProvider', () => ({ useRuntime: () => runtime }));
-const first = { id: 'a', model: 'model-a', title: 'A', mode: 'text', revision: 0 } as Session;
+const first: SessionSummary = {
+  id: 'a',
+  metadata: { model: 'model-a', mode: 'text' },
+  title: 'A',
+  revision: 0,
+  createdAt: '',
+  updatedAt: '',
+  archived: false,
+};
 const second = { ...first, id: 'b', title: 'B' };
 
 beforeEach(() => {
@@ -31,11 +39,11 @@ beforeEach(() => {
   runtime.setSelectedModel.mockClear();
   vi.spyOn(sessionsApi, 'listSessions').mockResolvedValue([first, second]);
   vi.spyOn(sessionsApi, 'listMessages').mockResolvedValue([]);
-  vi.spyOn(sessionsApi, 'listResponses').mockResolvedValue([]);
+  vi.spyOn(sessionsApi, 'listRequests').mockResolvedValue([]);
   vi.spyOn(sessionsApi, 'forkSession').mockResolvedValue({
     ...first,
     id: 'fork',
-    model: 'model-b',
+    metadata: { model: 'model-b' },
   });
   vi.spyOn(sessionsApi, 'deleteSession').mockResolvedValue(undefined);
   vi.spyOn(sessionsApi, 'updateSession').mockImplementation(async (id, update) => {
@@ -45,7 +53,7 @@ beforeEach(() => {
 });
 
 it('连接版本变化后丢弃旧列表请求并加载新连接的会话', async () => {
-  let resolveOld!: (sessions: Session[]) => void;
+  let resolveOld!: (sessions: SessionSummary[]) => void;
   vi.mocked(sessionsApi.listSessions)
     .mockImplementationOnce(
       () =>
@@ -70,7 +78,7 @@ it('连接版本变化后丢弃旧列表请求并加载新连接的会话', asyn
 });
 
 it('创建会话期间连接重置不会将旧创建结果写入新列表', async () => {
-  let resolveCreate!: (session: Session) => void;
+  let resolveCreate!: (session: SessionSummary) => void;
   vi.spyOn(sessionsApi, 'createSession').mockImplementationOnce(
     () =>
       new Promise((resolve) => {
@@ -112,15 +120,13 @@ it('未访问聊天不请求会话，访问后等待历史就绪才启用输入'
 });
 
 it('切换会话后迟到的旧历史不能覆盖当前消息', async () => {
-  let resolveOld!: (messages: Message[]) => void;
+  let resolveOld!: (messages: StoredMessage[]) => void;
   vi.mocked(sessionsApi.listMessages).mockImplementation((id) =>
     id === 'a'
       ? new Promise((resolve) => {
           resolveOld = resolve;
         })
-      : Promise.resolve([
-          { id: 'b-message', role: 'user', parts: [], parent_id: null, created_at: '' },
-        ]),
+      : Promise.resolve([{ id: 'b-message', role: 'user', content: [], createdAt: '' }]),
   );
   const { result } = renderHook(() => useConversationSessions(true, false));
   await waitFor(() => {
@@ -133,7 +139,7 @@ it('切换会话后迟到的旧历史不能覆盖当前消息', async () => {
     expect(result.current.messages[0]?.id).toBe('b-message');
   });
   act(() => {
-    resolveOld([{ id: 'a-message', role: 'user', parts: [], parent_id: null, created_at: '' }]);
+    resolveOld([{ id: 'a-message', role: 'user', content: [], createdAt: '' }]);
   });
   expect(result.current.activeId).toBe('b');
   expect(result.current.messages[0]?.id).toBe('b-message');
@@ -171,15 +177,14 @@ it('模型只在已载入实例里，也能切换并用于会话，无需资产�
 it('没有加载模型也能创建无模型会话并读取旧会话，不修改模型选择', async () => {
   runtime.selectedModel = '';
   runtime.models = [];
-  const created = { ...first, id: 'unbound', model: '' };
+  const created = { ...first, id: 'unbound', metadata: {} };
   vi.spyOn(sessionsApi, 'createSession').mockResolvedValueOnce(created);
   const message = {
     id: 'old-message',
     role: 'user',
-    parts: [],
-    parent_id: null,
-    created_at: '',
-  } as Message;
+    content: [],
+    createdAt: '',
+  } satisfies StoredMessage;
   vi.mocked(sessionsApi.listMessages).mockResolvedValue([message]);
   const { result } = renderHook(() => useConversationSessions(true, false));
   await waitFor(() => {
@@ -203,14 +208,13 @@ it('没有加载模型也能创建无模型会话并读取旧会话，不修改�
 });
 
 it('打开模型已卸载的旧会话后，运行时模型回退不复制或切走历史', async () => {
-  const old = { ...second, model: 'unloaded-model', title: null };
+  const old = { ...second, metadata: { model: 'unloaded-model' }, title: '' };
   const message = {
     id: 'old-message',
     role: 'user',
-    parts: [],
-    parent_id: null,
-    created_at: '',
-  } as Message;
+    content: [],
+    createdAt: '',
+  } satisfies StoredMessage;
   vi.mocked(sessionsApi.listSessions).mockResolvedValue([first, old]);
   vi.mocked(sessionsApi.listMessages).mockResolvedValue([message]);
   useDraftStore.getState().setDraft(old.id, 'keep draft');
@@ -327,7 +331,7 @@ it('删除全部会话后清除历史和对应草稿，不新建空会话', asyn
   expect(result.current.sessions).toEqual([]);
   expect(result.current.activeId).toBeNull();
   expect(result.current.messages).toEqual([]);
-  expect(result.current.responses).toEqual({});
+  expect(result.current.requests).toEqual({});
   expect(useDraftStore.getState().drafts).toEqual({ unrelated: 'keep' });
   expect(create).not.toHaveBeenCalled();
 });
@@ -429,10 +433,9 @@ it('重命名沿用同一会话和历史并保存服务器返回的版本', asyn
   const message = {
     id: 'message-a',
     role: 'user',
-    parts: [],
-    parent_id: null,
-    created_at: '',
-  } as Message;
+    content: [],
+    createdAt: '',
+  } satisfies StoredMessage;
   vi.mocked(sessionsApi.listMessages).mockResolvedValue([message]);
   vi.mocked(sessionsApi.updateSession).mockResolvedValueOnce({
     ...first,
@@ -487,7 +490,7 @@ it('生成期间不删除全部或重命名', async () => {
 });
 
 it('连接变化后不回写旧重命名结果', async () => {
-  let resolveRename!: (session: Session) => void;
+  let resolveRename!: (session: SessionSummary) => void;
   vi.mocked(sessionsApi.updateSession).mockImplementationOnce(
     () =>
       new Promise((resolve) => {

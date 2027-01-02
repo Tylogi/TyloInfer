@@ -1,14 +1,16 @@
 import type { Page, Request } from '@playwright/test';
 import { isRecord } from '../../shared/contracts/api/protocol.ts';
+import type { GenerationRecord } from '@contracts/api';
 import type { ModelSummary } from '@contracts/api/native';
 import type { ModelDescription } from '../../shared/contracts/api/native.ts';
 
 const createdAt = '2026-09-23T00:00:00Z';
 const model = 'Studio Test Model';
-const session = {
+const initialSession = {
   id: 'session-1',
   revision: 0,
   title: 'Regression conversation',
+  archived: false,
   createdAt,
   updatedAt: createdAt,
   metadata: { model, mode: 'text' },
@@ -121,11 +123,6 @@ export function postData(request: Request): Record<string, unknown> {
   return isRecord(parsed) ? parsed : {};
 }
 
-function arrayField(value: Record<string, unknown>, key: string): unknown[] {
-  const field = value[key];
-  return Array.isArray(field) ? field : [];
-}
-
 export async function mockStudioServer(page: Page, options: MockOptions = {}) {
   const state = {
     writes: [] as { path: string; body: Record<string, unknown> }[],
@@ -147,9 +144,9 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
     cacheDirectory: null,
     effectiveCacheDirectory: '/data/prefix-cache',
   };
-  let messages: unknown[] = [];
-  let requests: unknown[] = [];
-  let releasePending: (() => void) | undefined;
+  let session = initialSession;
+  const messages: unknown[] = [];
+  const requests: GenerationRecord[] = [];
   await page.addInitScript(
     ({ language, theme, preserveSettings }) => {
       if (preserveSettings && localStorage.getItem('tyloinfer.studio.generation.v1')) return;
@@ -294,49 +291,70 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
       });
     }
     if (path === '/api/sessions') return json(method === 'GET' ? { sessions: [session] } : session);
-    if (path === '/api/sessions/session-1')
-      return json({ ...session, revision: state.submissions });
+    if (path === '/api/sessions/session-1') return json(session);
     if (path === '/api/sessions/session-1/messages') return json({ messages });
     if (path === '/api/sessions/session-1/requests') return json({ requests });
     if (path.startsWith('/api/sessions/session-1/requests/') && path.endsWith('/cancel')) {
+      const request = requests.find((item) => item.requestId === path.split('/').at(-2));
+      if (!request) throw new Error('Unknown request to cancel');
       state.cancellations++;
-      releasePending?.();
-      return json({ state: 'cancelled', requestId: path.split('/').at(-2), outputMessageIds: [] });
+      request.state = 'cancelled';
+      request.error = 'Generation was cancelled.';
+      state.releaseResponse();
+      return json(request);
     }
     if (path === '/api/sessions/session-1/generate' && method === 'POST') {
+      const { requestId, model, expectedRevision, messages: inputs } = postData(req);
+      if (
+        typeof requestId !== 'string' ||
+        typeof model !== 'string' ||
+        expectedRevision !== session.revision ||
+        !Array.isArray(inputs) ||
+        !isRecord(inputs[0])
+      )
+        throw new Error('Invalid session generation request');
       state.submissions++;
-      const body = postData(req);
-      const requestId = typeof body.requestId === 'string' ? body.requestId : '';
-      const inputs = arrayField(body, 'messages');
+      const questionId = 'question-' + state.submissions;
+      messages.push({ ...inputs[0], id: questionId, createdAt });
+      const request: GenerationRecord = {
+        requestId,
+        model,
+        createdAt,
+        inputMessageIds: [questionId],
+        state: 'running',
+        outputMessageIds: [],
+      };
+      requests.push(request);
+      session = { ...session, revision: session.revision + 1 };
+      const events: { event: string; data: unknown }[] = [
+        { event: 'accepted', data: { requestId, session } },
+      ];
       if (options.waitForCancel)
         await new Promise<void>((resolve) => {
-          releasePending = resolve;
           state.releaseResponse = resolve;
         });
-      const cancelled = state.cancellations > 0;
-      const id = 'answer-' + state.submissions;
-      const content = 'A streamed answer with **formatted content**.';
-      messages = cancelled
-        ? []
-        : [
-            {
-              ...(isRecord(inputs[0]) ? inputs[0] : {}),
-              id: 'question-' + state.submissions,
-              createdAt,
-            },
-            { role: 'assistant', id, content, createdAt },
-          ];
-      const request = {
-        requestId,
-        createdAt,
-        state: cancelled ? 'cancelled' : 'completed',
-        outputMessageIds: cancelled ? [] : [id],
-      };
-      requests = [request];
-      const events = [...(cancelled ? [] : [{ delta: { content } }]), { request }];
+      if (request.state === 'cancelled') {
+        events.push({
+          event: 'error',
+          data: { error: { code: 'generation_cancelled', message: request.error } },
+        });
+      } else {
+        const id = 'answer-' + state.submissions;
+        const content = 'A streamed answer with **formatted content**.';
+        messages.push({ role: 'assistant', id, content, createdAt });
+        request.state = 'completed';
+        request.outputMessageIds.push(id);
+        session = { ...session, revision: session.revision + 1 };
+        events.push(
+          { event: 'delta', data: { event: 'delta', delta: { content } } },
+          { event: 'complete', data: { request, session, messages } },
+        );
+      }
       return route.fulfill({
         contentType: 'text/event-stream',
-        body: events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''),
+        body: events
+          .map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+          .join(''),
       });
     }
     for (const key of [

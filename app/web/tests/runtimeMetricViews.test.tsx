@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { OverviewPage } from '../features/runtime/OverviewPage';
 import { SavedMessageList } from '../features/chat/SavedMessageList';
 import { TooltipProvider } from '@ui/primitives/Tooltip';
-import type { Message, ResponseResource, ResponsePerformance } from '@contracts/api';
+import type { GenerationRecord, ResponsePerformance, StoredMessage } from '@contracts/api';
 
 const performance: ResponsePerformance = {
   ttft_ms: 200,
@@ -90,29 +90,45 @@ it('概览预填充卡片展示累计统计，而非最后请求的 TTFT 或媒�
 });
 
 it('历史响应使用同一预填充速度，并单独显示媒体准备耗时', () => {
-  const message: Message = {
+  const message: StoredMessage = {
     id: 'answer',
     role: 'assistant',
-    parts: [],
-    parent_id: null,
-    created_at: '2026-09-24T00:00:00Z',
+    content: null,
+    tool_calls: [
+      {
+        id: 'lookup',
+        type: 'function',
+        function: { name: 'get', arguments: '{"id":9007199254740993}' },
+      },
+    ],
+    createdAt: '2026-09-24T00:00:00Z',
   };
-  const response: ResponseResource = {
-    id: 'response-a',
-    request_id: 'request-a',
-    session_id: 'session-a',
-    status: 'completed',
-    output: [],
-    created_at: message.created_at,
-    performance,
-    usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 },
+  const request: GenerationRecord = {
+    requestId: 'request-a',
+    model: 'model-a',
+    state: 'completed',
+    inputMessageIds: [],
+    outputMessageIds: [message.id],
+    createdAt: message.createdAt,
+    metrics: {
+      ...performance,
+      usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 },
+    },
   };
   render(
     <TooltipProvider>
       <SavedMessageList
-        messages={[message]}
-        responses={{ answer: response }}
-        busy={false}
+        messages={[
+          message,
+          {
+            id: 'result',
+            role: 'tool',
+            tool_call_id: 'lookup',
+            content: 'found',
+            createdAt: message.createdAt,
+          },
+        ]}
+        requests={{ answer: request }}
         tr={(_chinese, english) => english}
         editDraft={null}
         setEditDraft={vi.fn()}
@@ -120,6 +136,10 @@ it('历史响应使用同一预填充速度，并单独显示媒体准备耗时'
       />
     </TooltipProvider>,
   );
+  expect(screen.getByText('get({"id":9007199254740993})')).toBeInTheDocument();
+  expect(screen.getByText('Tool result (lookup) found')).toBeInTheDocument();
+  expect(screen.queryByText('found')).not.toBeInTheDocument();
+  expect(screen.getByText('10 output tokens')).toBeInTheDocument();
   expect(screen.getByText('999 pp')).toBeInTheDocument();
   expect(screen.getByText('200 ms TTFT')).toBeInTheDocument();
   expect(screen.getByText('Media preparation 1,800 ms')).toBeInTheDocument();

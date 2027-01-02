@@ -1,46 +1,45 @@
 import { create } from 'zustand';
 import type { Dispatch, SetStateAction } from 'react';
-import type { Message, ResponseResource, Session } from '@contracts/api';
+import type { StoredMessage, GenerationRecord, SessionSummary } from '@contracts/api';
+import type { ConversationSnapshot } from './generationController';
 
-type Responses = Record<string, ResponseResource>;
+type Requests = Record<string, GenerationRecord>;
 
 export interface ConversationState {
-  sessions: Session[];
+  sessions: SessionSummary[];
   activeId: string | null;
-  messages: Message[];
-  responses: Responses;
+  messages: StoredMessage[];
+  requests: Requests;
   historyLoadedId: string | null;
   epoch: number;
 
   reset: () => void;
 
-  setSessions: Dispatch<SetStateAction<Session[]>>;
+  setSessions: Dispatch<SetStateAction<SessionSummary[]>>;
 
   setActiveId: Dispatch<SetStateAction<string | null>>;
 
-  setMessages: Dispatch<SetStateAction<Message[]>>;
+  setMessages: Dispatch<SetStateAction<StoredMessage[]>>;
 
-  setResponses: Dispatch<SetStateAction<Responses>>;
+  setRequests: Dispatch<SetStateAction<Requests>>;
 
-  loadSessions: (epoch: number, sessions: Session[]) => boolean;
+  loadSessions: (epoch: number, sessions: SessionSummary[]) => void;
 
   beginHistory: (id: string) => void;
 
   applyHistory: (
     epoch: number,
     id: string,
-    messages: Message[],
-    responses: ResponseResource[],
+    messages: StoredMessage[],
+    requests: GenerationRecord[],
   ) => void;
 
-  applySynchronized: (session: Session, messages: Message[], responses: ResponseResource[]) => void;
+  applySynchronized: (snapshot: ConversationSnapshot) => void;
 }
 
-function indexResponses(responses: ResponseResource[]): Responses {
+function indexRequests(requests: GenerationRecord[]): Requests {
   return Object.fromEntries(
-    responses
-      .filter((response) => response.output_message_id)
-      .map((response) => [response.output_message_id!, response]),
+    requests.flatMap((request) => request.outputMessageIds.map((id) => [id, request])),
   );
 }
 
@@ -48,7 +47,7 @@ export const useConversationStore = create<ConversationState>()((set) => ({
   sessions: [],
   activeId: null,
   messages: [],
-  responses: {},
+  requests: {},
   historyLoadedId: null,
   epoch: 0,
   reset: () => {
@@ -56,7 +55,7 @@ export const useConversationStore = create<ConversationState>()((set) => ({
       sessions: [],
       activeId: null,
       messages: [],
-      responses: {},
+      requests: {},
       historyLoadedId: null,
       epoch: state.epoch + 1,
     }));
@@ -74,7 +73,7 @@ export const useConversationStore = create<ConversationState>()((set) => ({
         : {
             activeId,
             messages: [],
-            responses: {},
+            requests: {},
             historyLoadedId: null,
           };
     });
@@ -84,52 +83,37 @@ export const useConversationStore = create<ConversationState>()((set) => ({
       messages: typeof value === 'function' ? value(state.messages) : value,
     }));
   },
-  setResponses: (value) => {
+  setRequests: (value) => {
     set((state) => ({
-      responses: typeof value === 'function' ? value(state.responses) : value,
+      requests: typeof value === 'function' ? value(state.requests) : value,
     }));
   },
   loadSessions: (epoch, sessions) => {
-    if (useConversationStore.getState().epoch !== epoch) return false;
+    if (useConversationStore.getState().epoch !== epoch) return;
     set({
       sessions,
       activeId: sessions[0]?.id ?? null,
       messages: [],
-      responses: {},
+      requests: {},
       historyLoadedId: null,
     });
-    return true;
   },
   beginHistory: (id) => {
     set((state) =>
-      state.activeId === id ? { messages: [], responses: {}, historyLoadedId: null } : state,
+      state.activeId === id ? { messages: [], requests: {}, historyLoadedId: null } : state,
     );
   },
-  applyHistory: (epoch, id, messages, responses) => {
+  applyHistory: (epoch, id, messages, requests) => {
     set((state) =>
       state.epoch === epoch && state.activeId === id
-        ? { messages, responses: indexResponses(responses), historyLoadedId: id }
+        ? { messages, requests: indexRequests(requests), historyLoadedId: id }
         : state,
     );
   },
-  applySynchronized: (session, messages, responses) => {
+  applySynchronized: ({ session, messages, requests }) => {
     set((state) => ({
       sessions: state.sessions.map((item) => (item.id === session.id ? session : item)),
-      ...(state.activeId === session.id ? { messages, responses: indexResponses(responses) } : {}),
+      ...(state.activeId === session.id ? { messages, requests: indexRequests(requests) } : {}),
     }));
   },
 }));
-
-export function useConversationSelector<T>(selector: (state: ConversationState) => T): T {
-  return useConversationStore(selector);
-}
-
-export const conversationActions = {
-  reset: useConversationStore.getState().reset,
-  applySynchronized: useConversationStore.getState().applySynchronized,
-  applySync: useConversationStore.getState().applySynchronized,
-  setSessions: useConversationStore.getState().setSessions,
-  setActiveId: useConversationStore.getState().setActiveId,
-  setMessages: useConversationStore.getState().setMessages,
-  setResponses: useConversationStore.getState().setResponses,
-};

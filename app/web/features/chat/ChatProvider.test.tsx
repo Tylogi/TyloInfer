@@ -13,7 +13,7 @@ import { setVoiceLevel } from '../voice/voiceLevelStore';
 import { ChatComposer } from './components/ChatComposer';
 import { ChatToolbar } from './components/ChatToolbar';
 import { SavedMessageList } from './SavedMessageList';
-import type { JobResource, Message, RuntimeModel, Session } from '@contracts/api';
+import type { JobResource, StoredMessage, RuntimeModel, SessionSummary } from '@contracts/api';
 import { sessionsApi } from '../../api/sessions';
 import { studioConfirm } from '../../platform/studio';
 import { TooltipProvider } from '@ui/primitives/Tooltip';
@@ -71,7 +71,7 @@ vi.mock('../../api/sessions', async (importOriginal) => {
       ...actual.sessionsApi,
       listSessions: vi.fn().mockResolvedValue([]),
       listMessages: vi.fn().mockResolvedValue([]),
-      listResponses: vi.fn().mockResolvedValue([]),
+      listRequests: vi.fn().mockResolvedValue([]),
     },
   };
 });
@@ -109,10 +109,12 @@ describe('ChatProvider conversation deletion confirmation', () => {
   const first = {
     id: 'a',
     title: 'First chat',
-    model: 'model-a',
-    mode: 'text',
+    metadata: { model: 'model-a', mode: 'text' },
     revision: 0,
-  } as Session;
+    createdAt: '',
+    updatedAt: '',
+    archived: false,
+  } satisfies SessionSummary;
   const second = { ...first, id: 'b', title: 'Second chat' };
   const wrapper = ({ children }: ChildrenProps) => (
     <MemoryRouter initialEntries={['/chat']}>
@@ -207,10 +209,12 @@ describe('ChatProvider model-independent conversations', () => {
   const session = {
     id: 'old-chat',
     title: 'Old chat',
-    model: 'unloaded-model',
-    mode: 'text',
+    metadata: { model: 'unloaded-model', mode: 'text' },
     revision: 0,
-  } as Session;
+    createdAt: '',
+    updatedAt: '',
+    archived: false,
+  } satisfies SessionSummary;
   const wrapper = ({ children }: ChildrenProps) => (
     <MemoryRouter initialEntries={['/chat']}>
       <ChatProvider>{children}</ChatProvider>
@@ -294,16 +298,15 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
     };
     function History() {
       const messages = useConversationStore((state) => state.messages);
-      const { busy } = useChat();
+      const { messageActions } = useChat();
       return (
         <SavedMessageList
           messages={messages}
-          responses={{}}
-          busy={busy}
+          requests={{}}
           tr={mockTr}
           editDraft={null}
           setEditDraft={vi.fn()}
-          actions={{ saveEdit: vi.fn(), copyMessage: vi.fn(), regenerate: vi.fn() }}
+          actions={messageActions}
         />
       );
     }
@@ -354,9 +357,9 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
     const message = {
       id: 'history-1',
       role: 'user',
-      parts: [{ type: 'text', text: 'saved' }],
-      created_at: '2026-09-23T00:00:00Z',
-    } as Message;
+      content: 'saved',
+      createdAt: '2026-09-23T00:00:00Z',
+    } satisfies StoredMessage;
     act(() => {
       useConversationStore.getState().setMessages([message]);
     });

@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ResponseResource, Session, StreamRequest } from '@contracts/api';
+import type { GenerationState } from '@contracts/api';
 import { GenerationController, type ConversationSnapshot } from './generationController';
-import type { ResponseFrame } from '../../../api/responseProtocol';
+import type { GenerationRequest, SessionEvent } from '../../../api/responses';
 
-const request = { request_id: 'request-a', stream: true } as StreamRequest;
+const request: GenerationRequest = {
+  requestId: 'request-a',
+  expectedRevision: 0,
+  model: 'model-a',
+  messages: [],
+  options: {},
+  stream: true,
+};
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -15,52 +22,49 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function persisted(status: ResponseResource['status'] = 'completed'): ConversationSnapshot {
+function persisted(state: GenerationState = 'completed'): ConversationSnapshot {
   return {
-    session: { id: 'session-a', state: 'idle', revision: 2 } as Session,
+    session: {
+      id: 'session-a',
+      revision: 2,
+      title: 'Chat',
+      metadata: {},
+      createdAt: '',
+      updatedAt: '',
+      archived: false,
+    },
     messages:
-      status === 'completed'
-        ? [
-            {
-              id: 'answer',
-              role: 'assistant',
-              parts: [{ type: 'text', text: 'Hello' }],
-              parent_id: null,
-              created_at: '',
-            },
-          ]
+      state === 'completed'
+        ? [{ id: 'answer', role: 'assistant', content: 'Hello', createdAt: '' }]
         : [],
-    responses: [
+    requests: [
       {
-        id: 'response-a',
-        request_id: 'request-a',
-        status,
-        output_message_id: status === 'completed' ? 'answer' : null,
+        requestId: request.requestId,
+        model: request.model,
+        state,
+        inputMessageIds: [],
+        outputMessageIds: state === 'completed' ? ['answer'] : [],
+        createdAt: '',
       },
-    ] as ResponseResource[],
+    ],
   };
 }
 
-function delta(text: string): ResponseFrame {
-  return {
-    session_id: 'session-a',
-    sequence: 1,
-    timestamp: '',
-    payload: { type: 'response.text.delta', response_id: 'response-a', delta: text },
-  };
+function delta(text: string): SessionEvent {
+  return { event: 'delta', data: { event: 'delta', delta: { content: text } } };
 }
 
 function setup() {
   const transport = deferred<void>();
   const history = deferred<ConversationSnapshot>();
-  let receive!: (frame: ResponseFrame) => void;
+  let receive!: (frame: SessionEvent) => void;
   const onSynchronized = vi.fn();
-  const onSessionState = vi.fn();
+  const onSessionUpdated = vi.fn();
   const stream = vi.fn(
     (
       _id: string,
-      _body: StreamRequest,
-      callback: (frame: ResponseFrame) => void,
+      _body: GenerationRequest,
+      callback: (frame: SessionEvent) => void,
       signal: AbortSignal,
       _onAccepted?: () => void,
     ) => {
@@ -80,17 +84,18 @@ function setup() {
     await Promise.resolve();
   });
   const controller = new GenerationController(
-    { onSynchronized, onSessionState },
+    { onSynchronized, onSessionUpdated },
     { stream, synchronize, cancel },
   );
   return {
     controller,
     transport,
     history,
-    receive: (frame: ResponseFrame) => {
+    receive: (frame: SessionEvent) => {
       receive(frame);
     },
     onSynchronized,
+    onSessionUpdated,
     stream,
     synchronize,
     cancel,
@@ -165,7 +170,7 @@ describe('GenerationController', () => {
     const onAccepted = vi.fn();
     const running = ctx.controller.start('session-a', request, onAccepted);
     ctx.transport.reject(new Error('HTTP 503'));
-    ctx.history.resolve({ ...persisted('failed'), messages: [], responses: [] });
+    ctx.history.resolve({ ...persisted('failed'), messages: [], requests: [] });
     await running;
     expect(onAccepted).not.toHaveBeenCalled();
     expect(ctx.controller.getSnapshot()).toMatchObject({ phase: 'failed', recoveryNeeded: false });
@@ -210,7 +215,7 @@ describe('GenerationController', () => {
     ctx.controller.reset();
     const nextTransport = deferred<void>();
     ctx.stream.mockImplementationOnce(() => nextTransport.promise);
-    const next = ctx.controller.start('session-b', { ...request, request_id: 'request-b' });
+    const next = ctx.controller.start('session-b', { ...request, requestId: 'request-b' });
     ctx.history.resolve(persisted());
     await old;
     expect(ctx.onSynchronized).not.toHaveBeenCalled();
@@ -262,5 +267,70 @@ describe('GenerationController', () => {
       recoveryNeeded: false,
       live: { text: 'partial' },
     });
+  });
+});
+
+it('applies the accepted revision and preserves mixed native deltas until all history is visible', async () => {
+  const ctx = setup();
+  const running = ctx.controller.start('session-a', request);
+  const { session, messages, requests } = persisted();
+  const accepted = { ...session, revision: 1 };
+  ctx.receive({ event: 'accepted', data: { session: accepted, requestId: request.requestId } });
+  expect(ctx.onSessionUpdated).toHaveBeenCalledExactlyOnceWith(accepted);
+  for (const text of ['a', 'b'])
+    ctx.receive({
+      event: 'delta',
+      data: {
+        event: 'delta',
+        delta: {
+          content: text,
+          reasoning_content: text,
+          tool_calls: [{ index: 0, function: { arguments: text } }],
+        },
+      },
+    });
+  ctx.receive({ event: 'complete', data: { session, messages, request: requests[0]! } });
+  ctx.transport.resolve();
+  ctx.history.resolve({ session, messages, requests: [] });
+  await running;
+  expect(ctx.controller.getSnapshot()).toMatchObject({
+    live: { text: 'ab', reasoning: 'ab', tools: ['ab'] },
+    recoveryNeeded: true,
+  });
+  expect(ctx.onSynchronized).not.toHaveBeenCalled();
+  ctx.synchronize.mockResolvedValueOnce(persisted());
+  await ctx.controller.retrySynchronization();
+  expect(ctx.controller.getPhase()).toBe('completed');
+  expect(ctx.stream).toHaveBeenCalledOnce();
+});
+
+it('keeps the replayed session revision even if the subsequent history read fails', async () => {
+  const ctx = setup();
+  const running = ctx.controller.start('session-a', request);
+  const { session, messages, requests } = persisted();
+  ctx.receive({ event: 'complete', data: { session, messages, request: requests[0]! } });
+  ctx.transport.resolve();
+  ctx.history.reject(new Error('offline'));
+  await running;
+  expect(ctx.onSessionUpdated).toHaveBeenCalledExactlyOnceWith(session);
+  expect(ctx.controller.getSnapshot().recoveryNeeded).toBe(true);
+});
+
+it('reports interrupted generations as failures and keeps partial output', async () => {
+  const ctx = setup();
+  const running = ctx.controller.start('session-a', request);
+  const history = persisted('interrupted');
+  ctx.receive(delta('partial'));
+  ctx.receive({
+    event: 'complete',
+    data: { session: history.session, messages: [], request: history.requests[0]! },
+  });
+  ctx.transport.resolve();
+  ctx.history.resolve(history);
+  await running;
+  expect(ctx.controller.getSnapshot()).toMatchObject({
+    phase: 'failed',
+    live: { text: 'partial' },
+    recoveryNeeded: false,
   });
 });

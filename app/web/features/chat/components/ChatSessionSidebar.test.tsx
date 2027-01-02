@@ -8,11 +8,11 @@ vi.mock('../../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
 vi.mock('../state/conversationStore', () => ({
-  useConversationSelector: (selector: (state: unknown) => unknown) =>
+  useConversationStore: (selector: (state: unknown) => unknown) =>
     selector({
       sessions: [
-        { id: 'a', title: 'First', model: 'model-a' },
-        { id: 'b', title: 'Second', model: 'model-b' },
+        { id: 'a', title: 'First' },
+        { id: 'b', title: 'Second' },
       ],
     }),
 }));

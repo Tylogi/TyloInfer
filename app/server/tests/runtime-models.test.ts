@@ -2051,7 +2051,7 @@ void test('node deletion waits for decision requests and failed responses releas
 
 void test('new remote API requires a completed SSE stream and preserves remote identity', async () => {
   const largeBytes = 12 * 1024 * 1024;
-  const video = { type: 'video', mediaId: 'c'.repeat(64) };
+  const video = { type: 'video' as const, mediaId: 'c'.repeat(64) };
   let uploaded = 0,
     uploadStatus = 201;
   const server = createServer((request, response) => {
@@ -2118,8 +2118,8 @@ void test('new remote API requires a completed SSE stream and preserves remote i
       state: 'Which color?',
       questions: { red: { type: 'noul' } },
       media: [
-        { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
-        { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } },
+        { type: 'image_url' as const, image_url: { url: 'data:image/png;base64,YQ==' } },
+        { type: 'video_url' as const, video_url: { url: 'data:video/mp4;base64,YQ==' } },
       ],
     };
     assert.deepEqual(await model.decide(decision), decision);
@@ -2156,7 +2156,9 @@ void test('document extraction verifies stored content once per turn and preserv
   const text = 'Actual document contents';
   const doc = await media.put(Buffer.from(text), { name: 'doc.txt', mimeType: 'text/plain' });
   const model = await f.models.get('fixture');
-  const messages = [{ role: 'user' as const, content: [{ type: 'document', mediaId: doc.id }] }];
+  const messages = [
+    { role: 'user' as const, content: [{ type: 'document' as const, mediaId: doc.id }] },
+  ];
   const before = structuredClone(messages);
   const reads = t.mock.method(media, 'read');
   const reply = async () => {
@@ -2190,7 +2192,10 @@ void test(
     });
     t.after(() => f.close());
     const model = await f.models.get('fixture');
-    const message = { role: 'user' as const, content: [{ type: 'document', mediaId: 'doc' }] };
+    const message = {
+      role: 'user' as const,
+      content: [{ type: 'document' as const, mediaId: 'doc' }],
+    };
     const cancelled = assert.rejects(model.generate([message]).next(), { code: 'cancelled' });
     await started.promise;
     try {
@@ -2592,11 +2597,13 @@ void test('a text-only model rejects images and video before decoding', async (t
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get('fixture');
-  const image = [{ type: 'image_url', image_url: { url: 'data:image/png;base64,YWJj' } }];
+  const image = [{ type: 'image_url' as const, image_url: { url: 'data:image/png;base64,YWJj' } }];
   await assert.rejects(model.generate([{ role: 'user', content: image }]).next(), {
     code: 'image_unavailable',
   });
-  const content = [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } }];
+  const content = [
+    { type: 'video_url' as const, video_url: { url: 'data:video/mp4;base64,YWJj' } },
+  ];
   await assert.rejects(model.generate([{ role: 'user', content }]).next(), {
     code: 'video_unavailable',
   });

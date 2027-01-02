@@ -11,13 +11,10 @@ import { GenerationController } from '../features/chat/state/generationControlle
 import { DEFAULT_SETTINGS } from '../features/settings/configuration';
 import { sessionsApi } from '../api/sessions';
 import { mediaApi } from '../api/media';
-import type { Message, Session, StreamRequest, ResponseResource } from '@contracts/api';
+import type { StoredMessage, SessionSummary, GenerationRecord } from '@contracts/api';
+import type { GenerationRequest } from '../api/responses';
 
-type StartGeneration = (
-  sessionId: string,
-  request: StreamRequest,
-  onAccepted?: () => void,
-) => Promise<void>;
+type StartGeneration = GenerationController['start'];
 
 const mocks = vi.hoisted(() => ({
   runtime: {
@@ -60,14 +57,29 @@ vi.mock('../features/chat/hooks/useChatGeneration', () => {
 });
 vi.mock('../platform/studio', () => ({ studioConfirm: vi.fn().mockResolvedValue(true) }));
 
-const session = { id: 'session-a', model: 'model-a', mode: 'text', revision: 7 } as Session;
-const previous = {
+const session: SessionSummary = {
+  id: 'session-a',
+  metadata: { model: 'model-a', mode: 'text' },
+  revision: 7,
+  archived: false,
+  title: '',
+  createdAt: '',
+  updatedAt: '',
+};
+const previous: StoredMessage = {
   id: 'previous',
   role: 'assistant',
-  parts: [{ type: 'text', text: 'old answer' }],
-  parent_id: null,
-  created_at: '',
-} as Message;
+  content: 'old answer',
+  createdAt: '',
+};
+const request: GenerationRequest = {
+  requestId: 'request-a',
+  expectedRevision: session.revision,
+  model: 'model-a',
+  messages: [],
+  options: {},
+  stream: true,
+};
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -101,7 +113,7 @@ beforeEach(() => {
   useConversationStore.getState().reset();
   vi.spyOn(sessionsApi, 'listSessions').mockResolvedValue([session]);
   vi.spyOn(sessionsApi, 'listMessages').mockResolvedValue([previous]);
-  vi.spyOn(sessionsApi, 'listResponses').mockResolvedValue([]);
+  vi.spyOn(sessionsApi, 'listRequests').mockResolvedValue([]);
 });
 
 it('运行时未就绪时不加载会话或发送，就绪并加载历史后才开放输入', async () => {
@@ -125,7 +137,7 @@ it('运行时未就绪时不加载会话或发送，就绪并加载历史后才�
 });
 
 it('清空先创建再删除，成功后才切换并清空历史', async () => {
-  const created = deferred<Session>();
+  const created = deferred<SessionSummary>();
   const deleted = deferred<void>();
   const replacement = { ...session, id: 'replacement' };
   vi.spyOn(sessionsApi, 'createSession').mockReturnValue(created.promise);
@@ -136,7 +148,7 @@ it('清空先创建再删除，成功后才切换并清空历史', async () => {
     clearing = result.current.chat.clearActiveConversation();
   });
   await waitFor(() => {
-    expect(sessionsApi.createSession).toHaveBeenCalledWith(undefined, session.mode);
+    expect(sessionsApi.createSession).toHaveBeenCalledWith(undefined, session.metadata.mode);
   });
   expect(sessionsApi.deleteSession).not.toHaveBeenCalled();
   await act(() => {
@@ -154,7 +166,7 @@ it('清空先创建再删除，成功后才切换并清空历史', async () => {
     activeId: replacement.id,
     sessions: [replacement],
     messages: [],
-    responses: {},
+    requests: {},
     historyLoadedId: null,
   });
 });
@@ -178,28 +190,24 @@ it.each([
     await waitFor(() => {
       expect(mocks.start).toHaveBeenCalledOnce();
     });
-    expect(itemAt(mocks.start.mock.calls, 0)[1].include_reasoning_history).toBe(!excludeReasoning);
-    expect(mocks.start).toHaveBeenCalledWith(
-      session.id,
-      expect.objectContaining({
-        expected_revision: 7,
-        system_prompt: prompt.trim(),
-        input: [{ type: 'text', text: 'hello' }],
-      }),
-      expect.any(Function),
-    );
-    expect(itemAt(mocks.start.mock.calls, 0)[1].sampling.max_tokens).toBe(65536);
-    expect(useConversationStore.getState().messages).toEqual([
-      previous,
-      expect.objectContaining({
-        role: 'user',
-        parent_id: previous.id,
-        parts: [{ type: 'text', text: 'hello' }],
-      }),
-    ]);
+    const [id, submitted, onAccepted] = itemAt(mocks.start.mock.calls, 0);
+    expect(id).toBe(session.id);
+    expect(submitted).toMatchObject({
+      expectedRevision: 7,
+      options: {
+        systemPrompt: prompt.trim() || undefined,
+        includeReasoningHistory: !excludeReasoning,
+        maxTokens: 65536,
+      },
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    });
+    const messages = useConversationStore.getState().messages;
+    expect(messages).toMatchObject([previous, ...submitted.messages]);
+    expect(messages[1]?.id).toEqual(expect.any(String));
+    expect(messages[1]?.createdAt).toEqual(expect.any(String));
     expect(accepted).not.toHaveBeenCalled();
     await act(async () => {
-      itemAt(mocks.start.mock.calls, 0)[2]?.();
+      onAccepted?.();
       pending.resolve();
       await sending;
     });
@@ -207,9 +215,9 @@ it.each([
   },
 );
 
-it('图片预览上传后以带尺寸的类型化片段发送，接受后释放预览', async () => {
+it('图片预览上传后以媒体 ID 发送，接受后释放预览', async () => {
   const close = vi.fn();
-  vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ width: 32, height: 24, close }));
+  vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ close }));
   const revoke = vi.fn();
   Object.defineProperty(URL, 'createObjectURL', {
     configurable: true,
@@ -221,10 +229,8 @@ it('图片预览上传后以带尺寸的类型化片段发送，接受后释放�
     writable: true,
     value: revoke,
   });
-  const media = { id: 'image-1' };
-  vi.spyOn(mediaApi, 'uploadMedia').mockResolvedValue({ media } as Awaited<
-    ReturnType<typeof mediaApi.uploadMedia>
-  >);
+  const media = { id: 'image-1', name: 'photo.png', mimeType: 'image/png', size: 5, createdAt: '' };
+  vi.spyOn(mediaApi, 'uploadMedia').mockResolvedValue(media);
   const { result } = await mountChat();
   const file = new File(['image'], 'photo.png', { type: 'image/png' });
   act(() => {
@@ -238,8 +244,8 @@ it('图片预览上传后以带尺寸的类型化片段发送，接受后释放�
   await act(async () => result.current.chat.send('describe', vi.fn()));
   expect(mediaApi.uploadMedia).toHaveBeenCalledExactlyOnceWith(file);
   expect(close).toHaveBeenCalledOnce();
-  expect(itemAt(mocks.start.mock.calls, 0)[1].input).toEqual([
-    { type: 'image', media, width: 32, height: 24 },
+  expect(itemAt(mocks.start.mock.calls, 0)[1].messages[0]?.content).toEqual([
+    { type: 'image', mediaId: media.id },
     { type: 'text', text: 'describe' },
   ]);
   expect(result.current.attachments.getAttachments()).toHaveLength(1);
@@ -253,7 +259,7 @@ it('取消请求完成之前保持流连接，完成之后才中止读取', asyn
   let streamSignal!: AbortSignal;
   const cancel = vi.fn(() => cancellation.promise);
   const controller = new GenerationController(
-    { onSynchronized: vi.fn(), onSessionState: vi.fn() },
+    { onSynchronized: vi.fn(), onSessionUpdated: vi.fn() },
     {
       stream: (_id, _request, _receive, signal) =>
         new Promise<void>((_resolve, reject) => {
@@ -269,13 +275,13 @@ it('取消请求完成之前保持流连接，完成之后才中止读取', asyn
       cancel,
       synchronize: () =>
         Promise.resolve({
-          session: { ...session, state: 'idle' },
+          session,
           messages: [],
-          responses: [],
+          requests: [],
         }),
     },
   );
-  const running = controller.start(session.id, { request_id: 'request-a' } as StreamRequest);
+  const running = controller.start(session.id, request);
   const stopping = controller.stop();
   expect(cancel).toHaveBeenCalledWith(session.id, 'request-a', expect.any(AbortSignal));
   expect(controller.getPhase()).toBe('stopping');
@@ -289,23 +295,29 @@ it('取消请求完成之前保持流连接，完成之后才中止读取', asyn
 
 it('同步按请求和输出消息双重定位，不能误认其他回答', async () => {
   const history = {
-    session: { ...session, state: 'idle' } as Session,
+    session,
     messages: [previous],
-    responses: [
-      { request_id: 'other', status: 'completed', output_message_id: previous.id },
-      { request_id: 'request-a', status: 'completed', output_message_id: 'target' },
-    ] as ResponseResource[],
+    requests: [
+      { requestId: 'other', outputMessageIds: [previous.id] },
+      { requestId: 'request-a', outputMessageIds: ['target'] },
+    ].map((item): GenerationRecord => ({
+      ...item,
+      state: 'completed',
+      model: 'model-a',
+      createdAt: '',
+      inputMessageIds: [],
+    })),
   };
   const synchronized = vi.fn();
   const controller = new GenerationController(
-    { onSynchronized: synchronized, onSessionState: vi.fn() },
+    { onSynchronized: synchronized, onSessionUpdated: vi.fn() },
     {
       stream: () => Promise.resolve(),
       cancel: () => Promise.resolve(),
       synchronize: () => Promise.resolve(history),
     },
   );
-  await controller.start(session.id, { request_id: 'request-a' } as StreamRequest);
+  await controller.start(session.id, request);
   expect(controller.getSnapshot().recoveryNeeded).toBe(true);
   expect(synchronized).not.toHaveBeenCalled();
   history.messages.push({ ...previous, id: 'target' });

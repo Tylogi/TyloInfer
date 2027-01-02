@@ -1,24 +1,10 @@
-import type { ContentPart, Message } from '@contracts/api';
+import type { Message } from '@contracts/api/protocol';
 
-export function textParts(message: Message): { text: string; reasoning: string } {
-  const text = message.parts
-    .filter((part) => part.type === 'text' || part.type === 'transcript')
+export function messageText(message: Message): string {
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return '';
+  return message.content
+    .filter((part) => part.type === 'text')
     .map((part) => part.text)
     .join('');
-  const reasoning = message.parts
-    .filter((part) => part.type === 'reasoning')
-    .map((part) => part.text)
-    .join('');
-  return { text, reasoning };
-}
-
-export function isMediaPart(
-  part: ContentPart,
-): part is Extract<ContentPart, { type: 'image' | 'video' | 'audio' | 'generated_audio' }> {
-  return (
-    part.type === 'image' ||
-    part.type === 'video' ||
-    part.type === 'audio' ||
-    part.type === 'generated_audio'
-  );
 }

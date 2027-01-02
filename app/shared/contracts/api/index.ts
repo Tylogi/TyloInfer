@@ -5,4 +5,4 @@ export type * from './models.ts';
 export type * from './connections.ts';
 export type * from './jobs.ts';
 export type * from './voice.ts';
-export type { ApiErrorBody, RealtimeFrame } from './protocol.ts';
+export type { ApiErrorBody } from './protocol.ts';
