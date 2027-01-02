@@ -18,6 +18,13 @@ function(tyloinfer_link_engine_test target)
     endif()
 endfunction()
 
+add_executable(tyloinfer-log-test log_test.cpp)
+target_link_libraries(tyloinfer-log-test PRIVATE mfq-util)
+tyloinfer_test(cpu tyloinfer-log-test)
+set_tests_properties(tyloinfer-log-test PROPERTIES
+    PASS_REGULAR_EXPRESSION "warn error debug info warning error warn debug"
+    FAIL_REGULAR_EXPRESSION "suppressed")
+
 add_executable(tyloinfer-pageable-storage-pool-test pageable_storage_pool_test.cpp)
 target_link_libraries(tyloinfer-pageable-storage-pool-test PRIVATE mfq-host-memory Threads::Threads)
 target_compile_features(tyloinfer-pageable-storage-pool-test PRIVATE cxx_std_17)

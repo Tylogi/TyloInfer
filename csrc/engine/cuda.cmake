@@ -60,6 +60,11 @@ set(TYLOINFER_CUDA_ENGINE_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/load.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/load.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/layer_stream.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/graph/qwen4/support.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/graph/qwen4/batch.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/graph/qwen4/prefill.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/graph/qwen4/decode.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/graph/qwen4/predictor.cpp
     ${TYLOINFER_CUDA_MODEL_SOURCES}
 )
 add_library(mfq-cuda-engine STATIC
@@ -87,7 +92,6 @@ target_sources(mfq-cuda-engine PRIVATE
     ${PROJECT_SOURCE_DIR}/engine/plugins/qwen4/bridge.cpp
     ${PROJECT_SOURCE_DIR}/engine/plugins/dflash2/bridge.cpp)
 set_property(SOURCE "${PROJECT_SOURCE_DIR}/engine/models/qwen4/factory.cpp"
-    "${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/factory.cpp"
     TARGET_DIRECTORY mfq-cuda-engine APPEND PROPERTY COMPILE_DEFINITIONS
     TYLOINFER_DYNAMIC_OPTIMIZATIONS=1)
 if(TYLOINFER_MODEL_OPTIMIZATIONS)

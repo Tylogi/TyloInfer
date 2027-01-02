@@ -1,6 +1,5 @@
 #include "model_optimization_cases.h"
 #include "engine/models/qwen4/factory.h"
-#include "engine/models/qwen4_exp/factory.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "capture_fixture.h"
 #include "plugins/cuda/qwen4/residual.h"

@@ -2,6 +2,7 @@
 #include "host.grpc.pb.h"
 #include "transport.h"
 
+#include <grpc/impl/channel_arg_names.h>
 #include <grpcpp/server.h>
 #include <grpcpp/server_builder.h>
 
@@ -57,6 +58,9 @@ int main(int argc, char** argv) {
 
     PlanFixture fixture;
     grpc::ServerBuilder builder;
+    // gRPC uses the first matching argument, so set the test interval before configure_server for back-to-back pings.
+    if (argc == 2)
+        builder.AddChannelArgument(GRPC_ARG_HTTP2_MIN_RECV_PING_INTERVAL_WITHOUT_DATA_MS, 0);
     rpc::configure_server(builder);
     int port = 0;
     builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);

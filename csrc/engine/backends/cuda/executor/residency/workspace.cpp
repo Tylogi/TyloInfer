@@ -1,4 +1,5 @@
 #include "engine/weights/loader.h"
+#include "engine/util/log.h"
 #include "engine/weights/layout/prefetch.h"
 
 #include "engine/ops/ops.h"
@@ -22,7 +23,6 @@
 #include <functional>
 #include <cstdint>
 #include <exception>
-#include <iostream>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -93,9 +93,9 @@ KvRegion::~KvRegion() noexcept {
     try {
         reset();
     } catch (const std::exception& error) {
-        std::cerr << "kv_region cleanup_error=" << error.what() << '\n';
+        LOG_WRN("kv_region cleanup_error=%s\n", error.what());
     } catch (...) {
-        std::cerr << "kv_region cleanup_error=unknown\n";
+        LOG_WRN("kv_region cleanup_error=unknown\n");
     }
 }
 void KvRegion::reset() {
@@ -467,9 +467,9 @@ void Residency::clear_workspace() noexcept {
     try {
         release_workspace();
     } catch (const std::exception& error) {
-        std::cerr << "runtime_mtp_workspace_cache cleanup_error=" << error.what() << '\n';
+        LOG_WRN("runtime_mtp_workspace_cache cleanup_error=%s\n", error.what());
     } catch (...) {
-        std::cerr << "runtime_mtp_workspace_cache cleanup_error=unknown\n";
+        LOG_WRN("runtime_mtp_workspace_cache cleanup_error=unknown\n");
     }
     data_->workspace.reset();
 }
@@ -489,8 +489,8 @@ void Residency::release_workspace(std::size_t required_available, const char* re
     auto& loan = *data_->kv->loan;
     if (reason) {
         const auto context = default_context(w.device);
-        std::cerr << "runtime_workspace_cache_reclaim reason=" << reason << " requested_bytes=" << required_available
-                  << " available_bytes=" << context->available_memory() << '\n';
+        LOG_DBG("runtime_workspace_cache_reclaim reason=%s requested_bytes=%zu available_bytes=%zu\n", reason,
+                required_available, context->available_memory());
     }
 
     finish_exchange();
@@ -505,7 +505,7 @@ void Residency::release_workspace(std::size_t required_available, const char* re
         w.prefill_reclaimed_used_bytes += used;
         w.prefill_regions.pop_back();
         context->reclaim_idle_memory();
-        std::cerr << "runtime_prefill_workspace_cache action=reclaim bytes=" << bytes << " used_bytes=" << used << '\n';
+        LOG_DBG("runtime_prefill_workspace_cache action=reclaim bytes=%zu used_bytes=%zu\n", bytes, used);
     }
     context->reclaim_idle_memory();
 }
@@ -563,8 +563,8 @@ void Residency::restore_workspace(std::size_t reserve_bytes, const tyloi::weight
         bytes -= chunk;
     }
     const auto capacity = prefill_workspace_capacity();
-    std::cerr << "runtime_prefill_workspace_cache action=lend bytes=" << capacity - existing
-              << " capacity_bytes=" << capacity << " reserve_bytes=" << reserve_bytes << '\n';
+    LOG_DBG("runtime_prefill_workspace_cache action=lend bytes=%zu capacity_bytes=%zu reserve_bytes=%zu\n",
+            capacity - existing, capacity, reserve_bytes);
 }
 
 void Residency::append_workspace_metrics(std::vector<std::pair<std::string, double>>& metrics) const {
@@ -612,7 +612,7 @@ struct Loan::Impl {
                     pool->return_workspace(writes ? std::optional<WorkspaceRegions>{*writes} : std::nullopt,
                                            writes ? route_hint.get() : nullptr);
                 } catch (const std::exception& error) {
-                    std::cerr << "runtime_prefill_loan cleanup_error=" << error.what() << '\n';
+                    LOG_WRN("runtime_prefill_loan cleanup_error=%s\n", error.what());
                 }
         }
     };
@@ -636,7 +636,7 @@ Loan::~Loan() {
     } catch (const std::exception& error) {
         if (impl_->context)
             impl_->context->retire_workspace_loan();
-        std::cerr << "runtime_prefill_loan cleanup_error=" << error.what() << '\n';
+        LOG_WRN("runtime_prefill_loan cleanup_error=%s\n", error.what());
     }
 }
 

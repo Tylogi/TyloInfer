@@ -1,61 +1,8 @@
-import type { MediaRef } from './media.ts';
 import type { Message as ProtocolMessage } from './protocol.ts';
 
 export type SessionMode = 'text' | 'voice' | 'full_duplex';
 
-export type SessionState =
-  | 'idle'
-  | 'listening'
-  | 'processing'
-  | 'speaking'
-  | 'interrupted'
-  | 'reconnecting'
-  | 'error'
-  | 'closed';
-
 export type MessageRole = ProtocolMessage['role'];
-
-export type ContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'reasoning'; text: string }
-  | { type: 'transcript'; text: string; language?: string | null }
-  | { type: 'document'; media: MediaRef; name: string }
-  | { type: 'image'; media: MediaRef; width?: number | null; height?: number | null }
-  | {
-      type: 'video';
-      media: MediaRef;
-      width?: number | null;
-      height?: number | null;
-      duration_ms?: number | null;
-    }
-  | {
-      type: 'audio' | 'generated_audio';
-      media: MediaRef;
-      sample_rate_hz?: number;
-      channels?: number;
-      duration_ms?: number | null;
-    }
-  | {
-      type: 'tool_call';
-      call_id: string;
-      name: string;
-      arguments: Record<string, unknown>;
-      arguments_json?: string;
-    }
-  | { type: 'tool_result'; call_id: string; result: unknown; is_error: boolean };
-
-export interface Session {
-  id: string;
-  model: string;
-  mode: SessionMode;
-  state: SessionState;
-  revision: number;
-  title: string | null;
-  runtime_instance_id: string | null;
-  created_at: string;
-  updated_at: string;
-  metadata: Record<string, unknown>;
-}
 
 export interface SessionSummary {
   id: string;
@@ -103,26 +50,6 @@ export interface Preset {
   metadata: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface SessionArchive {
-  format: 'mfq-session-v1';
-  session: Session;
-  messages: { role: MessageRole; parts: ContentPart[]; created_at: string }[];
-  media: {
-    sha256: string;
-    mime_type: string;
-    data_base64: string;
-    document?: Record<string, unknown> | null;
-  }[];
-}
-
-export interface Message {
-  id: string;
-  role: MessageRole;
-  parts: ContentPart[];
-  parent_id: string | null;
-  created_at: string;
 }
 
 export interface SamplingParams {
@@ -183,49 +110,4 @@ export interface ResponsePerformance {
   mtp_head_ms?: number;
   mtp_rollback_ms?: number;
   sampling: Omit<SamplingParams, 'enable_vision'> & { enable_vision?: boolean };
-}
-
-export interface ResponseResource {
-  id: string;
-  request_id: string;
-  session_id: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
-  output_message_id?: string | null;
-  output: ContentPart[];
-  finish_reason?: string | null;
-  usage?: {
-    prompt_tokens: number;
-    completion_tokens: number;
-    total_tokens: number;
-  } | null;
-  performance?: ResponsePerformance | null;
-  settings?: {
-    sampling: SamplingParams;
-    model?: string | null;
-    system_prompt?: string | null;
-    include_reasoning_history: boolean;
-  } | null;
-  created_at: string;
-  completed_at?: string | null;
-}
-
-export interface StreamRequest {
-  request_id: string;
-  model?: string;
-  expected_revision: number;
-  input: ContentPart[];
-  input_role?: 'user' | 'tool';
-  sampling: SamplingParams;
-  system_prompt?: string | null;
-  include_reasoning_history: boolean;
-  tools?: {
-    type: 'function';
-    function: {
-      name: string;
-      description?: string | null;
-      parameters: Record<string, unknown>;
-    };
-  }[];
-  tool_choice?: 'auto' | 'none' | 'required';
-  stream: true;
 }

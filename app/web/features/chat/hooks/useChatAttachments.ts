@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiConnectionRevision, assertApiConnection } from '../../../api/client';
 import { mediaApi } from '../../../api/media';
-import type { ContentPart } from '@contracts/api';
+import type { MessagePart } from '@contracts/api/protocol';
 import {
   isTextDocument,
+  validateMedia,
   MAX_DOCUMENT_BYTES,
   documentMimeType,
-  mediaMetadata,
   type PendingAttachment,
 } from '../attachments';
 
@@ -96,20 +96,22 @@ export function useChatAttachments(
     };
     check();
     return Promise.all(
-      latest.current.map(async (attachment): Promise<ContentPart> => {
+      latest.current.map(async (attachment): Promise<MessagePart> => {
         if (attachment.kind === 'document') {
           const uploaded = await mediaApi.uploadMedia(
             attachment.file,
             documentMimeType(attachment.file),
           );
           check();
-          const document = await mediaApi.createDocument(uploaded.media.id, attachment.file.name);
-          return { type: 'document', media: document.media, name: document.name };
+          await mediaApi.createDocument(uploaded.id);
+          check();
+          return { type: 'document', mediaId: uploaded.id };
         }
-        const metadata = await mediaMetadata(attachment.file, attachment.kind);
+        await validateMedia(attachment.file, attachment.kind);
         check();
         const resource = await mediaApi.uploadMedia(attachment.file);
-        return { type: attachment.kind, media: resource.media, ...metadata };
+        check();
+        return { type: attachment.kind, mediaId: resource.id };
       }),
     );
   }, [attachmentKey]);

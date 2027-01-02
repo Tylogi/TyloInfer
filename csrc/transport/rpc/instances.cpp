@@ -1,4 +1,5 @@
 #include "instances.h"
+#include "config.h"
 #include "transport.h"
 #include "wire.h"
 #include "worker.grpc.pb.h"
@@ -32,7 +33,7 @@ Status reject(ServerContext& ctx, StatusCode status, ErrorCode code, const std::
 
 Status relay(ServerContext& ctx, const grpc::ClientContext& downstream, const Status& status) {
     if (auto detail = read_error(downstream, status))
-        ctx.AddTrailingMetadata("tyloi-error-bin", detail->SerializeAsString());
+        ctx.AddTrailingMetadata(error_metadata_key, detail->SerializeAsString());
     return status;
 }
 
@@ -348,8 +349,8 @@ Status Instances::load(ServerContext& ctx, LoadSpec spec, bool reload, grpc::Ser
                 std::lock_guard lock(mutex_);
                 collect();
                 monitors_.reserve(monitors_.size() + 1);
-                monitors_.push_back(
-                    std::async(std::launch::async, [this, entry = worker, devices, signal = std::move(launched)]() mutable {
+                monitors_.push_back(std::async(
+                    std::launch::async, [this, entry = worker, devices, signal = std::move(launched)]() mutable {
                         try {
                             entry->process = control_.spawn(devices);
                             entry->channels = make_channels(entry->process->address());

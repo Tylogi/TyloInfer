@@ -44,7 +44,9 @@ bool router_input_supported(const tensor::Tensor& input, const tensor::Tensor& w
            weight.dense().is_contiguous();
 }
 
-template <class RoutingInput> RoutingInput project_router(const tensor::Tensor& input, const tensor::Tensor& weight) {
+using NativeLayer = models::qwen4::Layer;
+
+NativeLayer::RoutingInput project_router(const tensor::Tensor& input, const tensor::Tensor& weight) {
     const MfqCudaGuard guard(input.device());
     const bool half_input = input.scalar_type() == tensor::kFloat16;
     auto source =
@@ -455,7 +457,7 @@ bool project_gdn_decode(const void* raw, std::uintptr_t native_stream) {
     const auto& a = *static_cast<const cuda::gdn_raw::Decode*>(raw);
     if (a.batch != 1 || a.key_heads != 16 || a.value_heads != 32 || a.width != 128 || a.taps != 4 || a.tiles != 4 ||
         a.layout != 0 || a.silu || a.output_half || a.gate_half || !a.transposed || !a.inplace_conv ||
-        !a.warp_reductions || a.probe || !a.qkv_float || a.position_major || a.checkpoint_conv || a.checkpoint_state ||
+        !a.warp_reductions || !a.qkv_float || a.position_major || a.checkpoint_conv || a.checkpoint_state ||
         a.state_addresses || a.alpha_stride2 != 1 || a.beta_stride2 != 1 || a.conv_out != a.conv_state ||
         a.state_out != a.state)
         return false;
@@ -556,13 +558,10 @@ bool reuse_gguf_residual_input(const ops::ResidualWeights& weights) {
            weights.injection.representation<encoding::GgmlQuantizedTensor>();
 }
 
-// Both families use the same routed FFN contract. Attention and residual
-// preparation have separate requirements and stay with their own adapter.
-template <class Base> class RoutedLayer : public Base {
+// The preview variant only overrides routed experts.
+class RoutedLayer : public NativeLayer {
   protected:
     Format format_;
-    using Base::device;
-    using RoutingInput = typename Base::RoutingInput;
 
   public:
     explicit RoutedLayer(Format format) : format_(format) {}
@@ -588,13 +587,13 @@ template <class Base> class RoutedLayer : public Base {
             auto flat = ops::reshape(input, {-1, input.size(-1)});
             if (router_input_supported(flat, weights.router, projection_rows) &&
                 ops::Ffn::input_type(weights.gate_up.front(), input.scalar_type()) == tensor::kFloat16)
-                return project_router<RoutingInput>(flat, weights.router);
+                return project_router(flat, weights.router);
         }
-        return Base::prepare_routing(input, weights, projection_rows);
+        return NativeLayer::prepare_routing(input, weights, projection_rows);
     }
 
     ops::SelectedExperts select_experts(const tensor::Tensor& logits, const models::Moe& weights) const override {
-        const auto fallback = [&] { return Base::select_experts(logits, weights); };
+        const auto fallback = [&] { return NativeLayer::select_experts(logits, weights); };
         if (!logits.representation<tensor::DenseTensor>() || !logits.device().is_cuda() ||
             (logits.scalar_type() != tensor::kFloat32 && logits.scalar_type() != tensor::kFloat16) ||
             !logits.is_contiguous() || logits.dim() != 2 || logits.size(0) < 1 ||
@@ -631,12 +630,12 @@ template <class Base> class RoutedLayer : public Base {
     tensor::Tensor router_logits(const tensor::Tensor& input, const tensor::Tensor& weight,
                                  std::int64_t projection_rows) const override {
         if (!router_input_supported(input, weight, projection_rows) || input.scalar_type() != tensor::kFloat16)
-            return Base::router_logits(input, weight, projection_rows);
-        return project_router<RoutingInput>(input, weight).logits;
+            return NativeLayer::router_logits(input, weight, projection_rows);
+        return project_router(input, weight).logits;
     }
 };
 
-class Layer final : public RoutedLayer<models::qwen4::Layer> {
+class Layer final : public RoutedLayer {
   public:
     using RoutedLayer::RoutedLayer;
     void configure_gdn(ops::GdnWeights& weights) const override {
@@ -680,11 +679,11 @@ class Layer final : public RoutedLayer<models::qwen4::Layer> {
     }
 };
 
-template <class Base, class Adapter> auto factory_for(Format format) -> std::unique_ptr<Base> (*)() {
+template <class Adapter> models::qwen4::LayerFactory factory_for(Format format) {
     if (format == Format::gguf)
-        return []() -> std::unique_ptr<Base> { return std::make_unique<Adapter>(Format::gguf); };
+        return []() -> std::unique_ptr<NativeLayer> { return std::make_unique<Adapter>(Format::gguf); };
     if (format == Format::tq)
-        return []() -> std::unique_ptr<Base> { return std::make_unique<Adapter>(Format::tq); };
+        return []() -> std::unique_ptr<NativeLayer> { return std::make_unique<Adapter>(Format::tq); };
     return nullptr;
 }
 } // namespace
@@ -698,15 +697,14 @@ bool select_package(tensor::Device target) {
 
 models::qwen4::LayerFactory Model::layer_factory() const {
     format_ = accepts_backbone(graph.backbone) ? select_format(source.get()) : Format::unsupported;
-    return factory_for<models::qwen4::Layer, Layer>(format_);
+    return factory_for<Layer>(format_);
 }
 
-models::qwen4_exp::LayerFactory RoutedModel::layer_factory() const {
+models::qwen4::LayerFactory RoutedModel::layer_factory() const {
     // Do not load a package for dense checkpoints or unrecognized sources.
     const auto format = accepts_backbone(graph.backbone) ? select_format(source.get()) : Format::unsupported;
     active_ = format != Format::unsupported && select_package(target_);
-    using Base = models::qwen4_exp::Layer;
-    return active_ ? factory_for<Base, RoutedLayer<Base>>(format) : nullptr;
+    return active_ ? factory_for<RoutedLayer>(format) : nullptr;
 }
 
 tensor::Tensor Model::repeat_hidden(const tensor::Tensor& hidden, std::int64_t streams) const {

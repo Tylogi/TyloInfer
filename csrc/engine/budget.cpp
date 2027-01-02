@@ -1,4 +1,5 @@
 #include "engine/budget.h"
+#include "engine/util/log.h"
 
 #include "engine/config.h"
 #include "engine/generation/prefill/budget.h"
@@ -13,7 +14,7 @@
 #include "engine/error.h"
 
 #include <algorithm>
-#include <iostream>
+#include <cinttypes>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -127,9 +128,8 @@ void Budget::reclaim(std::size_t bytes) {
         executor_.reclaim(primary_);
     }
     if (released)
-        std::cerr << "runtime_workspace_reclaim requested_bytes=" << bytes
-                  << " available_bytes=" << memory(primary_).allocatable << " prefix_released_bytes=" << released
-                  << '\n';
+        LOG_DBG("runtime_workspace_reclaim requested_bytes=%zu available_bytes=%zu prefix_released_bytes=%zu\n", bytes,
+                memory(primary_).allocatable, released);
 }
 
 void Budget::reclaim_kv(tensor::Device device, std::size_t bytes) {
@@ -171,9 +171,8 @@ void Budget::reserve_kv(tensor::Device device, std::size_t bytes, bool prefill) 
         if (available >= bytes)
             return;
     }
-    std::cerr << "runtime_context_growth requested_bytes=" << bytes << " available_bytes=" << available
-              << " prefill=" << prefill
-              << " dense_borrowed_bytes=" << executor_.residency().borrowed_dense_bytes(device) << '\n';
+    LOG_DBG("runtime_context_growth requested_bytes=%zu available_bytes=%zu prefill=%d dense_borrowed_bytes=%zu\n",
+            bytes, available, prefill, executor_.residency().borrowed_dense_bytes(device));
     throw engine::InferenceInputError(
         engine::InferenceInputErrorCode::ContextLength,
         device.is_cuda() ? "insufficient VRAM for context growth; reduce concurrent requests or prompt length"
@@ -378,8 +377,8 @@ void Budget::workspace(tensor::Device device, std::size_t bytes) {
     // decode program only if the loan still cannot cover the allocation.
     if (memory(device).allocatable < bytes)
         release_idle_graph(device, bytes);
-    std::cerr << "runtime_workspace_budget requested_bytes=" << bytes
-              << " available_bytes=" << memory(device).allocatable << " prefix_released_bytes=" << released << '\n';
+    LOG_DBG("runtime_workspace_budget requested_bytes=%zu available_bytes=%zu prefix_released_bytes=%zu\n", bytes,
+            memory(device).allocatable, released);
 }
 
 void Budget::prefill_workspace(tensor::Device device, std::size_t bytes) {
@@ -441,8 +440,8 @@ std::int64_t Budget::tiled_workspace(tensor::Device device, weights::Loan& loan,
     if (!admitted)
         throw std::runtime_error("insufficient prefill workspace after expert loan");
     if (admitted != requested)
-        std::cerr << "runtime_prefill_chunk_budget requested=" << requested << " compute=" << admitted
-                  << " available_bytes=" << after << '\n';
+        LOG_DBG("runtime_prefill_chunk_budget requested=%" PRId64 " compute=%" PRId64 " available_bytes=%zu\n",
+                requested, admitted, after);
     return admitted;
 }
 
@@ -566,8 +565,8 @@ std::int64_t Budget::prefill(std::size_t tokens, std::int64_t limit, std::size_t
                              bool automatic, bool allow_borrow) {
     const auto routing = executor_.residency().routing();
     if (retained_prefill(tokens, resumed)) {
-        std::cerr << "runtime_streamed_prefill retained_decode=1 tokens=" << tokens
-                  << " chunk=" << std::min<std::int64_t>(4, limit) << '\n';
+        LOG_DBG("runtime_streamed_prefill retained_decode=1 tokens=%zu chunk=%" PRId64 "\n", tokens,
+                std::min<std::int64_t>(4, limit));
     } else if (primary_.is_cuda() && routing.storage_misses) {
         const auto reserve = executor_.residency().storage_workspace_reserve();
         if (tokens > 8)
@@ -607,9 +606,10 @@ std::int64_t Budget::chunk(tensor::Device device, std::size_t tokens, std::int64
             engine::InferenceInputErrorCode::ContextLength,
             device.is_cuda() ? "insufficient CUDA workspace for prefill computation and expert transfer buffers"
                              : "insufficient device workspace for prefill computation and expert transfer buffers");
-    std::cerr << "runtime_prefill_plan mode=" << (automatic ? "auto" : "limited") << " tokens=" << tokens
-              << " limit=" << limit << " compute_chunk=" << chunk_size << " available_bytes=" << available
-              << " lendable_bytes=" << budget.lendable_bytes << " transfer_bytes=" << budget.transfer_bytes << '\n';
+    LOG_DBG("runtime_prefill_plan mode=%s tokens=%zu limit=%" PRId64 " compute_chunk=%" PRId64
+            " available_bytes=%zu lendable_bytes=%zu transfer_bytes=%zu\n",
+            (automatic ? "auto" : "limited"), tokens, limit, chunk_size, available, budget.lendable_bytes,
+            budget.transfer_bytes);
     return chunk_size;
 }
 
@@ -629,8 +629,8 @@ bool Budget::snapshot(tensor::Device device, std::size_t bytes, std::size_t peak
     workspace(device, needed);
     const auto available = memory(device).allocatable;
     if (available < needed) {
-        std::cerr << "runtime_session_cache action=skip reason=workspace_pressure"
-                  << " requested_bytes=" << needed << " available_bytes=" << available << '\n';
+        LOG_DBG("runtime_session_cache action=skip reason=workspace_pressure requested_bytes=%zu available_bytes=%zu\n",
+                needed, available);
         return false;
     }
     return true;

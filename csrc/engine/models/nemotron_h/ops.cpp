@@ -20,7 +20,6 @@
 
 #include <algorithm>
 #include <array>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -567,7 +566,6 @@ void load(Model& model, const ::tyloi::weights::Loader& weights, weights::LayerP
                 const int device = placement.device_for_layer(index);
                 MfqCudaGuard layer_guard(device);
                 const auto& type = model.metadata.layer_types.at(static_cast<std::size_t>(index));
-                std::cerr << "loading layer " << index << ' ' << type << " CUDA" << std::endl;
                 model.layers.push_back(load_layer(weights.for_layer(tensor::Device(tensor::kCUDA, device)), config,
                                                   index, type, tyloi::models::DenseFfnRole::target_layer,
                                                   model.kv_quantization));

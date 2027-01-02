@@ -12,7 +12,8 @@ import { selectDownloadFiles } from '@contracts/catalog/downloads';
 import { jobsApi } from '../api/jobs';
 import * as client from '../api/client';
 import { mediaApi } from '../api/media';
-import { sessionsApi } from '../api/sessions';
+import { sessionMode, sessionsApi } from '../api/sessions';
+import { performanceMetrics, tokenUsage } from '../features/chat/metrics';
 import { repositoryLabel } from '@contracts/catalog/recommended';
 import { recommendedCatalog, groupRecommendations } from '@ui/features/models/recommendedModels';
 import { analysisView, artifactView } from '@contracts/format/native';
@@ -33,26 +34,6 @@ function isRecord(value: unknown): value is JsonObject {
 
 function field(value: unknown, key: string): unknown {
   return isRecord(value) ? value[key] : undefined;
-}
-
-function objectField(value: unknown, key: string): JsonObject {
-  const result = field(value, key);
-  if (!isRecord(result)) throw new Error(`Expected object field ${key}`);
-  return result;
-}
-
-function messageBodyFromRequest(value: unknown): JsonObject {
-  const messages = field(value, 'messages');
-  if (!Array.isArray(messages) || !isRecord(messages[0]))
-    throw new Error('Expected a message request body');
-  return messages[0];
-}
-
-function messageBody(call: number): JsonObject {
-  const messages = field(itemAt(calls, call).body, 'messages');
-  if (!Array.isArray(messages) || !isRecord(messages[0]))
-    throw new Error(`Expected message body for call ${call}`);
-  return messages[0];
 }
 
 const model: ModelDescription = {
@@ -108,8 +89,8 @@ beforeEach(() => {
 
 it('cancels only the submitted request without looking up a replacement turn', async () => {
   handler = () => ({ requestId: 'old/turn', state: 'cancelled', outputMessageIds: [] });
-  const result = await sessionsApi.cancelResponse('session-a', 'old/turn');
-  expect(result.status).toBe('cancelled');
+  const result = await sessionsApi.cancelRequest('session-a', 'old/turn');
+  expect(result.state).toBe('cancelled');
   expect(calls.map(({ method, path }) => [method, path])).toEqual([
     ['POST', '/api/sessions/session-a/requests/old%2Fturn/cancel'],
   ]);
@@ -213,7 +194,7 @@ it('rejects synchronous read errors without poisoning the next read', async () =
   await expect(cached('failure', () => Promise.resolve(42))).resolves.toBe(42);
 });
 
-it('reuses the message snapshot for the response list and preserves tool result identity', async () => {
+it('loads requests and messages independently and preserves tool result identity', async () => {
   handler = (path) =>
     path.endsWith('/messages')
       ? {
@@ -231,59 +212,61 @@ it('reuses the message snapshot for the response list and preserves tool result 
           ],
         }
       : { requests: [{ requestId: 'r', state: 'completed', outputMessageIds: ['first'] }] };
-  const messages = sessionsApi.listMessages('session-a');
-  const responses = await sessionsApi.listResponses('session-a', undefined, messages);
+  const messages = await sessionsApi.listMessages('session-a');
+  const requests = await sessionsApi.listRequests('session-a');
   expect(calls.map((c) => c.path).sort()).toEqual([
     '/api/sessions/session-a/messages',
     '/api/sessions/session-a/requests',
   ]);
-  expect(itemAt(responses, 0).output_message_id).toBe('first');
-  expect(itemAt(await messages, 1).parts).toEqual([
-    { type: 'tool_result', call_id: 'right', result: 'ok', is_error: false },
-  ]);
+  expect(itemAt(requests, 0).outputMessageIds).toEqual(['first']);
+  expect(itemAt(messages, 1)).toEqual({
+    id: 'second',
+    role: 'tool',
+    tool_call_id: 'right',
+    content: 'ok',
+  });
 });
 
-it('restores inline attachments and exact tool arguments without requesting empty media IDs', async () => {
+it('loads stored and inline attachments without fetching metadata and keeps exact tool arguments', async () => {
   const content = [
+    { type: 'image', mediaId: 'a'.repeat(64) },
+    { type: 'document', mediaId: 'b'.repeat(64) },
     { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==', detail: 'high' } },
     { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWI=' } },
     { type: 'input_audio', input_audio: { format: 'wav', data: 'YWJj' } },
   ];
-  const args = '{"id":9007199254740993}';
-  handler = (path, method, body) => {
-    if (path.endsWith('/messages') && method === 'GET')
-      return {
-        messages: [
-          { id: 'm', role: 'user', content },
-          {
-            id: 't',
-            role: 'assistant',
-            content: '',
-            tool_calls: [
-              { id: 'read', type: 'function', function: { name: 'lookup', arguments: args } },
-            ],
-          },
-          { id: 'r', role: 'tool', tool_call_id: 'read', content: 'done' },
-        ],
-      };
-    if (path.endsWith('/messages'))
-      return {
-        session: { id: 's', metadata: {} },
-        messages: [{ id: 'new', ...messageBodyFromRequest(body) }],
-      };
-    throw new Error('Unexpected metadata request');
+  const tools = [
+    {
+      id: 'read',
+      type: 'function',
+      function: { name: 'lookup', arguments: '{"id":9007199254740993}' },
+    },
+  ];
+  const messages = [
+    { id: 'm', role: 'user', content, createdAt: '' },
+    { id: 't', role: 'assistant', content: null, tool_calls: tools, createdAt: '' },
+    { id: 'r', role: 'tool', tool_call_id: 'read', content: 'done', createdAt: '' },
+  ];
+  handler = () => ({ messages });
+  expect(await sessionsApi.listMessages('s')).toEqual(messages);
+  expect(calls).toHaveLength(1);
+});
+
+it('appends a protocol message and returns the server snapshot unchanged', async () => {
+  const message = { role: 'user', content: 'hello' } as const;
+  const result = {
+    session: { id: 's', revision: 2 },
+    messages: [{ id: 'm', ...message, createdAt: '' }],
   };
-  const messages = await sessionsApi.listMessages('s');
-  expect(itemAt(messages, 0).parts.map((p) => p.type)).toEqual(['image', 'video', 'audio']);
-  expect(itemAt(messages, 0).parts.map((p) => 'media' in p && p.media.byte_size)).toEqual([
-    1, 2, 3,
+  handler = () => result;
+  expect(await sessionsApi.appendMessage('s', 1, message)).toEqual(result);
+  expect(calls).toEqual([
+    {
+      path: '/api/sessions/s/messages',
+      method: 'POST',
+      body: { expectedRevision: 1, messages: [message] },
+    },
   ]);
-  for (const m of messages) await sessionsApi.appendMessage('s', 1, m.role, m.parts);
-  expect(field(messageBody(1), 'content')).toEqual(content);
-  const toolCalls = field(messageBody(2), 'tool_calls');
-  if (!Array.isArray(toolCalls) || !isRecord(toolCalls[0])) throw new Error('Expected tool call');
-  expect(field(objectField(toolCalls[0], 'function'), 'arguments')).toBe(args);
-  expect(field(messageBody(3), 'tool_call_id')).toBe('read');
 });
 
 it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
@@ -850,7 +833,7 @@ it('preserves session model selection and multimodal references in the native sc
     updatedAt: '',
   });
   const session = await sessionsApi.createSession('Sample', 'text', 'Chat');
-  expect(session.model).toBe('Sample');
+  expect(session.metadata.model).toBe('Sample');
   expect(itemAt(calls, 0).body).toEqual({
     title: 'Chat',
     metadata: { model: 'Sample', mode: 'text' },
@@ -1029,9 +1012,9 @@ it('prefers exact runtime IDs even when another loaded model uses the ID as a na
 
 it('rejects an append response without a stored message', async () => {
   handler = () => ({ messages: [] });
-  await expect(
-    sessionsApi.appendMessage('s', 1, 'user', [{ type: 'text', text: 'hi' }]),
-  ).rejects.toThrow('omitted the appended message');
+  await expect(sessionsApi.appendMessage('s', 1, { role: 'user', content: 'hi' })).rejects.toThrow(
+    'omitted the appended message',
+  );
 });
 
 it('rejects invalid download targets before contacting a repository', async () => {
@@ -1273,44 +1256,56 @@ it('clears cached samples without aborting in-flight reads on the same connectio
   await expect(fresh).resolves.toBe('loaded');
 });
 
-it.each(['update', 'rewind', 'fork'])('stops %s before writing to a new server', async (action) => {
+it('stops a metadata update before writing to a new server', async () => {
   vi.spyOn(sessionsApi, 'getSession').mockImplementation(async () => {
     await Promise.resolve();
     setApiServerInstance('new');
     return {
       id: 'a',
-      model: 'm',
-      mode: 'text',
-      state: 'idle',
       revision: 1,
-      runtime_instance_id: null,
       title: 'old',
-      metadata: {},
-      created_at: '',
-      updated_at: '',
+      metadata: { model: 'm' },
+      createdAt: '',
+      updatedAt: '',
+      archived: false,
     };
   });
-  vi.spyOn(sessionsApi, 'listMessages').mockImplementation(async () => {
-    await Promise.resolve();
-    setApiServerInstance('new');
-    return [];
-  });
-  const pending =
-    action === 'update'
-      ? sessionsApi.updateSession('a', { title: 'new' })
-      : action === 'rewind'
-        ? sessionsApi.rewindSession('a', 1, 'm', false)
-        : sessionsApi.forkSession('a', 'm');
-  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(
+    sessionsApi.updateSession('a', { metadata: { mode: 'voice' } }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
   expect(calls).toHaveLength(0);
 });
 
-it('stops document metadata lookup when the document server changes', async () => {
+it('uses the loaded revision and message ID for fork and rewind without another read', async () => {
+  handler = () => ({ id: 's', revision: 3 });
+  await sessionsApi.forkSession('s', 2, 'm', 'Branch');
+  await sessionsApi.rewindSession('s', 2, null);
+  expect(calls).toEqual([
+    {
+      path: '/api/sessions/s/fork',
+      method: 'POST',
+      body: { expectedRevision: 2, messageId: 'm', title: 'Branch' },
+    },
+    {
+      path: '/api/sessions/s/rewind',
+      method: 'POST',
+      body: { expectedRevision: 2, messageId: null },
+    },
+  ]);
+});
+
+it('rejects document metadata from a replaced server', async () => {
   const request = vi.spyOn(client, 'request').mockImplementationOnce(() => {
     setApiServerInstance('new');
-    return Promise.resolve({ text: 'old', createdAt: '' });
+    return Promise.resolve({
+      id: 'a',
+      name: 'doc',
+      mimeType: 'text/plain',
+      size: 1,
+      createdAt: '',
+    });
   });
-  await expect(mediaApi.createDocument('a', 'doc')).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(mediaApi.getMetadata('a')).rejects.toMatchObject({ name: 'AbortError' });
   expect(request).toHaveBeenCalledTimes(1);
 });
 
@@ -1356,12 +1351,17 @@ it('retains native request_metrics_json in saved responses and normalizes MTP fl
       metrics: { ...metrics, ...flags, usage },
     })),
   });
-  expect(await sessionsApi.listResponses('a', undefined, Promise.resolve([]))).toMatchObject([
-    { usage, performance: { ...metrics, mtp_available: true, mtp_used: false, mtp_cycles: 0 } },
-    { performance: { mtp_available: false } },
-    { performance: { mtp_available: true, mtp_used: false, processor_ms: 42 } },
-    { performance: null },
+  const requests = await sessionsApi.listRequests('a');
+  expect(requests.map(({ metrics }) => performanceMetrics(metrics))).toMatchObject([
+    { ...metrics, mtp_available: true, mtp_used: false, mtp_cycles: 0 },
+    { mtp_available: false },
+    { mtp_available: true, mtp_used: false, processor_ms: 42 },
+    null,
   ]);
+  expect(tokenUsage(requests[0]?.metrics)).toEqual(usage);
+  expect(requests[0]?.metrics?.mtp_available).toBe(1);
+  expect(performanceMetrics({ ...metrics, prefill_tps: Infinity })).toBeNull();
+  expect(tokenUsage({ usage: { ...usage, completion_tokens: NaN } })).toBeNull();
 });
 
 it('rejects malformed session modes and performance data from stored history', async () => {
@@ -1378,8 +1378,8 @@ it('rejects malformed session modes and performance data from stored history', a
           ],
         }
       : { metadata: { mode: 'bad' } };
-  expect((await sessionsApi.getSession('a')).mode).toBe('text');
-  expect(await sessionsApi.listResponses('a', undefined, Promise.resolve([]))).toMatchObject([
-    { usage: null, performance: null },
-  ]);
+  expect(sessionMode(await sessionsApi.getSession('a'))).toBe('text');
+  const [request] = await sessionsApi.listRequests('a');
+  expect(performanceMetrics(request?.metrics)).toBeNull();
+  expect(tokenUsage(request?.metrics)).toBeNull();
 });

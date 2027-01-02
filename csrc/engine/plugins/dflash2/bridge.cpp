@@ -1,10 +1,10 @@
 #include "engine/plugins/dflash2/bridge.h"
+#include "engine/util/log.h"
 #include "engine/plugins/cuda.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/ops/ops.h"
 #include "engine/models/common/block_planner.h"
 #include <cstddef>
-#include <iostream>
 
 namespace tyloi::optimizations::dflash2 {
 namespace {
@@ -102,7 +102,7 @@ const TyloInferDFlash2V1* resolve() noexcept {
 std::unique_ptr<Draft> make_draft(const models::CausalModel& target, const models::dflash2::Config& config,
                                   tensor::Device device) {
     const auto* api = device.is_cuda() ? resolve() : nullptr;
-    std::cerr << "draft_optimization=" << (api ? "dflash2" : "generic") << '\n';
+    LOG_DBG("draft_optimization=%s\n", (api ? "dflash2" : "generic"));
     if (api)
         return std::make_unique<OptimizedDraft>(target, config, device, *api);
     return std::make_unique<Draft>(target, config, device);

@@ -6,9 +6,11 @@ import { mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
+import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { credentials } from '@grpc/grpc-js';
+import { channelOptions } from '../rpc/generated/config.ts';
 import { WorkerControlServiceClient } from '../rpc/generated/worker.ts';
 import type { RealtimeClientEvent } from '../../contracts/generated/inference.ts';
 import { HostRpcClient } from '../rpc/client.ts';
@@ -191,9 +193,19 @@ await test('ending the Worker lease drains tyloi-engine and unlinks its socket',
   const root = await mkdtemp('/tmp/tyloi-engine-');
   const socket = join(root, 'worker.sock');
   const address = 'unix://' + socket;
-  const worker = spawn(join(dirname(executable), 'tyloi-engine'), ['--listen', address]);
+  const worker = spawn(join(dirname(executable), 'tyloi-engine'), [
+    '--listen',
+    address,
+    '--log-level',
+    'debug',
+  ]);
+  const diagnostics = text(worker.stderr);
   const exited = once(worker, 'exit', { signal: AbortSignal.timeout(20000) });
-  const client = new WorkerControlServiceClient(address, credentials.createInsecure());
+  const client = new WorkerControlServiceClient(
+    address,
+    credentials.createInsecure(),
+    channelOptions,
+  );
   t.after(async () => {
     client.close();
     if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGKILL');
@@ -212,6 +224,7 @@ await test('ending the Worker lease drains tyloi-engine and unlinks its socket',
   lease.end();
   await ended;
   assert.deepEqual(await exited, [0, null]);
+  assert.ok((await diagnostics).includes('Worker control service listening on ' + address));
   assert.equal(existsSync(socket), false);
 });
 

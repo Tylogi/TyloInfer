@@ -1,4 +1,5 @@
 #include "scheduler.h"
+#include "engine/util/log.h"
 #include "admission.h"
 #include "engine/error.h"
 #include "request.h"
@@ -6,7 +7,6 @@
 
 #include <algorithm>
 #include <exception>
-#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -100,10 +100,10 @@ void ScheduledEngine::start() {
         try {
             unload_model();
         } catch (const std::exception& error) {
-            std::cerr << "runtime_unload_cleanup error=" << error.what() << '\n';
+            LOG_WRN("runtime_unload_cleanup error=%s\n", error.what());
             std::terminate();
         } catch (...) {
-            std::cerr << "runtime_unload_cleanup error=unknown\n";
+            LOG_WRN("runtime_unload_cleanup error=unknown\n");
             std::terminate();
         }
         throw;
@@ -206,9 +206,9 @@ Scheduler::~Scheduler() {
     try {
         shutdown();
     } catch (const std::exception& error) {
-        std::cerr << "runtime_shutdown error=" << error.what() << '\n';
+        LOG_WRN("runtime_shutdown error=%s\n", error.what());
     } catch (...) {
-        std::cerr << "runtime_shutdown error=unknown\n";
+        LOG_WRN("runtime_shutdown error=unknown\n");
     }
 }
 void Scheduler::shutdown() {
@@ -687,9 +687,9 @@ void Scheduler::retire_failed() noexcept {
         try {
             std::rethrow_exception(failure);
         } catch (const std::exception& error) {
-            std::cerr << "request_cleanup error=" << error.what() << '\n';
+            LOG_WRN("request_cleanup error=%s\n", error.what());
         } catch (...) {
-            std::cerr << "request_cleanup error=unknown\n";
+            LOG_WRN("request_cleanup error=unknown\n");
         }
     }
 }
@@ -1018,9 +1018,9 @@ void Scheduler::loop() noexcept {
                     try {
                         engine_.unload_model();
                     } catch (const std::exception& error) {
-                        std::cerr << "runtime_unload_cleanup error=" << error.what() << '\n';
+                        LOG_WRN("runtime_unload_cleanup error=%s\n", error.what());
                     } catch (...) {
-                        std::cerr << "runtime_unload_cleanup error=unknown\n";
+                        LOG_WRN("runtime_unload_cleanup error=unknown\n");
                     }
                 }
                 try {

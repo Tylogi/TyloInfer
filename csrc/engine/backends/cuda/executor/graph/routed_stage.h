@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/backends/cuda/executor/graph/routed.h"
+#include "engine/util/log.h"
 #include "engine/backends/cuda/executor/graph/routed_copy.h"
 #include "engine/backends/cuda/executor/graph/routed_resident.h"
 #include "engine/backends/cuda/executor/graph/routed_requirements.h"
@@ -8,7 +9,6 @@
 #include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/backends/cuda/executor/residency/image_provider.h"
 #include "engine/weights/moe/cost.h"
-#include <atomic>
 #include <cassert>
 #include <climits>
 #include <cmath>
@@ -210,12 +210,11 @@ struct RoutedGraphStage {
             (observation.assigned && observation.cpu_ns == 0)) {
             banks[0]->cache->record_cpu_observation(false);
             if (!std::exchange(cpu_timing_reported, true))
-                std::fprintf(stderr,
-                             "runtime_routed_cpu_timing stage=%p sample=skipped reason=incomplete_lane_times "
-                             "start=%llu entered=%llu completed=%llu cpu_ns=%.3f missing=%zu assigned=%zu\n",
-                             static_cast<void*>(this), static_cast<unsigned long long>(times[0]),
-                             static_cast<unsigned long long>(times[1]), static_cast<unsigned long long>(times[2]),
-                             observation.cpu_ns, observation.missing, observation.assigned);
+                LOG_DBG("runtime_routed_cpu_timing stage=%p sample=skipped reason=incomplete_lane_times "
+                        "start=%llu entered=%llu completed=%llu cpu_ns=%.3f missing=%zu assigned=%zu\n",
+                        static_cast<void*>(this), static_cast<unsigned long long>(times[0]),
+                        static_cast<unsigned long long>(times[1]), static_cast<unsigned long long>(times[2]),
+                        observation.cpu_ns, observation.missing, observation.assigned);
             return;
         }
         automatic_cpu_split.observe(observation.missing, observation.target, observation.assigned,

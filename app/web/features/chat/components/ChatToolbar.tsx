@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react';
 import type { SessionMode } from '@contracts/api';
+import { sessionMode } from '../../../api/sessions';
 import { useChat } from '../ChatProvider';
-import { useConversationSelector } from '../state/conversationStore';
+import { useConversationStore } from '../state/conversationStore';
 import { useVoiceLevel } from '../../voice/voiceLevelStore';
 import { useSettings } from '../../settings/SettingsProvider';
 import { Icon } from '@ui/primitives/display';
@@ -25,7 +26,7 @@ const REASONING_LEVEL_LABELS: Record<string, [string, string]> = {
 
 export function ChatToolbar() {
   const { settings, updateSettings, tr, english } = useSettings();
-  const active = useConversationSelector(
+  const active = useConversationStore(
     (state) => state.sessions.find((session) => session.id === state.activeId) ?? null,
   );
   const voiceLevel = useVoiceLevel();
@@ -52,7 +53,7 @@ export function ChatToolbar() {
   const reasoningSwitch =
     reasoningValues.length === 2 && reasoningValues[0] === 'none' && reasoningValues[1] === 'on';
   const { voiceState } = voice;
-  const mode = active?.mode ?? 'text';
+  const mode = sessionMode(active);
   return (
     <>
       {capabilities &&
@@ -62,7 +63,7 @@ export function ChatToolbar() {
             aria-label={tr('交互模式', 'Interaction mode')}
             disabled={!conversationReady || busy || voiceState !== 'idle'}
             onChange={(event) => void selectInteractionMode(event.target.value as SessionMode)}
-            value={active?.mode ?? mode}
+            value={mode}
           >
             {(['text', 'voice', 'full_duplex'] as SessionMode[]).map((item) => {
               const feature = capabilities.model_capabilities.features;
@@ -85,11 +86,11 @@ export function ChatToolbar() {
           aria-label={tr('语音输入', 'Voice input')}
           aria-pressed={voiceState !== 'idle' && voiceState !== 'error'}
           className="voice-button"
-          disabled={!conversationReady || active?.mode === 'text' || busy}
+          disabled={!conversationReady || mode === 'text' || busy}
           onClick={() => void toggleVoice()}
           style={{ '--voice-level': voiceLevel } as CSSProperties}
           title={
-            active?.mode === 'text'
+            mode === 'text'
               ? tr('请先选择语音或全双工模式', 'Select voice or full duplex mode first')
               : voiceState === 'processing'
                 ? tr('语音处理中', 'Processing voice')
@@ -100,7 +101,7 @@ export function ChatToolbar() {
           <span />
         </button>
       )}
-      {realtimeAvailable && active?.mode !== 'text' && (
+      {realtimeAvailable && mode !== 'text' && (
         <Switch
           label={tr('语音播放', 'Voice playback')}
           checked={settings.playbackEnabled}
@@ -109,7 +110,7 @@ export function ChatToolbar() {
           }}
         />
       )}
-      {active?.mode === 'text' && visionSupported && (
+      {mode === 'text' && visionSupported && (
         <button
           aria-label={tr('视觉输入', 'Vision input')}
           aria-pressed={visionAvailable && effectiveSettings.enableVision}
@@ -128,7 +129,7 @@ export function ChatToolbar() {
           {tr('视觉', 'Vision')}
         </button>
       )}
-      {active?.mode === 'text' && mtpSupported && (
+      {mode === 'text' && mtpSupported && (
         <button
           aria-label="MTP"
           aria-pressed={mtpAvailable && effectiveSettings.enableMtp}
@@ -152,12 +153,12 @@ export function ChatToolbar() {
           MTP
         </button>
       )}
-      {active?.mode === 'text' && reasoningSwitch && (
+      {mode === 'text' && reasoningSwitch && (
         <button
-          aria-pressed={inference.sampling.reasoning_effort === 'on'}
+          aria-pressed={inference.options.reasoningEffort === 'on'}
           onClick={() => {
             updateGlobalInference({
-              reasoningEffort: inference.sampling.reasoning_effort === 'on' ? 'none' : 'on',
+              reasoningEffort: inference.options.reasoningEffort === 'on' ? 'none' : 'on',
             });
           }}
           type="button"
@@ -166,12 +167,12 @@ export function ChatToolbar() {
           {tr('思考', 'Thinking')}
         </button>
       )}
-      {active?.mode === 'text' && !reasoningSwitch && reasoningValues.length > 0 && (
+      {mode === 'text' && !reasoningSwitch && reasoningValues.length > 0 && (
         <label
           className="composer-reasoning-control"
           data-active={
             Boolean(
-              inference.sampling.reasoning_effort && inference.sampling.reasoning_effort !== 'none',
+              inference.options.reasoningEffort && inference.options.reasoningEffort !== 'none',
             ) || undefined
           }
           title={tr('思考档位', 'Reasoning effort')}
@@ -185,7 +186,7 @@ export function ChatToolbar() {
             onChange={(event) => {
               updateGlobalInference({ reasoningEffort: event.target.value });
             }}
-            value={inference.sampling.reasoning_effort ?? ''}
+            value={inference.options.reasoningEffort ?? ''}
           >
             {reasoningValues.map((value) => (
               <option key={value} value={value}>

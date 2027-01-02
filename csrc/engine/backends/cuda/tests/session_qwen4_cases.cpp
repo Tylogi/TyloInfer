@@ -3,16 +3,13 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/session.h"
-#include "engine/models/qwen4_exp/ops.h"
-#include "engine/models/qwen4/ops.h"
-#include "engine/models/qwen4/cuda.h"
-#include "engine/models/qwen4_exp/cuda.h"
+#include "engine/models/qwen4/model.h"
+#include "engine/models/qwen4/state.h"
+#include "engine/backends/cuda/executor/graph/qwen4/batch.h"
 #include "engine/models/common/vision/grid_vision.h"
 #include "engine/models/qwen4/components.h"
 #include "engine/models/qwen4/session_codec.h"
-#include "engine/models/qwen4_exp/components.h"
 #include "engine/models/dflash2/model.h"
-#include "engine/models/qwen4_exp/session_codec.h"
 #include "engine/models/session/cache.h"
 #include "engine/models/session/state.h"
 #include "engine/requests/request.h"
@@ -25,8 +22,8 @@
 
 namespace tyloi::cuda::test::session_capture_placement_detail {
 namespace ops = ::tyloi::ops;
-template <class Model = models::qwen4_exp::Model, class Layer = models::qwen4_exp::Layer>
-Model qwen4_test_model(TestExecution& test, int layers = 1) {
+using namespace models::qwen4;
+Model qwen4_test_model(TestExecution& test, Variant variant, int layers = 1) {
     constexpr std::int64_t hidden = 32, width = 128, kernel = 4, channels = 3 * width;
     constexpr std::int64_t vocab = 16, maximum = 512;
     const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
@@ -37,9 +34,8 @@ Model qwen4_test_model(TestExecution& test, int layers = 1) {
         return host.to(test.device);
     };
 
-    Model model;
+    Model model(variant);
     model.device = test.device;
-    model.config = {};
     model.config.hidden = hidden;
     model.config.maximum = maximum;
     model.config.layers = layers;
@@ -80,14 +76,10 @@ Model qwen4_test_model(TestExecution& test, int layers = 1) {
     return model;
 }
 
-template <bool experimental> void qwen4_batch_restore() {
-    using Model = std::conditional_t<experimental, models::qwen4_exp::Model, models::qwen4::Model>;
-    using Layer = std::conditional_t<experimental, models::qwen4_exp::Layer, models::qwen4::Layer>;
-    using State = std::conditional_t<experimental, models::qwen4_exp::State, models::qwen4::State>;
-    using Graph = std::conditional_t<experimental, models::qwen4_exp::Qwen4BatchDecodeGraph,
-                                     models::qwen4::Qwen4BatchDecodeGraph>;
+void qwen4_batch_restore(Variant variant) {
+    using Graph = Qwen4BatchDecodeGraph;
     TestExecution test;
-    auto model = qwen4_test_model<Model, Layer>(test);
+    auto model = qwen4_test_model(test, variant);
     State first(model), second(model);
     const auto prefix =
         cuda::arange(1, 4, tensor::TensorOptions{}.device(test.device).dtype(tensor::kInt64)).reshape({1, 3});
@@ -130,10 +122,10 @@ template <bool experimental> void qwen4_batch_restore() {
 
 void qwen4_discovery_retry() {
     TestExecution test;
-    auto model = qwen4_test_model(test);
+    auto model = qwen4_test_model(test, Variant::preview);
     const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
 
-    models::qwen4_exp::State retry(model), control(model);
+    models::qwen4::State retry(model), control(model);
     const auto prefix = cuda::arange(1, 4, options.dtype(tensor::kInt64)).reshape({1, 3});
     for (auto* state : {&retry, &control})
         (void)model.forward({.ids = prefix, .advance = true}, *state);
@@ -149,7 +141,7 @@ void qwen4_discovery_retry() {
     std::vector<std::vector<std::pair<tensor::Device, std::size_t>>> discoveries;
     const models::ForwardOptions forward_options{};
     const models::DecodeOptions decode_options{};
-    const auto decode = [&](models::qwen4_exp::State& state, std::int64_t token, bool reject) {
+    const auto decode = [&](models::qwen4::State& state, std::int64_t token, bool reject) {
         discoveries.clear();
         engine::Capture capture(test.executor, test.weights, test.budget, test.device);
         auto job = model.decode({.ids = cuda::full({1, 1}, token, options.dtype(tensor::kInt64))}, state,
@@ -212,13 +204,10 @@ void qwen4_discovery_retry() {
     same(capture_session_tensor(retry.positions, true), capture_session_tensor(control.positions, true));
 }
 
-template <bool attention_input> void qwen4_draft_taps() {
-    using Model = std::conditional_t<attention_input, models::qwen4::Model, models::qwen4_exp::Model>;
-    using Layer = std::conditional_t<attention_input, models::qwen4::Layer, models::qwen4_exp::Layer>;
-    using State = std::conditional_t<attention_input, models::qwen4::State, models::qwen4_exp::State>;
-    using Components = std::conditional_t<attention_input, models::qwen4::Components, models::qwen4_exp::Components>;
+void qwen4_draft_taps(Variant variant) {
+    const bool attention_input = variant == Variant::released;
     TestExecution test;
-    auto model = qwen4_test_model<Model, Layer>(test, 2);
+    auto model = qwen4_test_model(test, variant, 2);
     models::dflash2::Config config{};
     config.target_layers = {0};
     config.window = 512;
@@ -271,7 +260,7 @@ template <bool attention_input> void qwen4_draft_taps() {
     models::Input::Trace trace;
     tensor::Tensor raw;
     (void)model.forward({.ids = ids, .trace = &trace, .raw_hidden = &raw, .advance = true}, eager);
-    if constexpr (attention_input)
+    if (attention_input)
         close(raw, model.layers[1]->attention_gr.pre(trace.at(1)).mixed);
     else
         close(raw, trace.at(1));
@@ -291,6 +280,8 @@ template <bool attention_input> void qwen4_draft_taps() {
     while (auto step = job.next()) {
         if (step.graph)
             capture.step(*step.graph);
+        require(!step.value || step.value->phase != models::Prefill::Phase::progress,
+                "Qwen4 emitted diagnostic progress at the default log level");
         if (step.value && step.value->phase == models::Prefill::Phase::complete) {
             close(step.value->raw, reference);
             completed = true;
@@ -338,26 +329,31 @@ template <bool attention_input> void qwen4_draft_taps() {
     restore->publish();
     require(layered.position() == static_cast<std::int64_t>(history.size()),
             "restored prefix changed its token boundary");
-    using OtherModel = std::conditional_t<attention_input, models::qwen4_exp::Model, models::qwen4::Model>;
-    using OtherLayer = std::conditional_t<attention_input, models::qwen4_exp::Layer, models::qwen4::Layer>;
-    using OtherState = std::conditional_t<attention_input, models::qwen4_exp::State, models::qwen4::State>;
-    auto other_model = qwen4_test_model<OtherModel, OtherLayer>(test, 2);
-    OtherState other(other_model);
+    const auto other_variant = attention_input ? Variant::preview : Variant::released;
+    auto other_model = qwen4_test_model(test, other_variant, 2);
+    State other(other_model);
+    bool wrong_magic = false;
+    try {
+        (void)decode_session(other_variant, {payload}, history, history.size());
+    } catch (const CudaSessionStateError&) {
+        wrong_magic = true;
+    }
+    require(wrong_magic, "Qwen4 accepted the other variant's prefix magic");
     bool rejected = false;
     try {
         (void)other.prepare_restore(decoded, nullptr);
     } catch (const std::exception&) {
         rejected = true;
     }
-    require(rejected, "different model classes shared a prefix snapshot");
+    require(rejected, "different model variants shared a prefix snapshot");
 }
 
 void qwen4_cases() {
-    qwen4_batch_restore<false>();
-    qwen4_batch_restore<true>();
+    qwen4_batch_restore(Variant::released);
+    qwen4_batch_restore(Variant::preview);
     qwen4_discovery_retry();
-    qwen4_draft_taps<false>();
-    qwen4_draft_taps<true>();
+    qwen4_draft_taps(Variant::preview);
+    qwen4_draft_taps(Variant::released);
 }
 
 } // namespace tyloi::cuda::test::session_capture_placement_detail

@@ -451,7 +451,7 @@ void test('visual history is checked before a new turn and preserved across repl
   const { media, sessions } = await fixture(t);
   const session = sessions.create();
   const file = await media.put(Buffer.from('video'), { name: 'video.mp4', mimeType: 'video/mp4' });
-  const video = { type: 'video', mediaId: file.id };
+  const video = { type: 'video' as const, mediaId: file.id };
   const [first] = session.append([{ role: 'user', content: [video] }], 0).messages;
   const input = request({ expectedRevision: 1, messages: [{ role: 'user', content: [video] }] });
   const capabilities = {

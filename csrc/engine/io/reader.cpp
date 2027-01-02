@@ -7,7 +7,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -102,26 +101,6 @@ std::size_t direct_chunk_limit(std::size_t alignment) {
     return std::max<std::size_t>(1, (1u << 20) / alignment) * alignment;
 }
 std::size_t direct_wave_limit(std::size_t alignment) { return std::max<std::size_t>(8u << 20, alignment); }
-void report_direct_chunking(std::size_t bytes, std::size_t limit) {
-    if (bytes <= limit)
-        return;
-    static std::atomic<bool> reported{false};
-    if (!reported.load(std::memory_order_relaxed) && !reported.exchange(true, std::memory_order_relaxed))
-        std::fprintf(
-            stderr,
-            "model_direct_read_chunks scope=first_large_range enabled=1 max_request_bytes=%zu logical_bytes=%zu\n",
-            limit, bytes);
-}
-void copy_read_buffer(void* destination, const void* source, std::size_t bytes) {
-    // Large packed fields are normally consumed by a later DMA. Avoid
-    // write-allocating medium fields while preserving independent I/O workers.
-    memory::copy_host_range({destination, source, bytes});
-    static std::atomic<bool> reported{false};
-    if (bytes >= (256u << 10) && bytes < (2u << 20) && !reported.load(std::memory_order_relaxed) &&
-        !reported.exchange(true, std::memory_order_relaxed))
-        std::fprintf(stderr, "model_read_copy scope=first_medium_bounce enabled=1 strategy=host_copy bytes=%zu\n",
-                     bytes);
-}
 } // namespace
 
 const char* file_read_mode_name(FileReadMode mode) noexcept {
@@ -207,13 +186,6 @@ struct FileRangeReader::Impl {
                 result.charge->fetch_sub(result.bytes, std::memory_order_relaxed);
                 result.charge.reset();
             }
-        }
-        if (result.data) {
-            static std::atomic<bool> reported{false};
-            if (!reported.load(std::memory_order_relaxed) && !reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr,
-                             "model_direct_staging_pool scope=first_reuse shared=1 max_idle_bytes=%zu bytes=%zu\n",
-                             StagingPool::budget, result.bytes);
         }
         if (!result.data) {
             // Sector-aligned size classes reuse ordinary expert images across
@@ -672,7 +644,7 @@ void FileRangeReader::read(std::uint64_t offset, std::byte* destination, std::si
             if (actual < span)
                 throw std::runtime_error("model file was truncated during range read");
             if (bounce)
-                copy_read_buffer(destination, static_cast<std::byte*>(buffer.data) + prefix, copy_bytes);
+                memory::copy_host_range({destination, static_cast<std::byte*>(buffer.data) + prefix, copy_bytes});
             destination += copy_bytes;
             offset += copy_bytes;
             size -= copy_bytes;
@@ -759,9 +731,6 @@ struct LinuxAioContext {
             return false;
         if (failure)
             throw std::system_error(failure, std::generic_category(), "submit Linux model-file batch");
-        static std::atomic<bool> reported{false};
-        if (!reported.exchange(true, std::memory_order_relaxed))
-            std::fprintf(stderr, "model_linux_aio_batch enabled=1 max_requests=64\n");
         return true;
     }
 };
@@ -907,7 +876,6 @@ void FileRangeReader::read_batch(const std::vector<encoding::ReadSpan>& spans) c
                 }
                 const auto offset = span.offset + span_offset;
                 const auto base = offset / alignment * alignment;
-                report_direct_chunking(span.size - span_offset, limit);
                 auto* request = &requests[count].emplace(*impl_);
                 request->prefix = static_cast<std::size_t>(offset - base);
                 request->bytes = std::min(span.size - span_offset, limit - request->prefix);
@@ -934,23 +902,6 @@ void FileRangeReader::read_batch(const std::vector<encoding::ReadSpan>& spans) c
                 ++count;
             }
             storage.ensure(batch_bytes);
-            static std::atomic<bool> aligned_reported{false};
-            if (!aligned_reported.load(std::memory_order_relaxed)) {
-                std::size_t direct = 0;
-                for (std::size_t i = 0; i < count; ++i)
-                    direct += requests[i]->aligned_target;
-                if (direct && !aligned_reported.exchange(true, std::memory_order_relaxed))
-                    std::fprintf(
-                        stderr,
-                        "model_direct_batch_target enabled=1 requests=%zu direct_requests=%zu staging_bytes=%zu\n",
-                        count, direct, batch_bytes);
-            }
-            static std::atomic<bool> reported{false};
-            if (count > 1 && batch_bytes && !reported.load(std::memory_order_relaxed) &&
-                !reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr,
-                             "model_direct_staging_batch enabled=1 requests=%zu bytes=%zu arena_allocations=1\n", count,
-                             batch_bytes);
             // Keep every IO request in this bounded batch outstanding before
             // waiting for completion. Ordinary expert field batches fit here.
             const auto finish_request = [&](std::size_t i, std::size_t actual) {
@@ -995,8 +946,9 @@ void FileRangeReader::read_batch(const std::vector<encoding::ReadSpan>& spans) c
             for (std::size_t i = 0; i < count; ++i) {
                 auto& request = requests[i];
                 if (!request->aligned_target)
-                    copy_read_buffer(request->destination, static_cast<std::byte*>(request->storage) + request->prefix,
-                                     request->bytes);
+                    memory::copy_host_range({request->destination,
+                                             static_cast<std::byte*>(request->storage) + request->prefix,
+                                             request->bytes});
                 impl_->logical.fetch_add(request->bytes, std::memory_order_relaxed);
             }
             for (std::size_t i = 0; i < count; ++i)
@@ -1059,7 +1011,6 @@ void FileRangeReader::read_batch(const std::vector<encoding::ReadSpan>& spans) c
                 }
                 const auto offset = span.offset + consumed, base = offset / alignment * alignment;
                 const auto prefix = std::size_t(offset - base);
-                report_direct_chunking(span.size - consumed, request_limit);
                 const auto copy = std::min(span.size - consumed, request_limit - prefix);
                 const auto allocation = (prefix + copy + alignment - 1) / alignment * alignment;
                 if (count && allocation > wave_limit - bytes)
@@ -1076,17 +1027,6 @@ void FileRangeReader::read_batch(const std::vector<encoding::ReadSpan>& spans) c
             if (!count)
                 continue;
             storage.ensure(staging_bytes);
-            static std::atomic<bool> aligned_reported{false};
-            if (!aligned_reported.load(std::memory_order_relaxed)) {
-                std::size_t direct = 0;
-                for (std::size_t i = 0; i < count; ++i)
-                    direct += parts[i].aligned_target;
-                if (direct && !aligned_reported.exchange(true, std::memory_order_relaxed))
-                    std::fprintf(
-                        stderr,
-                        "model_direct_batch_target enabled=1 requests=%zu direct_requests=%zu staging_bytes=%zu\n",
-                        count, direct, staging_bytes);
-            }
             const auto target = [&](const Part& part) {
                 return part.aligned_target ? part.destination
                                            : static_cast<std::byte*>(storage.slab.data) + part.staging;
@@ -1120,7 +1060,7 @@ void FileRangeReader::read_batch(const std::vector<encoding::ReadSpan>& spans) c
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& part = parts[i];
                 if (!part.aligned_target)
-                    copy_read_buffer(part.destination, target(part) + part.prefix, part.bytes);
+                    memory::copy_host_range({part.destination, target(part) + part.prefix, part.bytes});
                 impl_->logical.fetch_add(part.bytes, std::memory_order_relaxed);
             }
         }
@@ -1247,7 +1187,8 @@ void FileRangeReader::read_coalesced(const std::vector<encoding::ReadSpan>& span
                 std::upper_bound(merged.begin(), merged.end(), span.offset,
                                  [](std::uint64_t at, const Interval& interval) { return at < interval.first; });
             const auto index = std::size_t(found - merged.begin() - 1);
-            copy_read_buffer(span.destination, reads[index].destination + span.offset - merged[index].first, span.size);
+            memory::copy_host_range(
+                {span.destination, reads[index].destination + span.offset - merged[index].first, span.size});
         }
     // read_batch counted the merged ranges; report the original requested
     // bytes, including repeated/overlapping reads, without resetting peers.
@@ -1255,13 +1196,6 @@ void FileRangeReader::read_coalesced(const std::vector<encoding::ReadSpan>& span
         impl_->logical.fetch_add(logical_bytes - physical_bytes, std::memory_order_relaxed);
     else
         impl_->logical.fetch_sub(physical_bytes - logical_bytes, std::memory_order_relaxed);
-    static std::atomic<bool> reported{false};
-    if (bytes >= (1u << 20) && !reported.load(std::memory_order_relaxed) &&
-        !reported.exchange(true, std::memory_order_relaxed))
-        std::fprintf(
-            stderr,
-            "model_coalesced_read scope=first_large_read enabled=1 ranges=%zu groups=%zu aligned_storage_bytes=%zu\n",
-            spans.size(), merged.size(), storage.slab.bytes);
 }
 
 struct AsyncRangeReader::Impl {

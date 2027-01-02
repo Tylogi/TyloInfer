@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { credentials, Metadata, status, type ServiceError } from '@grpc/grpc-js';
+import { channelOptions } from '../rpc/generated/config.ts';
 import { HostControlServiceClient, HostControlServiceService } from '../rpc/generated/host.ts';
 import { gguf } from './rpc-gguf.ts';
 import { HostRpcClient } from '../rpc/client.ts';
@@ -83,11 +84,11 @@ async function startHost(
       ? (await waitForFile(endpointFile),
         JSON.parse(await readFile(endpointFile, 'utf8')) as Endpoint)
       : { endpoint: listen };
-    const client = new HostControlServiceClient(endpoint.endpoint, credentials.createInsecure(), {
-      'grpc.use_local_subchannel_pool': 1,
-      'grpc.max_receive_message_length': 64 * 1024 * 1024,
-      'grpc.max_send_message_length': 64 * 1024 * 1024,
-    });
+    const client = new HostControlServiceClient(
+      endpoint.endpoint,
+      credentials.createInsecure(),
+      channelOptions,
+    );
     await new Promise<void>((resolve, reject) => {
       client.waitForReady(deadline(10_000), (error) => {
         if (error) {
@@ -164,6 +165,21 @@ function auth(token: string): Metadata {
   const metadata = new Metadata();
   metadata.set('authorization', `Bearer ${token}`);
   return metadata;
+}
+
+for (const source of ['--log-level', 'TYLOINFER_LOG_LEVEL']) {
+  void test(`host rejects invalid ${source} at startup`, { skip: !hasHost }, () => {
+    assert.ok(executable);
+    const args = ['--listen', '127.0.0.1:0'];
+    if (source === '--log-level') args.push('--log-level', 'bogus');
+    const result = spawnSync(executable, args, {
+      env: { ...process.env, TYLOINFER_LOG_LEVEL: source === '--log-level' ? 'warn' : 'bogus' },
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.trim(), 'Expected log level debug, info, warn, error or off');
+  });
 }
 
 void test('closing while allocating an endpoint prevents a late host spawn', async () => {

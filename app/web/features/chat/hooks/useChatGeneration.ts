@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { GenerationController, type GenerationCallbacks } from '../state/generationController';
+import { GenerationController } from '../state/generationController';
+import { useConversationStore } from '../state/conversationStore';
 
-export function useChatGeneration(callbacks: GenerationCallbacks) {
-  const [controller] = useState(() => new GenerationController(callbacks));
-  useEffect(() => {
-    controller.setCallbacks(callbacks);
-  }, [callbacks, controller]);
+export function useChatGeneration() {
+  const [controller] = useState(() => {
+    const { setSessions, applySynchronized } = useConversationStore.getState();
+    return new GenerationController({
+      onSessionUpdated: (updated) => {
+        setSessions((current) =>
+          current.map((session) => (session.id === updated.id ? updated : session)),
+        );
+      },
+      onSynchronized: applySynchronized,
+    });
+  });
   const phase = useSyncExternalStore(controller.subscribe, controller.getPhase);
   useEffect(
     () => () => {

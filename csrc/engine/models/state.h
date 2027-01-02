@@ -20,6 +20,7 @@ struct MtpSessionState;
 
 namespace tyloi::models {
 
+class CausalModel;
 struct ForwardOptions;
 struct Input;
 struct Mtp;
@@ -55,8 +56,12 @@ class MtpState {
 };
 
 class State {
-  public:
+  protected:
     State() = default;
+    explicit State(const CausalModel& owner) : owner_(&owner) {}
+
+  public:
+    bool belongs_to(const CausalModel& model) const noexcept { return owner_ == &model; }
     State(State&&) noexcept = default;
     State& operator=(State&&) noexcept = default;
     State(const State&) = delete;
@@ -121,6 +126,28 @@ class State {
     // This State outlives the transaction.
     virtual std::unique_ptr<Restore> prepare_restore(const ::TextSessionState& snapshot,
                                                      const Mtp* predictor_model = nullptr);
+
+  private:
+    const CausalModel* owner_ = nullptr;
 };
+
+template <class T, class Base, class Owner> T* state_if(Base* value, const Owner& owner) noexcept {
+    auto* state = dynamic_cast<T*>(value);
+    return state && state->belongs_to(owner) ? state : nullptr;
+}
+
+template <class T, class Base, class Owner> T& checked_state(Base* value, const Owner& owner) {
+    if (auto* state = state_if<T>(value, owner))
+        return *state;
+    throw std::invalid_argument("state type or model instance does not match");
+}
+
+template <class T, class Base, class Owner> T& checked_state(Base& value, const Owner& owner) {
+    return checked_state<T>(&value, owner);
+}
+
+template <class T, class Base, class Owner> const T& checked_state(const Base& value, const Owner& owner) {
+    return checked_state<const T>(&value, owner);
+}
 
 } // namespace tyloi::models

@@ -1,4 +1,5 @@
 #include "context.h"
+#include "engine/util/log.h"
 #include "stream.h"
 #include "device.h"
 #include "resident_allocations.h"
@@ -690,9 +691,9 @@ void Context::retire_routed_segment(void* pointer, cudaStream_t stream) noexcept
             try {
                 std::rethrow_exception(std::current_exception());
             } catch (const std::exception& error) {
-                std::fprintf(stderr, "runtime_routed_segment_retirement error=%s\n", error.what());
+                LOG_WRN("runtime_routed_segment_retirement error=%s\n", error.what());
             } catch (...) {
-                std::fputs("runtime_routed_segment_retirement error=unknown\n", stderr);
+                LOG_WRN("runtime_routed_segment_retirement error=unknown\n");
             }
             segment.retired.reset();
             segment.unfenced_ticket = routed_segments_->unfenced_issued.fetch_add(1, std::memory_order_release) + 1;

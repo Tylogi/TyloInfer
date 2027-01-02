@@ -207,8 +207,6 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
         co_yield tyloi::StepState::advanced;
     }
     state.cache_pos = end;
-    std::cerr << "runtime_deepseek_v41_ced_prefill tokens=" << tokens << " encoder_layers=" << split
-              << " decoder_tokens=" << replay_tokens << " compute_chunk=" << compute << '\n';
     tyloi::models::Prefill result;
     result.hidden =
         finalize_hidden(state, tyloi::ops::copy(tail_hidden, tensor::Device(tensor::kCUDA, primary_device)).dense(),

@@ -1,6 +1,5 @@
 #include "model_optimization_cases.h"
 #include "engine/models/qwen4/factory.h"
-#include "engine/models/qwen4_exp/factory.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "capture_fixture.h"
@@ -102,7 +101,7 @@ static void test_selected_experts(const auto& layer) {
     std::cout << "Qwen4 top-8: exact ties/nonfinite, shape/dtype/activation and changed graph PASS\n";
 }
 
-static void test_shared_routing(models::qwen4_exp::Model& model, bool installed) {
+static void test_shared_routing(models::qwen4::Model& model, bool installed) {
     auto source = std::make_shared<PackageSource>();
     model.source = source;
     model.graph.backbone = "qwen4_exp";
@@ -110,7 +109,7 @@ static void test_shared_routing(models::qwen4_exp::Model& model, bool installed)
     source->records.push_back({"projection.weight", "TQ", "TQ"});
     for (const auto target :
          {tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), tyloi::tensor::Device(tyloi::tensor::kCPU)}) {
-        auto disabled = models::qwen4_exp::make_model(target, target.is_cpu());
+        auto disabled = models::qwen4::make_model(target, models::qwen4::Variant::preview, target.is_cpu());
         disabled->source = source;
         disabled->graph.backbone = "qwen4_exp";
         require(!disabled->layer_factory(), "disabled or CPU model enabled routed callbacks");
@@ -129,7 +128,7 @@ static void test_shared_routing(models::qwen4_exp::Model& model, bool installed)
     spec.activation = ops::MlpActivation::silu_gated;
     layer->configure_experts(spec);
     require(spec.fixed && spec.indexed_down && !spec.gate_up, "TQ expert callbacks missing");
-    models::qwen4_exp::Layer reference;
+    models::qwen4::Layer reference;
     for (int rows : {1, 4, 9}) {
         auto input = random_values({rows, 37}, tyloi::tensor::kFloat16, 15 + rows);
         auto weight = random_values({256, 37}, tyloi::tensor::kFloat32, 71);
@@ -179,13 +178,12 @@ int main(int argc, char** argv) try {
     }
     require(!(router_only && moe_hc_only) && !(expect_present && expect_absent),
             "package test selectors are mutually exclusive");
-    static_assert(!std::is_base_of_v<models::qwen4_exp::Model, models::qwen4::Model>);
-    auto flash = models::qwen4_exp::make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0));
+    auto flash = make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), Variant::preview);
     require(flash->optimization_package().empty() && !flash->layer_factory(),
             "unloaded Flash-Next claimed an optimization package");
-    auto cpu = make_model(tyloi::tensor::Device(tyloi::tensor::kCPU));
-    auto generic = make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), false);
-    auto selected = make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0));
+    auto cpu = make_model(tyloi::tensor::Device(tyloi::tensor::kCPU), Variant::released);
+    auto generic = make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), Variant::released, false);
+    auto selected = make_model(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), Variant::released);
     if (expect_present || expect_absent)
         require(selected->optimization_package().empty() == expect_absent,
                 "runtime plugin selection did not match the expected installation");

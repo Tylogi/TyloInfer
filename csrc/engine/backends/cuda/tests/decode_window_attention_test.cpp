@@ -21,7 +21,6 @@ namespace tb = tyloi::cuda;
 using tyloi::tensor::DenseTensor;
 using namespace tyloi::cuda;
 using namespace tyloi;
-using namespace tyloi::models::qwen4_exp;
 using tyloi::cuda::test::gdn_weights;
 using tyloi::cuda::test::GdnFixture;
 using tyloi::cuda::test::qsa_weights;

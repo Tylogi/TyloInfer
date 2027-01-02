@@ -2,6 +2,7 @@ import { ArrowDownIcon } from '@phosphor-icons/react';
 import { useSettings } from '../../settings/SettingsProvider';
 import { useJobStore } from '../../../stores/jobStore';
 import { formatNumber, errorMessage } from '@contracts/format/numbers';
+import { sessionMode } from '../../../api/sessions';
 import { ChatComposer } from './ChatComposer';
 import { ChatToolbar } from './ChatToolbar';
 import type { ChatPageProps } from '../hooks/useChatPageState';
@@ -29,7 +30,7 @@ export function ChatInputArea({ page }: ChatPageProps) {
   );
   const voiceComponent = inference.voiceComponent;
   const needsVoiceOutputComponent =
-    active?.mode === 'full_duplex' &&
+    sessionMode(active) === 'full_duplex' &&
     Boolean(inference.capabilities?.model_capabilities.features.audio_output) &&
     !inference.realtimeAvailable;
   return (

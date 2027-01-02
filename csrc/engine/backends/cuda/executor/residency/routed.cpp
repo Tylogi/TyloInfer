@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/util/log.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/float_bank.h"
@@ -524,7 +525,7 @@ Residency::PrefillReservation::~PrefillReservation() {
         try {
             cache_->resize_budget(previous_, true);
         } catch (const std::exception& error) {
-            std::cerr << "runtime_prefill_reservation restore_error=" << error.what() << '\n';
+            LOG_WRN("runtime_prefill_reservation restore_error=%s\n", error.what());
         }
     }
 }

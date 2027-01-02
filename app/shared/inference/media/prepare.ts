@@ -46,8 +46,7 @@ export async function prepareMedia(
         continue;
       }
       signal?.throwIfAborted();
-      const id =
-        part.type.endsWith('_url') || part.type === 'input_audio' ? undefined : part.mediaId;
+      const id = 'mediaId' in part ? part.mediaId : undefined;
       const data = id
         ? await waitWithSignal(storage!.read(id, signal), signal)
         : Buffer.from(inlineData(part), 'base64');

@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/matvec.h"
@@ -8,8 +9,7 @@
 #include "engine/backends/cuda/ops/projection/prefill.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ops.h"
-#include "engine/models/qwen4/ops.h"
-#include "engine/models/qwen4_exp/ops.h"
+#include "engine/models/qwen4/model.h"
 #include "gguf_storage_fixture.h"
 #include "gguf_projection_cases.h"
 #include "gguf_storage_cases.h"
@@ -31,10 +31,7 @@ namespace gg = tyloi::cuda::gguf;
 using tyloi::encoding::GgmlQuantizedTensor;
 using tyloi::tensor::DenseTensor;
 using tyloi::tensor::Tensor;
-static void require(bool condition, const char* message) {
-    if (!condition)
-        throw std::runtime_error(message);
-}
+using tyloi::test::require;
 static void same(const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b, const char* message) {
     auto x = a.cpu(), y = b.cpu();
     require(x.sizes() == y.sizes() && x.scalar_type() == y.scalar_type() && x.nbytes() == y.nbytes(), message);
@@ -77,7 +74,7 @@ static void model_embedding_precision_check() {
         }
     };
     tyloi::models::qwen4::Model released;
-    tyloi::models::qwen4_exp::Model experimental;
+    tyloi::models::qwen4::Model experimental(tyloi::models::qwen4::Variant::preview);
     check(released);
     check(experimental);
     std::cout << "Target embedding precision and activation conversion PASS\n";

@@ -1,38 +1,67 @@
 import { itemAt } from './itemAt.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, onAuthenticationRequired, onServerInstanceChanged } from '../api/client';
-import { streamResponse } from '../api/responses';
+import {
+  ApiError,
+  onAuthenticationRequired,
+  onServerInstanceChanged,
+  setApiServerInstance,
+} from '../api/client';
+import { streamResponse, type GenerationRequest, type SessionEvent } from '../api/responses';
 import { selectModel } from '../api/state';
-import type { StreamRequest } from '@contracts/api';
 import type { ModelDescription } from '@contracts/api/native';
-import type { ResponseFrame } from '../api/responseProtocol';
 
 vi.mock('../api/state', () => ({ selectModel: vi.fn() }));
-const request: StreamRequest = {
-  request_id: 'request-1',
-  expected_revision: 0,
-  input: [{ type: 'text', text: 'Hello' }],
-  sampling: {
-    max_tokens: 128,
-    temperature: 0.7,
-    top_p: 0.9,
-    top_k: 40,
-    presence_penalty: 0,
-    frequency_penalty: 0,
-    repetition_penalty: 1,
-    enable_vision: false,
-    enable_mtp: false,
+const request: GenerationRequest = {
+  requestId: 'request-1',
+  expectedRevision: 0,
+  model: 'Model A',
+  messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+  options: {
+    maxTokens: 128,
+    enableMtp: false,
+    includeReasoningHistory: false,
+    systemPrompt: 'Be concise.',
   },
-  include_reasoning_history: false,
   stream: true,
 };
-const accepted = { session: { id: 'session-1', revision: 1 }, requestId: 'request-1' };
-const delta = { requestId: 'request-1', delta: { content: 'answer' } };
-const completed = {
-  request: { requestId: 'request-1', state: 'completed' },
-  session: { id: 'session-1', revision: 2 },
-  result: { finishReason: 'stop' },
+const session = {
+  id: 'session-1',
+  revision: 1,
+  metadata: {},
+  createdAt: '',
+  updatedAt: '',
+  archived: false,
+  title: 'Chat',
 };
+const accepted = { event: 'accepted', data: { session, requestId: request.requestId } };
+const delta = {
+  event: 'delta',
+  data: {
+    event: 'delta',
+    delta: {
+      content: 'answer',
+      reasoning_content: 'Thinking',
+      tool_calls: [{ index: 0, function: { arguments: '{}' } }],
+    },
+  },
+};
+const completed = {
+  event: 'complete',
+  data: {
+    request: {
+      requestId: request.requestId,
+      state: 'completed',
+      model: 'model-a',
+      createdAt: '',
+      inputMessageIds: [],
+      outputMessageIds: ['answer'],
+    },
+    session: { ...session, revision: 2 },
+    messages: [{ id: 'answer', role: 'assistant', content: 'answer', createdAt: '' }],
+    result: { finishReason: 'stop' },
+  },
+};
+const failure = { event: 'error', data: { error: { code: 'model_busy', message: 'model busy' } } };
 const selectedModel: ModelDescription = {
   id: 'model-a',
   name: 'Model A',
@@ -42,13 +71,18 @@ const selectedModel: ModelDescription = {
   activeRequests: 0,
   settings: {},
 };
-function respondWith(events: unknown[]) {
+function respondWith(events: { event: string; data: unknown }[]) {
   vi.stubGlobal(
     'fetch',
     vi.fn().mockResolvedValue(
-      new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
-        headers: { 'content-type': 'text/event-stream' },
-      }),
+      new Response(
+        events
+          .map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+          .join(''),
+        {
+          headers: { 'content-type': 'text/event-stream' },
+        },
+      ),
     ),
   );
 }
@@ -57,54 +91,76 @@ beforeEach(() => {
 });
 
 describe('native session generation', () => {
-  it('adapts accepted, delta and complete frames and submits only once', async () => {
-    respondWith([accepted, delta, completed]);
-    const frames = vi.fn<(frame: ResponseFrame) => void>(),
-      onAccepted = vi.fn();
-    await streamResponse('session-1', request, frames, new AbortController().signal, onAccepted);
+  it('forwards the named events unchanged and accepts once before the first event', async () => {
+    const events = [accepted, delta, completed];
+    respondWith(events);
+    const receive = vi.fn<(event: SessionEvent) => void>();
+    const onAccepted = vi.fn();
+    await streamResponse(session.id, request, receive, new AbortController().signal, onAccepted);
     expect(onAccepted).toHaveBeenCalledOnce();
-    expect(frames.mock.calls.map(([f]) => f.payload.type)).toEqual([
-      'session.state',
-      'response.text.delta',
-      'response.completed',
-    ]);
+    expect(onAccepted).toHaveBeenCalledBefore(receive);
+    expect(receive.mock.calls.map(([event]) => event)).toEqual(events);
     expect(fetch).toHaveBeenCalledOnce();
     const [url, init] = itemAt(vi.mocked(fetch).mock.calls, 0);
     expect(url).toContain('/api/sessions/session-1/generate');
     if (typeof init?.body !== 'string') throw new Error('Expected a JSON request');
-    expect(JSON.parse(init.body)).toMatchObject({
-      model: 'model-a',
-      requestId: 'request-1',
-      expectedRevision: 0,
-      options: { maxTokens: 128, enableMtp: false },
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
-    });
+    expect(JSON.parse(init.body)).toEqual({ ...request, model: selectedModel.id });
   });
-  it('preserves reasoning and tool argument deltas', async () => {
-    respondWith([
-      accepted,
-      {
-        delta: {
-          reasoning_content: 'Thinking',
-          tool_calls: [{ index: 0, function: { arguments: '{}' } }],
-        },
+
+  it('accepts a delta-first stream once before forwarding output', async () => {
+    respondWith([delta, completed]);
+    const receive = vi.fn();
+    const onAccepted = vi.fn();
+    await streamResponse(session.id, request, receive, new AbortController().signal, onAccepted);
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onAccepted).toHaveBeenCalledBefore(receive);
+    expect(receive).toHaveBeenNthCalledWith(1, delta);
+  });
+
+  it('accepts a replayed terminal event without resubmitting', async () => {
+    const replay = {
+      ...completed,
+      data: {
+        ...completed.data,
+        request: { ...completed.data.request, state: 'interrupted', outputMessageIds: [] },
       },
-      completed,
-    ]);
-    const frames = vi.fn<(frame: ResponseFrame) => void>();
-    await streamResponse('session-1', request, frames, new AbortController().signal);
-    expect(frames.mock.calls.map(([f]) => f.payload.type)).toContain('response.tool_call.delta');
-    const reasoning = itemAt(frames.mock.calls, 1)[0];
-    if (reasoning.payload.type !== 'response.reasoning.delta')
-      throw new Error('Expected a reasoning delta');
-    expect(reasoning.payload.delta).toBe('Thinking');
+    };
+    respondWith([replay]);
+    const receive = vi.fn();
+    const onAccepted = vi.fn();
+    await streamResponse(session.id, request, receive, new AbortController().signal, onAccepted);
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onAccepted).toHaveBeenCalledBefore(receive);
+    expect(receive).toHaveBeenCalledExactlyOnceWith(replay);
+    expect(fetch).toHaveBeenCalledOnce();
   });
-  it('handles interruption as a terminal state', async () => {
-    respondWith([{ ...completed, request: { requestId: 'request-1', state: 'interrupted' } }]);
-    const frames = vi.fn<(frame: ResponseFrame) => void>();
-    await streamResponse('session-1', request, frames, new AbortController().signal);
-    expect(itemAt(frames.mock.calls, 0)[0].payload.type).toBe('response.interrupted');
+  it('does not accept an HTTP 200 HTML page as a generation stream', async () => {
+    const page = new Response('<html>Login</html>', { headers: { 'content-type': 'text/html' } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(page));
+    const onAccepted = vi.fn();
+    await expect(
+      streamResponse(session.id, request, vi.fn(), new AbortController().signal, onAccepted),
+    ).rejects.toThrow('invalid streaming response');
+    expect(onAccepted).not.toHaveBeenCalled();
   });
+  it.each(['running', 'unknown'])(
+    'rejects a completion with state %s before accepting',
+    async (state) => {
+      respondWith([
+        {
+          event: 'complete',
+          data: { ...completed.data, request: { ...completed.data.request, state } },
+        },
+      ]);
+      const receive = vi.fn();
+      const onAccepted = vi.fn();
+      await expect(
+        streamResponse(session.id, request, receive, new AbortController().signal, onAccepted),
+      ).rejects.toThrow('Invalid completion event');
+      expect(onAccepted).not.toHaveBeenCalled();
+      expect(receive).not.toHaveBeenCalled();
+    },
+  );
   it('does not accept or retry an HTTP rejection', async () => {
     vi.stubGlobal(
       'fetch',
@@ -123,13 +179,42 @@ describe('native session generation', () => {
   });
   it.each([
     ['truncated stream', [accepted, delta], 'before response completion'],
-    ['other session', [{ ...accepted, session: { id: 'other' } }], 'different session'],
-    ['other request', [{ ...delta, requestId: 'other' }], 'different request'],
-    ['late delta', [completed, delta], 'after completion'],
+    [
+      'other accepted session',
+      [{ event: 'accepted', data: { ...accepted.data, session: { id: 'other' } } }],
+      'different session',
+    ],
+    [
+      'other completed session',
+      [{ event: 'complete', data: { ...completed.data, session: { id: 'other' } } }],
+      'different session',
+    ],
+    [
+      'other accepted request',
+      [{ event: 'accepted', data: { ...accepted.data, requestId: 'other' } }],
+      'different request',
+    ],
+    [
+      'other completed request',
+      [{ event: 'complete', data: { ...completed.data, request: { requestId: 'other' } } }],
+      'different request',
+    ],
+    [
+      'other delta request',
+      [{ event: 'delta', data: { ...delta.data, requestId: 'other' } }],
+      'different request',
+    ],
+    ['delta after completion', [completed, delta], 'after completion'],
+    ['delta after error', [failure, delta], 'after completion'],
     [
       'invalid tool index',
-      [{ delta: { tool_calls: [{ index: -1 }] } }],
-      'invalid response payload',
+      [accepted, { event: 'delta', data: { delta: { tool_calls: [{ index: -1 }] } } }],
+      'invalid delta',
+    ],
+    [
+      'invalid revision',
+      [{ event: 'accepted', data: { ...accepted.data, session: { ...session, revision: -1 } } }],
+      'Invalid accepted',
     ],
   ])('rejects %s', async (_name, events, message) => {
     respondWith(events);
@@ -138,37 +223,31 @@ describe('native session generation', () => {
     ).rejects.toThrow(message);
     expect(fetch).toHaveBeenCalledOnce();
   });
-  it('omits blank system_prompt and forwards non-empty system_prompt', async () => {
+  it('stops reading as soon as the server changes', async ({ onTestFinished }) => {
+    onTestFinished(() => setApiServerInstance(''));
     respondWith([accepted, delta, completed]);
-    await streamResponse(
-      'session-1',
-      { ...request, system_prompt: '   ' },
-      vi.fn(),
-      new AbortController().signal,
-    );
-    const firstInit = itemAt(vi.mocked(fetch).mock.calls, 0)[1];
-    if (typeof firstInit?.body !== 'string') throw new Error('Expected a JSON request');
-    const firstBody = JSON.parse(firstInit.body) as { options: Record<string, unknown> };
-    expect(firstBody.options).not.toHaveProperty('systemPrompt');
-
-    respondWith([accepted, delta, completed]);
-    await streamResponse(
-      'session-1',
-      { ...request, system_prompt: 'Be concise.' },
-      vi.fn(),
-      new AbortController().signal,
-    );
-    const secondInit = itemAt(vi.mocked(fetch).mock.calls, 0)[1];
-    if (typeof secondInit?.body !== 'string') throw new Error('Expected a JSON request');
-    const secondBody = JSON.parse(secondInit.body) as { options: Record<string, unknown> };
-    expect(secondBody.options.systemPrompt).toBe('Be concise.');
+    const receive = vi.fn(() => setApiServerInstance('new'));
+    await expect(
+      streamResponse(session.id, request, receive, new AbortController().signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(receive).toHaveBeenCalledOnce();
   });
 
-  it('preserves a native error without automatic resubmission', async () => {
-    respondWith([{ error: { code: 'model_busy', message: 'model busy' } }]);
-    const promise = streamResponse('session-1', request, vi.fn(), new AbortController().signal);
+  it('preserves an immediate native error without accepting or resubmitting', async () => {
+    respondWith([failure]);
+    const onAccepted = vi.fn();
+    const receive = vi.fn();
+    const promise = streamResponse(
+      session.id,
+      request,
+      receive,
+      new AbortController().signal,
+      onAccepted,
+    );
     await expect(promise).rejects.toBeInstanceOf(ApiError);
     await expect(promise).rejects.toThrow('model busy');
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(receive).toHaveBeenCalledExactlyOnceWith(failure);
     expect(fetch).toHaveBeenCalledOnce();
   });
 });

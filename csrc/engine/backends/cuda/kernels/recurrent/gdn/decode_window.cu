@@ -10,12 +10,10 @@
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
 #include <stdexcept>
 #include <cmath>
-#include <cstdio>
 #include <array>
 #include <algorithm>
 #include "../../reduce.cuh"
 #include "input.cuh"
-#include <atomic>
 #include <limits>
 #include <type_traits>
 
@@ -759,16 +757,6 @@ gdn_window_impl(const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::Dens
     else
         precision.template operator()<GdnWindowMode::Snapshots>();
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    static std::atomic<unsigned> seen{0};
-    const unsigned bit = 1u << (tokens + (quantize_output ? 8 : 0));
-    if (!(seen.fetch_or(bit, std::memory_order_relaxed) & bit))
-        std::fprintf(stderr,
-                     "runtime_mtp_gdn_window enabled=1 tokens=%d key_heads=%d value_heads=%d checkpoints=%d "
-                     "output_q8=%d state_tiles=%d reduction=columns\n",
-                     tokens, nk, nv, tokens - confirmed, int(quantize_output),
-                     mode == GdnWindowMode::RecordUpdates ? 8
-                     : mode == GdnWindowMode::Snapshots   ? 4
-                                                          : 1);
     if (updates.defined())
         return {output, next_conv, next_state, updates};
     return {output, next_conv, next_state};

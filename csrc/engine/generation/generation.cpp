@@ -1,4 +1,5 @@
 #include "engine/engine.h"
+#include "engine/util/log.h"
 #include "engine/budget.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/prefill/prefill.h"
@@ -22,7 +23,6 @@
 #include <algorithm>
 #include <chrono>
 #include <exception>
-#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -109,7 +109,7 @@ std::size_t save_session(models::State& state, state::Sessions& sessions, const 
         sessions.store(session, std::move(saved));
         return static_cast<std::size_t>(position);
     } catch (const std::exception& error) {
-        std::cerr << "runtime_session_cache action=skip error=" << error.what() << '\n';
+        LOG_WRN("runtime_session_cache action=skip error=%s\n", error.what());
     }
     return 0;
 }

@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <optional>
@@ -381,11 +380,6 @@ class DepthController {
         if (!estimate || cycle_age_ms_[index] == std::numeric_limits<double>::infinity() || warmed) {
             if (!estimate)
                 measurement_order_.push_back(depth);
-            if (warmed)
-                std::fprintf(stderr,
-                             "runtime_mtp_cache_resweep enabled=1 depth=%d previous_base_ms=%.4f current_base_ms=%.4f "
-                             "previous_cycle_ms=%.4f cycle_ms=%.4f\n",
-                             depth, width_baseline_ms_[depth], *cycle_ms_.front(), estimate.value_or(0.0), cycle_ms);
             estimate = cycle_ms;
             seed_width_cost(depth, cycle_ms);
             return;
@@ -412,11 +406,6 @@ class DepthController {
             for (std::size_t i = 0; i < count; ++i)
                 total += samples[i];
             estimate = total / count;
-            if (count == samples.size() && !cost_window_reported_) {
-                cost_window_reported_ = true;
-                std::fprintf(stderr, "runtime_mtp_cost_window enabled=1 depth=%d samples=%zu estimate_ms=%.4f\n", depth,
-                             count, *estimate);
-            }
             return;
         }
         double alpha = 1.0 - std::exp(-cycle_ms / 400.0);
@@ -562,7 +551,6 @@ class DepthController {
     std::array<double, memory::kMaximumReportedDraftDepth + 1> width_baseline_ms_{};
     std::array<std::array<double, 4>, memory::kMaximumReportedDraftDepth + 1> width_cost_ms_{};
     std::array<std::size_t, memory::kMaximumReportedDraftDepth + 1> width_cost_count_{}, width_cost_next_{};
-    bool cost_window_reported_ = false;
     std::size_t baseline_warmup_count_ = 0, baseline_warmup_next_ = 0;
 };
 
@@ -612,12 +600,6 @@ class PolicyState {
             tax = 0.5 * *loop_tax_ + 0.5 * tax;
         loop_tax_ = tax;
         loop_tax_time_ = Clock::now();
-        if (periodic_mean && !periodic_reported_) {
-            periodic_reported_ = true;
-            std::fprintf(stderr,
-                         "runtime_mtp_plain_mean enabled=1 samples=%zu baseline_ms=%.4f plain_ms=%.4f tax=%.4f\n",
-                         samples.size(), baseline_ms, normal_ms, tax);
-        }
     }
 
   private:
@@ -625,7 +607,6 @@ class PolicyState {
     std::optional<DepthController> seed_;
     v1::BatchParkMemory batch_memory_;
     std::optional<double> loop_tax_;
-    bool periodic_reported_ = false;
     Clock::time_point loop_tax_time_{};
 };
 
@@ -696,17 +677,14 @@ class AdaptivePolicy final : public DepthPolicy {
   public:
     using Clock = BatchDepthPolicy::Clock;
     AdaptivePolicy(int maximum_depth, PolicyState* state = nullptr, bool gradual_warmup = false,
-                   bool metal_batch_policy = false, int fixed_depth = 0, bool blockwise = false,
-                   bool periodic_cost = true)
+                   bool batch_policy = false, int fixed_depth = 0, bool blockwise = false, bool periodic_cost = true)
         : state_(state ? *state : local_state_), gradual_warmup_(gradual_warmup), blockwise_(blockwise),
           periodic_cost_(periodic_cost), fixed_depth_(fixed_depth) {
         if (fixed_depth_ < 0 || fixed_depth_ > maximum_depth)
             throw std::invalid_argument("fixed MTP draft depth exceeds the request limit");
-        if (fixed_depth_) {
-            std::fprintf(stderr, "runtime_mtp_fixed_depth selected=%d maximum=%d\n", fixed_depth_, maximum_depth);
+        if (fixed_depth_)
             return;
-        }
-        if (metal_batch_policy) {
+        if (batch_policy) {
             // Joint block predictors change the whole proposal distribution
             // with width. Keep their accumulated per-width yield history;
             // sequential predictors can replace stale confidence on re-probe.
@@ -716,12 +694,6 @@ class AdaptivePolicy final : public DepthPolicy {
         } else
             controller_.emplace(
                 state_.begin(maximum_depth, gradual_warmup_, gradual_warmup_ ? 60.0 : 0.0, blockwise_, periodic_cost_));
-        if (gradual_warmup_)
-            std::fprintf(stderr,
-                         "runtime_mtp_depth_policy name=%s maximum_depth=%d periodic_weight_cost=%d "
-                         "yield_recency_refresh=%d baseline_loss_confirmation=%d\n",
-                         batch_ ? "metal_batch_v1" : "cuda_adaptive", maximum_depth, int(periodic_cost_),
-                         batch_ ? int(batch_->refresh_yields()) : -1, int(batch_.has_value()));
     }
     ~AdaptivePolicy() override {
         if (controller_)

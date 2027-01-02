@@ -3,8 +3,6 @@
 #include <cuda_runtime.h>
 #include <mma.h>
 #include <algorithm>
-#include <atomic>
-#include <cstdio>
 #include <cstdint>
 #include <type_traits>
 namespace {
@@ -568,20 +566,11 @@ __global__ void __launch_bounds__(128) mxfp4_moe_grouped_tensor_kernel(
 } // namespace
 namespace tyloi::cuda::mx_raw {
 namespace {
-void record_small(const Args& a, int tile) {
-    static std::atomic<unsigned> recorded{0};
-    if (!(recorded.fetch_or(1u << a.rows, std::memory_order_relaxed) & (1u << a.rows)))
-        std::fprintf(stderr,
-                     "mxfp8_packed_small_m scope=first_launch enabled=1 decode=shared_table values_per_lane=%d rows=%d "
-                     "tile_m=%d width=%d outputs=%d\n",
-                     mxfp8_values_per_lane, a.rows, tile, a.width, a.outputs);
-}
 template <int Tile, class Output> void small_t(const Args& a, cudaStream_t stream) {
     constexpr int threads = 256, warps = threads / 32;
     const auto* x = static_cast<const __half*>(a.input);
     auto* y = static_cast<Output*>(a.output);
     if ((reinterpret_cast<std::uintptr_t>(a.values) & 3u) == 0 && (reinterpret_cast<std::uintptr_t>(x) & 3u) == 0) {
-        record_small(a, Tile);
         mxfp8_packed_small_m_kernel<Tile, Output><<<(a.outputs + warps - 1) / warps, threads, 0, stream>>>(
             a.values, a.scales, x, y, a.rows, a.outputs, a.width, a.groups, a.outputs_per_group, a.row_shift,
             a.column_shift);

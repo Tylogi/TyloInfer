@@ -116,14 +116,6 @@ void launch_gdn_prefill_columns_selected(int columns, int B, int Hq, int Hv, int
     if(staged) {
         gdn_prefill_staged_kernel<TRANSPOSED_STATE,TILED_HEADS,cached>
             <<<dim3(B*Hv,8),block,0,stream>>>(q,k,v,g,beta,state,out,next_state,Hq,Hv,T);
-        static std::atomic<bool> reported{false};
-        if(!reported.exchange(true,std::memory_order_relaxed)) {
-            cudaFuncAttributes attributes{};
-            gdn_check(cudaFuncGetAttributes(&attributes,
-                reinterpret_cast<const void*>(gdn_prefill_staged_kernel<TRANSPOSED_STATE,TILED_HEADS,cached>)));
-            std::fprintf(stderr,"runtime_gdn_prefill_staged enabled=1 tokens=%d heads=%d tile=8 columns=4 registers=%d shared_bytes=%llu\n",
-                T,Hv,attributes.numRegs,(unsigned long long)attributes.sharedSizeBytes);
-        }
     } else if(columns==4 && pipelined) {
         gdn_prefill_columns_kernel<128,4,TRANSPOSED_STATE,TILED_HEADS,true,cached>
             <<<dim3(B*Hv,128/(4*4)),block,0,stream>>>

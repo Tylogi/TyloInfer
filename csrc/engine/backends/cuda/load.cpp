@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/load.h"
+#include "engine/util/log.h"
 #include "engine/engine.h"
 #include "engine/config.h"
 #include "engine/io/path.h"
@@ -34,7 +35,6 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -102,9 +102,8 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 load.cache.assert_resident = !*options.ssd_streaming;
             root->residency().configure(load.cache_bytes, load.cache, load.weights.preload, load.cache_profile);
             if (!load.cache_profile.empty())
-                std::cerr << "moe_cache_profile source="
-                          << (options.moe_cache_profile_path.empty() ? "sidecar" : "explicit")
-                          << " path=" << load.cache_profile << '\n';
+                LOG_DBG("moe_cache_profile source=%s path=%s\n",
+                        (options.moe_cache_profile_path.empty() ? "sidecar" : "explicit"), load.cache_profile.c_str());
             ledger = std::make_shared<tyloi::weights::Memory>();
             tyloi::weights::LoadScope memory_load(*ledger);
             const auto& kv_precision = options.kv.precision;
@@ -310,10 +309,10 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 predictor_execution.reset();
                 owner->clear();
             } catch (const std::exception& error) {
-                std::cerr << "runtime_load_cleanup error=" << error.what() << std::endl;
+                LOG_WRN("runtime_load_cleanup error=%s\n", error.what());
                 std::terminate();
             } catch (...) {
-                std::cerr << "runtime_load_cleanup error=unknown" << std::endl;
+                LOG_WRN("runtime_load_cleanup error=unknown\n");
                 std::terminate();
             }
             execution.reset();

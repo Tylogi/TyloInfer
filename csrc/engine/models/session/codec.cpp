@@ -3,7 +3,6 @@
 #include "engine/models/session/snapshot.h"
 #include "engine/models/deepseek_v41/session_codec.h"
 #include "engine/models/hy4_flash/session_codec.h"
-#include "engine/models/qwen4_exp/session_codec.h"
 #include "engine/models/qwen4/session_codec.h"
 #include "engine/models/source/model.h"
 #include "engine/io/path.h"
@@ -113,7 +112,8 @@ std::string prefix_cache_compatibility_key(const tyloi::ModelSource& source, int
 TextSessionState SessionOps::decode(const std::vector<SessionBlockPayload>& payloads,
                                     const std::vector<std::int64_t>& tokens, std::size_t block_size) {
     if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::qwen4_exp))
-        return tyloi::models::qwen4_exp::decode_session(payloads, tokens, block_size);
+        return tyloi::models::qwen4::decode_session(tyloi::models::qwen4::Variant::preview, payloads, tokens,
+                                                    block_size);
     if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::deepseek))
         return tyloi::models::deepseek_v41::decode_session(payloads, tokens, block_size);
     if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::hybrid))
@@ -121,7 +121,8 @@ TextSessionState SessionOps::decode(const std::vector<SessionBlockPayload>& payl
     if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::hy4))
         return hy4_flash::decode_session(payloads, tokens, block_size);
     if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::qwen4))
-        return tyloi::models::qwen4::decode_session(payloads, tokens, block_size);
+        return tyloi::models::qwen4::decode_session(tyloi::models::qwen4::Variant::released, payloads, tokens,
+                                                    block_size);
     return decode_paged_session(payloads, tokens, block_size);
 }
 
@@ -135,9 +136,11 @@ TextSessionState SessionOps::load_prefix(tyloi::cache::PrefixBlockStore& cache,
             std::array<std::uint8_t, 8> magic{};
             first->read_range_into(0, magic.data(), magic.size());
             if (magic == SessionBlockMagic::qwen4_exp)
-                return tyloi::models::qwen4_exp::decode_prefix(cache, blocks, prompt);
+                return tyloi::models::qwen4::decode_prefix(tyloi::models::qwen4::Variant::preview, cache, blocks,
+                                                           prompt);
             if (magic == SessionBlockMagic::qwen4)
-                return tyloi::models::qwen4::decode_prefix(cache, blocks, prompt);
+                return tyloi::models::qwen4::decode_prefix(tyloi::models::qwen4::Variant::released, cache, blocks,
+                                                           prompt);
         }
     }
     const auto block_size = cache.block_size_tokens();
@@ -164,10 +167,8 @@ SessionBlockPayload SessionOps::encode(const Snapshot& state, std::size_t block_
     // block visits adjacent small KV/index ranges; share the existing bounded
     // read window across every codec without retaining another payload cache.
     tyloi::io::ScopedFileReadWindow reads;
-    if (state.kind() == TextSessionStateKind::Qwen4)
+    if (state.kind() == TextSessionStateKind::Qwen4 || state.kind() == TextSessionStateKind::Qwen4Exp)
         return tyloi::models::qwen4::encode_block(state, block_size, index);
-    if (state.kind() == TextSessionStateKind::Qwen4Exp)
-        return tyloi::models::qwen4_exp::encode_block(state, block_size, index);
     if (state.kind() == TextSessionStateKind::DeepseekV41)
         return tyloi::models::deepseek_v41::encode_block(state, block_size, index);
     if (state.kind() == TextSessionStateKind::HybridAttention)
@@ -196,10 +197,8 @@ bool SessionOps::checkpoint_needs_update(const SessionBlockPayload& payload, con
         return !hybrid_paged_exact(payload, state.mtp.has_value());
     if (state.kind() == TextSessionStateKind::Hy4Flash)
         return !hy4_flash::exact(payload, state.mtp.has_value());
-    if (state.kind() == TextSessionStateKind::Qwen4)
+    if (state.kind() == TextSessionStateKind::Qwen4 || state.kind() == TextSessionStateKind::Qwen4Exp)
         return tyloi::models::qwen4::checkpoint_needs_update(payload, state);
-    if (state.kind() == TextSessionStateKind::Qwen4Exp)
-        return tyloi::models::qwen4_exp::checkpoint_needs_update(payload, state);
     if (state.kind() != TextSessionStateKind::DeepseekV41)
         return false;
     return tyloi::models::deepseek_v41::checkpoint_needs_update(payload, state);
@@ -248,11 +247,12 @@ size_t paged_decodable_blocks(const std::vector<SessionBlockPayload>& payloads, 
             continue;
         }
         if (has_magic(payload, SessionBlockMagic::qwen4)) {
-            if (tyloi::models::qwen4::exact(payload, predictor))
+            if (tyloi::models::qwen4::exact(tyloi::models::qwen4::Variant::released, payload, predictor))
                 return count;
             continue;
         }
-        if (has_magic(payload, SessionBlockMagic::qwen4_exp) && tyloi::models::qwen4_exp::exact(payload, predictor))
+        if (has_magic(payload, SessionBlockMagic::qwen4_exp) &&
+            tyloi::models::qwen4::exact(tyloi::models::qwen4::Variant::preview, payload, predictor))
             return count;
     }
     return 0;

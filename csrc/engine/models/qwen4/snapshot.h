@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/models/qwen4/variant.h"
+
 #include "engine/tensor/tensor.h"
 
 #include <cstdint>
@@ -40,6 +42,7 @@ struct LayerSnapshot {
 };
 
 struct Snapshot {
+    Variant variant = Variant::released;
     std::vector<LayerSnapshot> layers;
     tensor::Tensor positions;
     std::optional<tensor::Device> positions_device;
@@ -53,6 +56,7 @@ struct Snapshot {
 };
 
 struct MtpSnapshot {
+    Variant variant = Variant::released;
     std::vector<LayerSnapshot> layers;
     std::vector<tensor::Tensor> positions;
     std::vector<int64_t> lengths;

@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { useSettings } from '../../settings/SettingsProvider';
-import { useConversationSelector } from '../state/conversationStore';
+import { useConversationStore } from '../state/conversationStore';
 import { Icon } from '@ui/primitives/display';
 import { AudioClip } from '../../voice/AudioClip';
 import { renderMarkdown } from '../MessageMarkdown';
@@ -13,15 +13,14 @@ const SavedMessageList = lazy(() =>
 
 export function ChatMessageList({ page }: ChatPageProps) {
   const { tr } = useSettings();
-  const messages = useConversationSelector((state) => state.messages);
-  const responses = useConversationSelector((state) => state.responses);
+  const messages = useConversationStore((state) => state.messages);
+  const requests = useConversationStore((state) => state.requests);
   const {
     active,
     activeId,
     chat,
     editDraft,
     setEditDraft,
-    saveCurrentEdit,
     createSession,
     chooseModelDirectory,
     scroll,
@@ -102,16 +101,11 @@ export function ChatMessageList({ page }: ChatPageProps) {
         <Suspense fallback={<p role="status">{tr('正在加载消息…', 'Loading messages…')}</p>}>
           <SavedMessageList
             messages={messages}
-            responses={responses}
-            busy={busy}
+            requests={requests}
             tr={tr}
             editDraft={editDraft}
             setEditDraft={setEditDraft}
-            actions={{
-              saveEdit: saveCurrentEdit,
-              copyMessage: messageActions.copyMessage,
-              regenerate: messageActions.regenerate,
-            }}
+            actions={messageActions}
           />
         </Suspense>
         {currentVoiceMessages.map((message) => (

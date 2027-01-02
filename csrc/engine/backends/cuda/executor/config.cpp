@@ -1,4 +1,5 @@
 #include "config.h"
+#include "engine/util/log.h"
 
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
@@ -12,7 +13,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <iostream>
+#include <sstream>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -58,23 +59,24 @@ void validate_parallel_config(const tyloi::weights::ParallelConfig& config, cons
 }
 
 void print_parallel_config(const char* label, const tyloi::weights::ParallelConfig& config) {
-    if (!config.enabled())
+    if (!config.enabled() || !tyloi::util::log_enabled(tyloi::util::LogLevel::debug))
         return;
-    std::cerr << label << " devices=";
+    std::ostringstream line;
+    line << label << " devices=";
     for (std::size_t index = 0; index < config.devices.size(); ++index) {
         if (index)
-            std::cerr << ',';
-        std::cerr << config.devices[index];
+            line << ',';
+        line << config.devices[index];
     }
     if (!config.split.empty()) {
-        std::cerr << " split=";
+        line << " split=";
         for (std::size_t index = 0; index < config.split.size(); ++index) {
             if (index)
-                std::cerr << ',';
-            std::cerr << config.split[index];
+                line << ',';
+            line << config.split[index];
         }
     }
-    std::cerr << '\n';
+    LOG_DBG("%s\n", line.str().c_str());
 }
 
 } // namespace
@@ -127,18 +129,20 @@ void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& op
     TYLOINFER_CUDA_CHECK(cudaGetDeviceCount(&available));
     if (options.device.index >= available)
         throw std::invalid_argument("CUDA primary device is unavailable");
-    if (!config.dsv4_cpu_offload_layers.empty()) {
+    for (int layer : config.dsv4_cpu_offload_layers)
+        if (layer < 0)
+            throw std::runtime_error("--cpu-offload-layers must be non-negative");
+    if (!config.dsv4_cpu_offload_layers.empty() && util::log_enabled(util::LogLevel::debug)) {
         std::vector<int> ordered(config.dsv4_cpu_offload_layers.begin(), config.dsv4_cpu_offload_layers.end());
         std::sort(ordered.begin(), ordered.end());
-        if (ordered.front() < 0)
-            throw std::runtime_error("--cpu-offload-layers must be non-negative");
-        std::cerr << "cpu_offload_layers=";
+        std::ostringstream line;
+        line << "cpu_offload_layers=";
         for (std::size_t index = 0; index < ordered.size(); ++index) {
             if (index)
-                std::cerr << ',';
-            std::cerr << ordered[index];
+                line << ',';
+            line << ordered[index];
         }
-        std::cerr << std::endl;
+        LOG_DBG("%s\n", line.str().c_str());
     }
     if (options.n_gpu_layers_set && config.n_gpu_layers < 0)
         throw std::runtime_error("--n-gpu-layers must be non-negative");
@@ -234,8 +238,8 @@ void configure_placement(CudaLoadConfig& config, Collectives& collectives, int p
         TYLOINFER_CUDA_CHECK(cudaSetDevice(group.primary_device()));
         print_parallel_config("tensor_parallel", config.tensor_parallel);
         print_parallel_config("expert_parallel", config.expert_parallel);
-        std::cerr << "model_parallel ranks=" << group.devices.size()
-                  << " collective_backend=" << (collectives.enabled() ? "nccl" : "serial") << '\n';
+        LOG_DBG("model_parallel ranks=%zu collective_backend=%s\n", group.devices.size(),
+                (collectives.enabled() ? "nccl" : "serial"));
     }
 
     auto& placement = config.layer_placement;

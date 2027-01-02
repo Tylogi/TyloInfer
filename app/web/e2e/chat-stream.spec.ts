@@ -34,6 +34,8 @@ test('stopping a stream cancels the submitted request and restores the composer'
       'POST /api/sessions/session-1/requests/' + request.body.requestId + '/cancel',
     );
     await expect(input).toBeEnabled();
+    await page.reload();
+    await expect(page.getByText('Cancel this', { exact: true })).toBeVisible();
     await expect(page.getByText('formatted content', { exact: true })).toHaveCount(0);
   } finally {
     state.releaseResponse();

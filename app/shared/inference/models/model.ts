@@ -882,8 +882,8 @@ export class Model {
   ): Promise<void> {
     for (const message of messages) {
       if (!Array.isArray(message.content)) continue;
-      for (const part of message.content) {
-        if (!part.mediaId) continue;
+      for (const [index, part] of message.content.entries()) {
+        if (!('mediaId' in part)) continue;
         if (!this.models.options.media)
           throw new ServerError(503, 'media_unavailable', 'Media storage is not configured');
         signal.throwIfAborted();
@@ -893,9 +893,7 @@ export class Model {
             storage.extractDocument(part.mediaId, { signal, verifyCached: true }),
             signal,
           );
-          part.type = 'text';
-          part.text = document.text;
-          delete part.mediaId;
+          message.content[index] = { type: 'text', text: document.text };
           continue;
         }
         // Local decoders read the original bytes directly from storage.
@@ -910,21 +908,26 @@ export class Model {
           );
         const data = bytes.toString('base64');
         if (media.mimeType.startsWith('image/')) {
-          part.type = 'image_url';
-          part.image_url = { url: `data:${media.mimeType};base64,${data}` };
+          message.content[index] = {
+            type: 'image_url',
+            image_url: { url: `data:${media.mimeType};base64,${data}` },
+          };
         } else if (media.mimeType.startsWith('video/')) {
-          part.type = 'video_url';
-          part.video_url = { url: `data:${media.mimeType};base64,${data}` };
+          message.content[index] = {
+            type: 'video_url',
+            video_url: { url: `data:${media.mimeType};base64,${data}` },
+          };
         } else if (media.mimeType.startsWith('audio/')) {
-          part.type = 'input_audio';
-          part.input_audio = { data, format: media.mimeType.split('/')[1]! };
+          message.content[index] = {
+            type: 'input_audio',
+            input_audio: { data, format: media.mimeType.split('/')[1]! },
+          };
         } else
           throw new ServerError(
             422,
             'unsupported_media',
             'Generation accepts image, video, or audio media',
           );
-        delete part.mediaId;
       }
     }
   }

@@ -170,6 +170,9 @@ endfunction()
 mfq_add_cuda_test(gpu-fast tyloinfer-cuda-dependent-launch-test
     dependent_launch_test.cu)
 
+mfq_add_cuda_test(gpu-fast tyloinfer-qwen4-state-test
+    ${PROJECT_SOURCE_DIR}/tests/qwen4_state_test.cpp mfq-cuda-engine mfq-engine)
+
 mfq_add_cuda_test(gpu-fast tyloinfer-cuda-build-smoke-test
     ${PROJECT_SOURCE_DIR}/tests/cuda_build_smoke_test.cpp mfq-cuda-engine mfq-engine)
 

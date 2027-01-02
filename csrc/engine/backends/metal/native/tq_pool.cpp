@@ -1,11 +1,11 @@
 #include "engine/backends/metal/native/tq_pool.h"
+#include "engine/util/log.h"
 #include "engine/backends/metal/native/tensor/buffer.h"
 
 #include <mlx/allocator.h>
 #include <algorithm>
 #include <array>
 #include <climits>
-#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -108,8 +108,8 @@ void TqPool::bind_storage(std::size_t bytes) {
     if (!storage->pin_prefix(bytes)) {
         if (storage->locked_bytes > bytes)
             throw std::runtime_error("cannot release TQ expert page locks");
-        std::fprintf(stderr, "TQ expert page locking unavailable: requested=%zu locked=%zu error=%d\n", bytes,
-                     storage->locked_bytes, storage->lock_error);
+        LOG_WRN("TQ expert page locking unavailable: requested=%zu locked=%zu error=%d\n", bytes, storage->locked_bytes,
+                storage->lock_error);
     }
     capacity = bytes;
     data = static_cast<std::byte*>(storage->data);

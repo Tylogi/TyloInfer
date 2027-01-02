@@ -58,8 +58,8 @@ void test('media validation counts mixed inputs and applies interleaved capabili
     {
       role: 'user' as const,
       content: [
-        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
-        { type: 'video_url', video_url: { url: 'data:video/mp4;base64,AAAA' } },
+        { type: 'image_url' as const, image_url: { url: 'data:image/png;base64,AAAA' } },
+        { type: 'video_url' as const, video_url: { url: 'data:video/mp4;base64,AAAA' } },
       ],
     },
   ];
@@ -91,13 +91,13 @@ void test('media validation counts mixed inputs and applies interleaved capabili
 });
 
 void test('history limits count repeated references and inline bytes together', () => {
-  const video = { type: 'video', mediaId: 'clip' };
+  const video = { type: 'video' as const, mediaId: 'clip' };
   const storage = {
     get: () => ({ mimeType: 'video/mp4', size: 256 << 20 }),
     read: () => assert.fail('validation read a file'),
     extractDocument: () => assert.fail('validation extracted a document'),
   };
-  const inline = { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } };
+  const inline = { type: 'video_url' as const, video_url: { url: 'data:video/mp4;base64,YQ==' } };
   assert.equal(validateMediaInput([{ role: 'user', content: [video, video] }], storage).videos, 2);
   assert.throws(
     () => validateMediaInput([{ role: 'user', content: [video, video, inline] }], storage),

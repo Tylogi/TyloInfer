@@ -1,9 +1,12 @@
 #pragma once
 
 #include "engine/models/common/target_tap_plan.h"
+#include "engine/models/qwen4/variant.h"
 
 namespace tyloi::models::qwen4 {
-namespace family = ::tyloi::models::qwen4;
-inline constexpr char family_role[] = "qwen4";
-inline constexpr TargetTapPlan<TargetTapSource::next_attention_input> target_tap_plan{};
+
+constexpr TargetTapPlan target_tap_plan(Variant variant) {
+    return {variant == Variant::preview ? TargetTapSource::layer_output : TargetTapSource::next_attention_input};
+}
+
 } // namespace tyloi::models::qwen4

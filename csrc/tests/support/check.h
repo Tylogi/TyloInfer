@@ -6,9 +6,11 @@
 
 namespace tyloi::test {
 // A failed expectation must not be swallowed by a test exercising exception handling.
-template <class T> void require(const T& condition, const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+template <class T>
+void require(const T& condition, const char* message = "requirement failed", const char* file = __builtin_FILE(),
+             int line = __builtin_LINE()) {
     if (!condition) {
-        std::fprintf(stderr, "%s:%d: requirement failed\n", file, line);
+        std::fprintf(stderr, "%s:%d: %s\n", file, line, message);
         std::abort();
     }
 }

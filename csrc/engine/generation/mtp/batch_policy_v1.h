@@ -36,7 +36,6 @@ class BatchDepthPolicy {
     const auto& requests() const noexcept { return requests_; }
     std::size_t ordinary_requests() const noexcept { return ordinary_requests_; }
     int maximum() const noexcept { return maximum_; }
-    bool refresh_yields() const noexcept { return refresh_yields_; }
     // Graph setup is already excluded from stable measurements. If the
     // expert cache stays unchanged, the first three stable samples also
     // price ordinary execution after the shallow draft probe.

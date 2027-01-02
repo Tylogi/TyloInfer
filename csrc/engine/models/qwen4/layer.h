@@ -2,7 +2,7 @@
 
 // Read-only weights and configuration shared by one Qwen4 layer.
 
-#include "engine/models/qwen4/model.h"
+#include "engine/models/common/ple.h"
 #include "engine/models/common/ffn.h"
 #include "engine/ops/ffn.h"
 #include "engine/ops/gdn.h"
@@ -14,7 +14,10 @@
 #include <memory>
 
 namespace tyloi::models::qwen4 {
-struct LayerState;
+
+using common::NgramEmbedding;
+using common::Ple;
+using common::PleWeights;
 
 struct Layer {
     struct RoutingInput {
@@ -36,12 +39,26 @@ struct Layer {
     }
     // Placement, as the layer loop sets it for CPU-offloaded layers.
     tensor::Device device;
-    tyloi::models::qwen4::Config config;
+    Config config;
     tyloi::ops::Residual attention_gr, ffn_gr;
     tyloi::models::Ffn ffn;
     std::unique_ptr<tyloi::ops::Gdn> gdn;
     std::unique_ptr<tyloi::ops::Qsa> qsa;
     std::unique_ptr<Ple> ple;
+};
+
+// Per-request recurrent and attention storage for one shared layer.
+struct LayerState {
+    tyloi::ops::Gdn::State gdn;
+    std::unique_ptr<tyloi::ops::Qsa::State> qsa;
+    Ple::State ple;
+    bool retain_graph_storage = false, retained_prefix = false;
+
+    explicit LayerState(const Layer& layer);
+    void reset(const Layer& layer);
+    void commit(const Layer& layer);
+    void rollback(const Layer& layer, std::int64_t keep, bool recorded_committed = false);
+    std::vector<tensor::Tensor*> graph_state(const Layer& layer);
 };
 
 using LayerFactory = std::unique_ptr<Layer> (*)();

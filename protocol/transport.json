@@ -1,0 +1,11 @@
+{
+  "message_limit_bytes": 67108864,
+  "error_metadata_key": "tyloi-error-bin",
+  "use_local_subchannel_pool": 1,
+  "keepalive_time_ms": 30000,
+  "keepalive_timeout_ms": 10000,
+  "keepalive_min_recv_ping_interval_without_data_ms": 15000,
+  "client_keepalive_permit_without_calls": 0,
+  "server_keepalive_permit_without_calls": 1,
+  "http2_max_pings_without_data": 0
+}

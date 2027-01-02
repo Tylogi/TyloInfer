@@ -703,6 +703,32 @@ await test('C1/C3 isolate residency and weights including indirect device depend
   }
 });
 
+await test('C4 rejects ops headers and source files in model families', (t) => {
+  const { scan, write } = fixture(t, {
+    'engine/ops/ops.h': '',
+    'engine/models/example/model.cpp': '#include "engine/ops/ops.h"',
+    'engine/models/example/forward.cpp': '',
+    'engine/models/example/batch_ops.cpp': '',
+  });
+  scan(0);
+  const files = [
+    'engine/models/example/ops.h',
+    'engine/models/example/ops.hpp',
+    'engine/models/example/ops.cc',
+    'engine/models/another/text/ops.cpp',
+    'engine/models/another/ops.cu',
+    'engine/models/another/ops.mm',
+  ];
+  for (const file of files) write(file, '');
+  write('engine/models/example/forward.cpp', '#include "ops.h"\n#include "ops.hpp"');
+  assert.deepEqual(
+    scan(1)
+      .diagnostics.map((d) => [d.rule, d.file])
+      .sort(),
+    files.map((file) => ['C4', 'csrc/' + file]).sort(),
+  );
+});
+
 await test('C4 keeps residency thin and rejects backend copies of weights and models', (t) => {
   const { scan, write } = fixture(t, {
     'engine/residency.h': '\n'.repeat(300),

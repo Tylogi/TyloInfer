@@ -1,5 +1,5 @@
 import { useSettings } from '../../settings/SettingsProvider';
-import { useConversationSelector } from '../state/conversationStore';
+import { useConversationStore } from '../state/conversationStore';
 import { Icon } from '@ui/primitives/display';
 import { formatNumber } from '@contracts/format/numbers';
 import type { ChatPageProps } from '../hooks/useChatPageState';
@@ -13,7 +13,7 @@ export function ChatPageHeader({ page }: ChatPageProps) {
   const { tr } = useSettings();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
-  const messages = useConversationSelector((state) => state.messages);
+  const messages = useConversationStore((state) => state.messages);
   const { active, activeId, chat, chatSessionsOpen, setChatSessionsOpen, selectModel } = page;
   const { conversation, inference, voice, busy, clearActiveConversation } = chat;
   const currentVoiceMessages = voice.voiceMessages.filter(

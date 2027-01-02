@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/executor/graph/bindings.h"
+#include "engine/util/log.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/generation/sequence.h"
@@ -59,9 +60,9 @@ void report_window_error(const char* operation, const char* phase) noexcept {
     try {
         std::rethrow_exception(std::current_exception());
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "decode_window_error operation=%s phase=%s error=%s\n", operation, phase, error.what());
+        LOG_ERR("decode_window_error operation=%s phase=%s error=%s\n", operation, phase, error.what());
     } catch (...) {
-        std::fprintf(stderr, "decode_window_error operation=%s phase=%s error=unknown\n", operation, phase);
+        LOG_ERR("decode_window_error operation=%s phase=%s error=unknown\n", operation, phase);
     }
     std::fflush(stderr);
 }
@@ -917,7 +918,7 @@ void DecodeWindow::record_verification_readout(const tensor::Tensor& logits) {
     publish_readout(packet, verification_host_.dense().narrow(0, 0, rows));
     verification_rows_ = rows;
 }
-void DecodeWindow::set_compact_sampling(bool enabled, const char* role, int rows) {
+void DecodeWindow::set_compact_sampling(bool enabled) {
     const auto stream = current_stream();
     if (stream.stream() != stream_)
         throw std::logic_error("sampling control requires its graph stream");
@@ -929,7 +930,6 @@ void DecodeWindow::set_compact_sampling(bool enabled, const char* role, int rows
     // Queue the value with its consumer. Reusing a host word can overwrite it
     // before an earlier asynchronous copy has read it.
     state.control.dense().fill_(enabled ? 1 : 0);
-    std::cerr << "runtime_mtp_compact_control role=" << role << " rows=" << rows << " enabled=" << int(enabled) << '\n';
     state.previous = int(enabled);
 }
 void DecodeWindow::publish_readout(const tensor::Tensor& value, const tensor::Tensor& host) {
@@ -1392,8 +1392,8 @@ bool DecodeWindow::Capture::retry(std::exception_ptr failure) {
     } catch (...) {
         // Report the original failure before any retirement error can occur.
         // The caller still receives this same exception when cleanup succeeds.
-        std::fprintf(stderr, "runtime_decode_capture_failure role=%s rows=%d pass=%d\n", window.profile_role_.c_str(),
-                     window.profile_rows_, state.pass);
+        LOG_WRN("runtime_decode_capture_failure role=%s rows=%d pass=%d\n", window.profile_role_.c_str(),
+                window.profile_rows_, state.pass);
         report_window_error("capture", "record");
         return false;
     }

@@ -2,11 +2,11 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { useChat } from '../ChatProvider';
-import { useConversationSelector } from '../state/conversationStore';
+import { useConversationStore } from '../state/conversationStore';
 import { useChatPageState } from './useChatPageState';
 
 vi.mock('../ChatProvider', () => ({ useChat: vi.fn() }));
-vi.mock('../state/conversationStore', () => ({ useConversationSelector: vi.fn() }));
+vi.mock('../state/conversationStore', () => ({ useConversationStore: vi.fn() }));
 vi.mock('./useChatAutoScroll', () => ({
   useChatAutoScroll: () => ({
     scrollerRef: { current: null },
@@ -18,14 +18,12 @@ vi.mock('./useChatAutoScroll', () => ({
 
 const selectSession = vi.fn();
 const createSession = vi.fn().mockResolvedValue(undefined);
-const saveEdit = vi.fn().mockResolvedValue(undefined);
-const state = { activeId: 'first', sessions: [{ id: 'first', mode: 'text' }] };
+const state = { activeId: 'first', sessions: [{ id: 'first', metadata: { mode: 'text' } }] };
 
 beforeEach(() => {
   state.activeId = 'first';
   selectSession.mockClear();
   createSession.mockClear();
-  saveEdit.mockClear();
   vi.stubGlobal(
     'matchMedia',
     vi.fn((query: string) => ({
@@ -34,12 +32,11 @@ beforeEach(() => {
       removeEventListener: vi.fn(),
     })),
   );
-  vi.mocked(useConversationSelector).mockImplementation((selector) => selector(state as never));
+  vi.mocked(useConversationStore).mockImplementation((selector) => selector(state as never));
   vi.mocked(useChat).mockReturnValue({
     busy: false,
     conversation: { selectSession, createSession },
     inference: { setSelectedModel: vi.fn(), availableModelNames: ['model-a', 'model-b'] },
-    messageActions: { saveEdit },
   } as unknown as ReturnType<typeof useChat>);
 });
 

@@ -3,8 +3,6 @@
 #include <stdexcept>
 #include <cuda_fp16.h>
 #include <algorithm>
-#include <atomic>
-#include <cstdio>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -280,12 +278,6 @@ tyloi::tensor::DenseTensor mxfp8_groupwise_gemm(tyloi::tensor::DenseTensor value
     a.output_float = std::is_same_v<Output, float>;
     raw::gemm8(a, mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-    static std::atomic_flag recorded = ATOMIC_FLAG_INIT;
-    if (!recorded.test_and_set(std::memory_order_relaxed))
-        std::fprintf(stderr,
-                     "mxfp8_grouped_gemm scope=first_launch enabled=1 decode=shared_table groups=%lld rows=%d width=%d "
-                     "outputs=%d tile_m=%d threads=%d\n",
-                     static_cast<long long>(groups), rows, width, outputs, raw::prefill_rows, raw::prefill_threads);
     return result;
 }
 } // namespace
@@ -465,16 +457,6 @@ tyloi::tensor::DenseTensor mxfp4_moe_grouped_matmul_pool_f16_cuda(
               expert_bounds.numel() >= global_experts + 1 && tile_bounds.numel() >= global_experts + 1))
             throw std::runtime_error("MXFP4 compact route map is invalid");
         a.tensor_core = pairs >= 8 * global_experts;
-        if (a.tensor_core) {
-            static std::atomic<bool> reported{false};
-            if (!reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr,
-                             "mxfp4_moe_prefill_dispatch path=packed_tensor_core tokens=%d routes=%d experts=%lld "
-                             "pool=%lld width=%lld outputs=%lld\n",
-                             tokens, routes, static_cast<long long>(global_experts),
-                             static_cast<long long>(pool_experts), static_cast<long long>(neuron_len),
-                             static_cast<long long>(out_per_expert));
-        }
         a.ids_dst = ids_dst.data_ptr<std::int32_t>();
         a.expert_bounds = expert_bounds.data_ptr<std::int32_t>();
         a.tile_bounds = tile_bounds.data_ptr<std::int32_t>();

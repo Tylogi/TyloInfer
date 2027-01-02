@@ -3,7 +3,9 @@
 #include "capture_fixture.h"
 #include "attention_window_fixture.h"
 #include "execution_fixture.h"
-#include "engine/models/qwen4_exp/model.h"
+#include "engine/models/common/ngram.h"
+#include "engine/models/qwen4/layer.h"
+#include "tests/support/check.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/models/source/model.h"
 #include "attention_runtime_fixture.h"
@@ -23,7 +25,7 @@ namespace tb = ::tyloi::cuda;
 using tensor::DenseTensor;
 using namespace ::tyloi::cuda;
 using namespace ::tyloi;
-using namespace ::tyloi::models::qwen4_exp;
+using namespace ::tyloi::models::qwen4;
 using ::tyloi::cuda::test::attention_window::Cell;
 using ::tyloi::cuda::test::attention_window::data;
 using ::tyloi::cuda::test::attention_window::equal;
@@ -70,10 +72,10 @@ void ple_prefix_context_case() {
                 throw std::runtime_error("early PLE advanced the committed ngram context");
             for (int prefix = 2; prefix < tokens; ++prefix)
                 embedding.prefetch(embedding_state, host.narrow(1, 0, prefix), true);
-            if (embedding.context(embedding_state).tokens != context.tokens)
-                throw std::runtime_error("draft PLE prefix advanced the committed ngram context");
-            const auto hashes = tyloi::models::qwen4_exp::ngram_hashes(ids.data(), 1, tokens, 3, 2, 999, multipliers,
-                                                                       offsets, vocab, context, true);
+            tyloi::test::require(embedding.context(embedding_state).tokens == context.tokens,
+                                 "draft PLE prefix advanced the committed ngram context");
+            const auto hashes = tyloi::models::common::ngram_hashes(ids.data(), 1, tokens, 3, 2, 999, multipliers,
+                                                                    offsets, vocab, context, true);
             const auto accepted = embedding.prefix_context(embedding_state, host, 1);
             auto stage = embedding.graph_stage(embedding_state, 1, tokens, device);
             embedding.upload_graph(embedding_state, host, *stage);
@@ -172,8 +174,8 @@ void ple_hash_lifecycle_case() {
             auto host = tb::tensor(ids).reshape({batch, tokens});
             auto stage = embedding.graph_stage(embedding_state, batch, tokens, device);
             const auto hashes = [&](const std::vector<int64_t>& values, bool cache) {
-                return tyloi::models::qwen4_exp::ngram_hashes(values.data(), batch, tokens, 3, 2, 999, multipliers,
-                                                              offsets, vocab, expected_context, cache);
+                return tyloi::models::common::ngram_hashes(values.data(), batch, tokens, 3, 2, 999, multipliers,
+                                                           offsets, vocab, expected_context, cache);
             };
             for (int step = 0; step < 7; ++step) {
                 embedding.prefetch(embedding_state, host, true);

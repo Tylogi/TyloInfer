@@ -4,8 +4,6 @@
 #include "engine/io/sha256.h"
 
 #include <algorithm>
-#include <atomic>
-#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -140,12 +138,6 @@ tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41:
     prepared.cache_key = std::move(request_key);
     auto mask_tensor = tyloi::ops::tensor(mask, tensor::Device{tensor::DeviceType::cpu, 0});
     prepared.image_mask = tyloi::ops::reshape(mask_tensor, {1, -1});
-    static std::atomic_flag reported = ATOMIC_FLAG_INIT;
-    if (!reported.test_and_set())
-        std::fprintf(stderr,
-                     "deepseek_v41_vision_dispatch enabled=1 images=%zu weights=streamed engram=text_only "
-                     "router=modality_bias\n",
-                     spans.size());
     co_yield std::move(prepared);
 }
 } // namespace tyloi::cuda::deepseek_v41_runtime

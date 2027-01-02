@@ -5,7 +5,6 @@
 #include "engine/models/deepseek_v4/snapshot.h"
 #include "engine/models/deepseek_v41/snapshot.h"
 #include "engine/models/glm_dsa/snapshot.h"
-#include "engine/models/qwen4_exp/snapshot.h"
 #include "engine/models/qwen4/snapshot.h"
 #include "engine/state/kv/offload.h"
 #include "engine/tensor/tensor.h"
@@ -60,8 +59,7 @@ enum class TextSessionStateKind : int {
 };
 
 struct MtpSessionState {
-    std::variant<std::vector<KvSnapshot>, tyloi::models::qwen4_exp::MtpSnapshot,
-                 tyloi::models::deepseek_v41::MtpSnapshot, tyloi::models::qwen4::MtpSnapshot>
+    std::variant<std::vector<KvSnapshot>, tyloi::models::qwen4::MtpSnapshot, tyloi::models::deepseek_v41::MtpSnapshot>
         payload = std::vector<KvSnapshot>{};
     tyloi::tensor::Tensor last_target_hidden;
     int64_t cache_pos = 0;
@@ -69,11 +67,11 @@ struct MtpSessionState {
     std::optional<tyloi::tensor::Device> last_target_hidden_destination;
 };
 
-using TextSessionPayload = std::variant<std::monostate, std::vector<KvSnapshot>, std::vector<HybridBlockSessionState>,
-                                        std::vector<tyloi::models::deepseek_v4::BlockSnapshot>,
-                                        std::vector<tyloi::models::glm_dsa::BlockSnapshot>,
-                                        tyloi::models::qwen4_exp::Snapshot, tyloi::models::deepseek_v41::Snapshot,
-                                        tyloi::models::hy4_flash::Snapshot, tyloi::models::qwen4::Snapshot>;
+using TextSessionPayload =
+    std::variant<std::monostate, std::vector<KvSnapshot>, std::vector<HybridBlockSessionState>,
+                 std::vector<tyloi::models::deepseek_v4::BlockSnapshot>,
+                 std::vector<tyloi::models::glm_dsa::BlockSnapshot>, tyloi::models::qwen4::Snapshot,
+                 tyloi::models::deepseek_v41::Snapshot, tyloi::models::hy4_flash::Snapshot>;
 
 struct TextSessionState {
     std::vector<int64_t> tokens;
@@ -102,5 +100,10 @@ struct TextSessionState {
         }
     }
 
-    TextSessionStateKind kind() const noexcept { return static_cast<TextSessionStateKind>(payload.index()); }
+    TextSessionStateKind kind() const noexcept {
+        if (const auto* qwen = std::get_if<tyloi::models::qwen4::Snapshot>(&payload))
+            return qwen->variant == tyloi::models::qwen4::Variant::preview ? TextSessionStateKind::Qwen4Exp
+                                                                           : TextSessionStateKind::Qwen4;
+        return static_cast<TextSessionStateKind>(payload.index());
+    }
 };

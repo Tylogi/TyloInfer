@@ -1,4 +1,4 @@
-export async function readEventStream<T>(
+export async function readEventStream<T extends { event: string; data: unknown }>(
   response: Response,
   onEvent: (event: T) => void,
   signal?: AbortSignal,
@@ -9,6 +9,7 @@ export async function readEventStream<T>(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let line = '';
+  let event = '';
   let data: string[] = [];
   let afterCarriageReturn = false;
   let ended = false;
@@ -18,10 +19,13 @@ export async function readEventStream<T>(
         const payload = data.join('\n');
         data = [];
         if (payload) {
-          onEvent(JSON.parse(payload) as T);
+          onEvent({ event: event || 'message', data: JSON.parse(payload) as unknown } as T);
           signal?.throwIfAborted();
         }
       }
+      event = '';
+    } else if (line === 'event' || line.startsWith('event:')) {
+      event = line.slice(6).replace(/^ /, '');
     } else if (line === 'data' || line.startsWith('data:')) {
       const value = line === 'data' ? '' : line.slice(5);
       data.push(value.startsWith(' ') ? value.slice(1) : value);

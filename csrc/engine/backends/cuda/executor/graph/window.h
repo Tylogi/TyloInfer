@@ -209,7 +209,7 @@ class DecodeWindow {
     std::uint64_t binding_generation() const noexcept;
     bool matches(std::span<const tensor::Tensor> owners) const;
     bool matches(std::span<const tensor::DenseTensor* const> dense, std::span<const tensor::Tensor> owners) const;
-    void set_compact_sampling(bool enabled, const char* role, int rows);
+    void set_compact_sampling(bool enabled);
     void prepare_verification_readout(std::int64_t rows);
     static tensor::Tensor copy_completed_readout(const tensor::Tensor& host);
     void record_verification_readout(const tensor::Tensor& logits);

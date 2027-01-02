@@ -4,12 +4,12 @@
 #include "vocab.h"
 
 #include "engine/tensor/encoding/ggml/include/gguf.h"
+#include "engine/util/log.h"
 #include "ggml.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstring>
-#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -22,9 +22,10 @@ using Json = nlohmann::json;
 constexpr int maximum_vocabulary = 1 << 20;
 
 void quiet_text_log(ggml_log_level level, const char* text, void*) {
-    if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) {
-        std::cerr << "tyloi-text: " << text;
-    }
+    if (level == GGML_LOG_LEVEL_WARN)
+        LOG_WRN("tyloi-text: %s", text);
+    else if (level == GGML_LOG_LEVEL_ERROR)
+        LOG_ERR("tyloi-text: %s", text);
 }
 
 std::string metadata_string(const gguf_context* metadata, const char* key) {

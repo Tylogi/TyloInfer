@@ -1,4 +1,5 @@
 #include "engine/generation/mtp/generation.h"
+#include "engine/util/log.h"
 #include "engine/ops/tree.h"
 #include "engine/generation/mtp/history_lookup.h"
 #include "engine/generation/mtp/policy.h"
@@ -26,9 +27,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cinttypes>
 #include <cstdint>
 #include <exception>
-#include <iostream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -830,16 +831,15 @@ struct MtpOps {
         weights.prepare(Residency::Stage::decode, device, source);
         const auto restore_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - restore_started).count();
-        std::cerr << "runtime_mtp_prefill target_ms=" << target_ms << " predictor_ms=" << predictor_ms
-                  << " predictor_workspace_ms=0 decode_restore_ms=" << restore_ms << " streamed=" << streamed
-                  << std::endl;
+        LOG_DBG("runtime_mtp_prefill target_ms=%.3f predictor_ms=%.3f predictor_workspace_ms=0 decode_restore_ms=%.3f "
+                "streamed=%d\n",
+                target_ms, predictor_ms, restore_ms, streamed);
     }
     void trace_cycle(uint64_t cycle, int depth, int accepted, double draft_ms, double verify_ms, double commit_ms) {
         if (cycle <= 32 && draft_ms + verify_ms + commit_ms >= 55.0) {
-            std::cerr << "runtime_mtp_slow_cycle cycle=" << cycle << " depth=" << depth << " accepted=" << accepted
-                      << " draft_ms=" << draft_ms << " verify_ms=" << verify_ms << " commit_ms=" << commit_ms
-                      << " target_transfer_mb=" << target_transfer_bytes / 1048576.0;
-            std::cerr << '\n';
+            LOG_DBG("runtime_mtp_slow_cycle cycle=%" PRIu64
+                    " depth=%d accepted=%d draft_ms=%.3f verify_ms=%.3f commit_ms=%.3f target_transfer_mb=%.3f\n",
+                    cycle, depth, accepted, draft_ms, verify_ms, commit_ms, target_transfer_bytes / 1048576.0);
         }
     }
     static bool same_data(const tensor::Tensor& a, const tensor::Tensor& b) {

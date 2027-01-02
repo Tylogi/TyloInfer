@@ -4,7 +4,7 @@ import { createContext, useContext, useMemo, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import type { PendingAttachment } from './attachments';
 import { useChatAttachments } from './hooks/useChatAttachments';
-import { useConversationSelector } from './state/conversationStore';
+import { useConversationStore } from './state/conversationStore';
 
 type AttachmentActions = Pick<
   ReturnType<typeof useChatAttachments>,
@@ -20,7 +20,7 @@ const AttachmentsContext = createContext<PendingAttachment[] | null>(null);
 const ErrorContext = createContext<string | null>(null);
 
 export function ChatAttachmentsProvider({ children }: ChildrenProps) {
-  const activeId = useConversationSelector((state) => state.activeId);
+  const activeId = useConversationStore((state) => state.activeId);
   const { connectionRevision } = useRuntime();
   const errorKey = `${activeId ?? ''}:${connectionRevision}`;
   const [source, setSource] = useState(errorKey);

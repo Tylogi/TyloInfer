@@ -30,20 +30,6 @@ class DecodeGraph {
     virtual std::vector<tensor::Tensor> storage() const = 0;
 };
 
-// Per-request recurrent and attention storage for one shared layer.
-struct LayerState {
-    tyloi::ops::Gdn::State gdn;
-    std::unique_ptr<tyloi::ops::Qsa::State> qsa;
-    Ple::State ple;
-    bool retain_graph_storage = false, retained_prefix = false;
-
-    explicit LayerState(const Layer& layer);
-    void reset(const Layer& layer);
-    void commit(const Layer& layer);
-    void rollback(const Layer& layer, std::int64_t keep, bool recorded_committed = false);
-    std::vector<tensor::Tensor*> graph_state(const Layer& layer);
-};
-
 tyloi::models::qwen4::LayerSnapshot capture_layer_session(const Layer& layer, const LayerState& state,
                                                           std::int64_t position, std::size_t& bytes, bool host = false);
 void validate_layer_session(const Layer&, const LayerState&, const tyloi::models::qwen4::LayerSnapshot&,
@@ -51,6 +37,10 @@ void validate_layer_session(const Layer&, const LayerState&, const tyloi::models
 void stage_layer_session(const Layer&, LayerState&, const tyloi::models::qwen4::LayerSnapshot&, std::int64_t position);
 std::size_t layer_session_growth(const Layer&, const LayerState&, const tyloi::models::qwen4::LayerSnapshot&,
                                  std::int64_t position);
+bool session_device_matches(const tensor::Tensor& value, std::optional<tensor::Device> original, tensor::Device device);
+std::vector<std::shared_ptr<void>> reserve_ram_sessions(const std::vector<std::unique_ptr<Layer>>& layers,
+                                                        std::vector<std::unique_ptr<LayerState>>& target,
+                                                        const std::vector<LayerSnapshot>& saved);
 void stage_session_tensor(tensor::Tensor&, const tensor::Tensor&, tensor::Device);
 void add_session_growth(std::vector<std::pair<tensor::Device, std::size_t>>&, tensor::Device, std::size_t);
 
@@ -63,7 +53,6 @@ class State : public tyloi::models::State {
     State(State&&) = delete;
     State& operator=(State&&) = delete;
     ~State() override;
-    bool belongs_to(const Model& model) const noexcept { return &model_ == &model; }
     std::string session_cache_key() const override;
 
     void preallocate() override {}

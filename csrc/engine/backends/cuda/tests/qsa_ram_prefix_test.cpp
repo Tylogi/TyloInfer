@@ -1,7 +1,8 @@
+#include "tests/support/check.h"
 #include "engine/models/session/cache.h"
 #include "engine/models/session/paged.h"
 #include "engine/models/session/ram_session.h"
-#include "engine/models/qwen4_exp/session_codec.h"
+#include "engine/models/qwen4/session_codec.h"
 #include "engine/load.h"
 #include "engine/backends/cuda/executor/config.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -21,12 +22,9 @@
 using tyloi::models::SessionOps;
 using tyloi::state::qsa::IndexArchive;
 using tyloi::state::qsa::Session;
-namespace qwen = tyloi::models::qwen4_exp;
+namespace qwen = tyloi::models::qwen4;
 
-void require(bool b, const char* message) {
-    if (!b)
-        throw std::runtime_error(message);
-}
+using tyloi::test::require;
 
 tyloi::memory::KvOptions adaptive_qsa_policy(const std::string& placement) {
     tyloi::memory::KvOptions policy;
@@ -301,6 +299,7 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
     layers[2].values = ::tyloi::cuda::full({1, prefix, 13}, .5, f);
     layers[2].index = ::tyloi::cuda::full({1, prefix, 7}, .75, f);
     auto& target = state.payload.emplace<qwen::Snapshot>();
+    target.variant = qwen::Variant::preview;
     target.layers = std::move(layers);
     target.positions = ::tyloi::cuda::arange(prefix, f.dtype(tyloi::tensor::kInt64)).reshape({1, prefix});
     state.mtp.emplace();
@@ -312,6 +311,7 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
         archive = std::make_shared<IndexArchive>(*archive);
     head.ram = std::move(head_cache);
     auto& predictor = state.mtp->payload.emplace<qwen::MtpSnapshot>();
+    predictor.variant = qwen::Variant::preview;
     predictor.layers.push_back(std::move(head));
     predictor.positions.push_back(target.positions.dense().clone());
     predictor.lengths.push_back(prefix);
@@ -607,6 +607,7 @@ void pressure(const std::filesystem::path& directory) {
         ++tiers[unsigned(b.tier)];
     require(tiers[0] && tiers[1] && tiers[2] && tiers[3], "Pressure prefix did not cover all four real RAM/SSD tiers");
     auto& target = state.payload.emplace<qwen::Snapshot>();
+    target.variant = qwen::Variant::preview;
     target.layers.push_back(std::move(layer));
     target.positions = ::tyloi::cuda::arange(n, f.dtype(tyloi::tensor::kInt64)).reshape({1, n});
     const auto expected = append(n, 3);

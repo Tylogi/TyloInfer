@@ -10,16 +10,16 @@ import { DEFAULT_SETTINGS } from '../features/settings/configuration';
 import { useChat } from '../features/chat/ChatProvider';
 import { useChatInference } from '../features/chat/hooks/useChatInference';
 import { ChatToolbar } from '../features/chat/components/ChatToolbar';
-import { useConversationSelector } from '../features/chat/state/conversationStore';
+import { useConversationStore } from '../features/chat/state/conversationStore';
 import { DOCUMENT_ACCEPT } from '../features/chat/attachments';
-import type { Message, RuntimeCapabilities, RuntimeInstance } from '@contracts/api';
+import type { RuntimeCapabilities, RuntimeInstance, StoredMessage } from '@contracts/api';
 import type { GenerationSettings } from '../features/settings/configuration';
 import type { PendingAttachment } from '../features/chat/attachments';
 
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: vi.fn() }));
 vi.mock('../features/settings/SettingsProvider', () => ({ useSettings: vi.fn() }));
 vi.mock('../features/chat/ChatProvider', () => ({ useChat: vi.fn() }));
-vi.mock('../features/chat/state/conversationStore', () => ({ useConversationSelector: vi.fn() }));
+vi.mock('../features/chat/state/conversationStore', () => ({ useConversationStore: vi.fn() }));
 vi.mock('../features/voice/voiceLevelStore', () => ({ useVoiceLevel: () => 0 }));
 vi.mock('../stores/jobStore', () => ({
   useJobStore: (selector: (state: Pick<JobState, 'jobs'>) => unknown) => selector({ jobs: [] }),
@@ -106,26 +106,26 @@ beforeEach(() => {
     setContextSize: vi.fn(),
     persistenceError: false,
   }));
-  vi.mocked(useConversationSelector).mockImplementation((selector) =>
+  vi.mocked(useConversationStore).mockImplementation((selector) =>
     selector({
       activeId: 'session',
-      sessions: [{ id: 'session', mode: 'text' }],
+      sessions: [{ id: 'session', metadata: { mode: 'text' } }],
     } as never),
   );
 });
 
 describe('useChatInference', () => {
-  it('思考能力随运行时变化，并只发送 reasoning_effort', () => {
+  it('思考能力随运行时变化，并只发送 reasoningEffort', () => {
     const { result, rerender } = renderHook(() => useChatInference('text'));
     expect(result.current.reasoningValues).toEqual([]);
-    expect(result.current.sampling.reasoning_effort).toBeNull();
+    expect(result.current.options.reasoningEffort).toBeUndefined();
     runtime.runtime = { thinking: { levels: ['none', 'on'], default_level: 'on' } };
     rerender();
     expect(result.current.reasoningValues).toEqual(['none', 'on']);
-    expect(result.current.sampling.reasoning_effort).toBe('on');
+    expect(result.current.options.reasoningEffort).toBe('on');
     settings = { ...settings, reasoningEffort: 'none' };
     rerender();
-    expect(result.current.sampling.reasoning_effort).toBe('none');
+    expect(result.current.options.reasoningEffort).toBe('none');
   });
 
   it('返回 reasoning 档位并将所选档位或模型默认值写入采样参数', () => {
@@ -135,12 +135,12 @@ describe('useChatInference', () => {
     settings = { ...settings, reasoningEffort: 'high' };
     const { result, rerender } = renderHook(() => useChatInference('text'));
     expect(result.current.reasoningValues).toEqual(['low', 'high']);
-    expect(result.current.sampling.reasoning_effort).toBe('high');
+    expect(result.current.options.reasoningEffort).toBe('high');
     settings = { ...settings, reasoningEffort: '' };
     runtime.runtime = {};
     rerender();
     expect(result.current.reasoningValues).toEqual([]);
-    expect(result.current.sampling.reasoning_effort).toBeNull();
+    expect(result.current.options.reasoningEffort).toBeUndefined();
   });
 
   it.each([
@@ -161,7 +161,7 @@ describe('useChatInference', () => {
       const { result } = renderHook(() => useChatInference('text'));
       expect(result.current.mtpSupported).toBe(supported);
       expect(result.current.mtpAvailable).toBe(available);
-      expect(result.current.sampling.enable_mtp).toBe(expected);
+      expect(result.current.options.enableMtp).toBe(expected);
     },
   );
 
@@ -169,12 +169,12 @@ describe('useChatInference', () => {
     runtime.instances = [instance()];
     runtime.capabilities = { ...capabilities({ mtp: true }), mtp_available: true };
     const { result, rerender } = renderHook(() => useChatInference('text'));
-    expect(result.current.sampling.enable_mtp).toBe(true);
+    expect(result.current.options.enableMtp).toBe(true);
     runtime.selectedModel = 'other';
     rerender();
     expect(result.current.mtpSupported).toBe(false);
     expect(result.current.mtpAvailable).toBe(false);
-    expect(result.current.sampling.enable_mtp).toBe(false);
+    expect(result.current.options.enableMtp).toBe(false);
   });
 
   it.each([
@@ -219,15 +219,12 @@ describe('useChatInference', () => {
 
   it('上传前按历史与待发附件校验视频组合能力', () => {
     runtime.capabilities = capabilities({ image_input: true, video_input: true });
-    const history: Message[] = [
+    const history: StoredMessage[] = [
       {
         id: 'old',
         role: 'user',
-        parent_id: null,
-        created_at: '',
-        parts: [
-          { type: 'video', media: { id: 'a', sha256: 'a', mime_type: 'video/mp4', byte_size: 1 } },
-        ],
+        content: [{ type: 'video', mediaId: 'a' }],
+        createdAt: '',
       },
     ];
     const pending: PendingAttachment[] = [
@@ -250,12 +247,10 @@ describe('useChatInference', () => {
     runtime.selectedModel = 'unloaded';
     rerender();
     expect(result.current.attachmentAccept).not.toContain('video/*');
-    itemAt(history, 0).parts.push({
-      type: 'generated_audio',
-      channels: 1,
-      sample_rate_hz: 16000,
-      media: { id: 'b', sha256: 'b', mime_type: 'audio/wav', byte_size: 1 },
-    });
+    itemAt(history, 0).content = [
+      { type: 'video', mediaId: 'a' },
+      { type: 'audio', mediaId: 'b' },
+    ];
     expect(result.current.mediaCombinationError(history, pending)).toContain('text or images');
   });
 });

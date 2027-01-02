@@ -146,7 +146,7 @@ function imageUrl(message: Message | undefined): string {
   assert.ok(message);
   if (!Array.isArray(message.content)) throw new Error('Expected image content');
   const part = message.content[0];
-  if (!part?.image_url) throw new Error('Expected an image URL');
+  if (part?.type !== 'image_url') throw new Error('Expected an image URL');
   return part.image_url.url;
 }
 

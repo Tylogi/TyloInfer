@@ -81,7 +81,7 @@ void check_window_compact_sampling() {
             } loan{context};
             context->begin_workspace_loan({{arena.data_ptr(), arena.nbytes()}}, stream, arena.storage());
             loan.active = true;
-            window.set_compact_sampling(true, "test", rows);
+            window.set_compact_sampling(true);
             TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
             check(context->workspace_touched_regions().empty(),
                   "persistent sampling control borrowed workspace storage");
@@ -92,7 +92,7 @@ void check_window_compact_sampling() {
             window.run();
             const auto nodes = window.nodes();
             const auto* compact_address = compact.data_ptr();
-            window.set_compact_sampling(false, "test", rows);
+            window.set_compact_sampling(false);
             TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
 
             // Hold the stream before the first replay so all three updates are
@@ -137,7 +137,7 @@ void check_window_compact_sampling() {
             tb::wait_mapped_flag(device_gate, stream);
             for (int step = 0; step < 3; ++step) {
                 logits.copy_(values[step]);
-                window.set_compact_sampling(step != 1, "test", rows);
+                window.set_compact_sampling(step != 1);
                 check(window.enqueue_if_device_only(), "sampling Graph unexpectedly requires host service");
                 if (step == 0) {
                     queued.record(stream);

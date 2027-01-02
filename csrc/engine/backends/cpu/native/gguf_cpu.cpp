@@ -4,8 +4,6 @@
 #include "gguf_cpu_q2.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <stdexcept>
-#include <cstdio>
-#include <atomic>
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <intrin.h>
 #endif
@@ -292,7 +290,7 @@ ProjectionDispatch projection_dispatch() {
 #if defined(TYLOINFER_GGUF_CPU_IQ3_REGISTER)
     use_iq3_register = iq3_register_available();
 #endif
-    return {wide, false, use_vnni, use_iq3_register};
+    return {wide, use_vnni, use_iq3_register};
 }
 void project(const Projection& p, const void* const* input, int tokens, float* const* output, int begin, int end) {
     project(p, input, tokens, output, begin, end, projection_dispatch());
@@ -328,25 +326,10 @@ void project(const Projection& p, const void* const* input, int tokens, float* c
         if (dispatch.iq3_register && (p.type == GGML_TYPE_IQ3_XXS || p.type == GGML_TYPE_IQ3_S) &&
             iq3_register_available() &&
             simd::iq3_register_rows(p.type, p.data, p.row_bytes, p.columns, input, tokens, output, begin, end)) {
-            if (dispatch.trace) {
-                static std::atomic<unsigned> seen{0};
-                const unsigned bit = p.type == GGML_TYPE_IQ3_XXS ? 1u : 2u;
-                if (!(seen.load(std::memory_order_relaxed) & bit) &&
-                    !(seen.fetch_or(bit, std::memory_order_relaxed) & bit))
-                    std::fprintf(stderr, "native_gguf_cpu_rows actual_match=1 format=%d isa=avx512_iq3_register\n",
-                                 p.type);
-            }
             return;
         }
 #endif
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
-        if (dispatch.trace) {
-            static std::atomic<unsigned> seen{0};
-            const unsigned bit = variant ? 4 : 1;
-            if (!(seen.load(std::memory_order_relaxed) & bit) && !(seen.fetch_or(bit, std::memory_order_relaxed) & bit))
-                std::fprintf(stderr, "native_gguf_cpu_rows actual_match=1 isa=%s\n",
-                             variant ? (simd::vnni_encoding() == 1 ? "avx_vnni" : "avx512_vnni_256") : "avx2");
-        }
         simd::iq256_rows_v(variant, p.type, p.data, p.row_bytes, p.columns, input, tokens, output, begin, end);
         return;
 #endif
@@ -355,13 +338,6 @@ void project(const Projection& p, const void* const* input, int tokens, float* c
         if (p.type == 42 && p.columns % 64)
             throw std::invalid_argument("CPU Q2_0 rows require complete 64-value blocks");
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
-        if (dispatch.trace) {
-            static std::atomic<unsigned> seen{0};
-            const unsigned bit = (p.type == 42 ? 4u : 1u) * (variant ? 2u : 1u);
-            if (!(seen.load(std::memory_order_relaxed) & bit) && !(seen.fetch_or(bit, std::memory_order_relaxed) & bit))
-                std::fprintf(stderr, "native_gguf_cpu_down actual_match=1 format=%d isa=%s\n", p.type,
-                             variant ? (simd::vnni_encoding() == 1 ? "avx_vnni" : "avx512_vnni_256") : "avx2");
-        }
         if (p.type == 20)
             simd::iq4nl256_down_rows_v(variant, p.data, p.row_bytes, p.columns, input, tokens, output, begin, end);
         else

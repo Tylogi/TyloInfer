@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <array>
-#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -115,7 +114,6 @@ void load(Model& model, const tyloi::weights::Loader& weights, weights::LayerPla
                 const auto progress = weights.track_layer(index, config.num_hidden_layers);
                 const int device = placement.device_for_layer(index);
                 const auto& type = config.layer_types.at(static_cast<std::size_t>(index));
-                std::cerr << "loading layer " << index << ' ' << type << " CUDA" << std::endl;
                 auto& layer = model.layers.emplace_back();
                 load_layer(layer, weights.for_layer(tensor::Device(tensor::kCUDA, device)), config, index, type);
             }

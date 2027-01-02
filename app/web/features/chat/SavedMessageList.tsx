@@ -1,10 +1,12 @@
-import { memo, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
-import type { Message, ResponseResource } from '@contracts/api';
+import { memo, type Dispatch, type SetStateAction } from 'react';
+import type { GenerationRecord, StoredMessage } from '@contracts/api';
 import { Icon } from '@ui/primitives/display';
 import { formatNumber } from '@contracts/format/numbers';
 import { displayPrefillMetric, preferPositiveMetric } from '@ui/features/runtime/metrics';
 import { DocumentPartView, MediaPartView } from './MessageMedia';
-import { isMediaPart, textParts } from './messageParts';
+import type { useMessageActions } from './hooks/useMessageActions';
+import { messageText } from './messageParts';
+import { performanceMetrics, tokenUsage } from './metrics';
 import { renderMarkdown } from './MessageMarkdown';
 import { Tooltip } from '@ui/primitives/Tooltip';
 
@@ -12,50 +14,41 @@ export interface EditDraft {
   messageId: string;
   text: string;
 }
-export interface MessageActions {
-  saveEdit: (message: Message) => Promise<void>;
-
-  copyMessage: (message: Message) => Promise<void>;
-
-  regenerate: (message: Message) => Promise<void>;
-}
 interface SavedMessageListProps {
-  messages: Message[];
-  responses: Record<string, ResponseResource>;
-  busy: boolean;
+  messages: StoredMessage[];
+  requests: Record<string, GenerationRecord>;
   tr: (zh: string, en: string) => string;
   editDraft: EditDraft | null;
   setEditDraft: Dispatch<SetStateAction<EditDraft | null>>;
-  actions: MessageActions;
+  actions: ReturnType<typeof useMessageActions>;
 }
-type MessageRowsProps = Omit<SavedMessageListProps, 'actions'> & MessageActions;
 
-const MessageRows = memo(function MessageRows({
+export const SavedMessageList = memo(function SavedMessageList({
   messages,
-  responses,
+  requests,
   tr,
   editDraft,
   setEditDraft,
-  saveEdit,
-  copyMessage,
-  regenerate,
-}: MessageRowsProps) {
+  actions: { saveEdit, copyMessage, regenerate },
+}: SavedMessageListProps) {
   return (
     <>
       {messages.map((message) => {
-        const parts = textParts(message);
+        const text = messageText(message);
         const editing = editDraft?.messageId === message.id;
-        const response = responses[message.id];
-        const responsePrefill = displayPrefillMetric(response?.performance);
+        const request = requests[message.id];
+        const performance = performanceMetrics(request?.metrics);
+        const usage = tokenUsage(request?.metrics);
+        const responsePrefill = displayPrefillMetric(performance);
         const responseTtftMs = preferPositiveMetric(
-          response?.performance?.ttft_ms,
-          response?.performance?.complete_prefill_ms,
+          performance?.ttft_ms,
+          performance?.complete_prefill_ms,
         );
         return (
           <article className={`message message-${message.role}`} key={message.id}>
             <div className="message-body">
-              <time className="message-time" dateTime={message.created_at}>
-                {new Date(message.created_at).toLocaleString()}
+              <time className="message-time" dateTime={message.createdAt}>
+                {new Date(message.createdAt).toLocaleString()}
               </time>
               <div className="message-content">
                 {editing ? (
@@ -70,17 +63,16 @@ const MessageRows = memo(function MessageRows({
                       value={editDraft.text}
                     />
                     <div>
-                      <button
-                        onClick={() => {
-                          setEditDraft(null);
-                        }}
-                        type="button"
-                      >
+                      <button onClick={() => setEditDraft(null)} type="button">
                         {tr('取消', 'Cancel')}
                       </button>
                       <button
                         className="primary"
-                        onClick={() => void saveEdit(message)}
+                        onClick={() =>
+                          void saveEdit(message, editDraft.text, () => {
+                            setEditDraft((current) => (current === editDraft ? null : current));
+                          })
+                        }
                         type="button"
                       >
                         {tr('保存', 'Save')}
@@ -89,68 +81,72 @@ const MessageRows = memo(function MessageRows({
                   </div>
                 ) : (
                   <>
-                    {parts.reasoning && (
+                    {message.reasoning_content && (
                       <details className="reasoning">
                         <summary>{tr('思考过程', 'Reasoning')}</summary>
-                        {renderMarkdown(parts.reasoning, false, message.role === 'assistant')}
+                        {renderMarkdown(
+                          message.reasoning_content,
+                          false,
+                          message.role === 'assistant',
+                        )}
                       </details>
                     )}
-                    {message.parts.filter(isMediaPart).map((part, index) => (
-                      <MediaPartView key={`${part.media.id}-${index}`} part={part} />
+                    {Array.isArray(message.content) &&
+                      message.content.map((part, index) => {
+                        if (part.type === 'text') return null;
+                        const key = `${'mediaId' in part ? part.mediaId : part.type}-${index}`;
+                        return part.type === 'document' ? (
+                          <DocumentPartView key={key} part={part} />
+                        ) : (
+                          <MediaPartView key={key} part={part} />
+                        );
+                      })}
+                    {message.role === 'tool' && message.tool_call_id ? (
+                      <div className="tool-call" data-tool-call-id={message.tool_call_id}>
+                        <pre>{`${tr('工具结果', 'Tool result')} (${message.tool_call_id})\n${text}`}</pre>
+                      </div>
+                    ) : (
+                      text && renderMarkdown(text, false, message.role === 'assistant')
+                    )}
+                    {message.tool_calls?.map((call) => (
+                      <div className="tool-call" key={call.id}>
+                        <pre>{`${call.function.name}(${call.function.arguments})`}</pre>
+                      </div>
                     ))}
-                    {message.parts
-                      .filter((part) => part.type === 'document')
-                      .map((part, index) => (
-                        <DocumentPartView key={`${part.media.id}-${index}`} part={part} />
-                      ))}
-                    {parts.text && renderMarkdown(parts.text, false, message.role === 'assistant')}
-                    {message.parts
-                      .filter((part) => part.type === 'tool_call' || part.type === 'tool_result')
-                      .map((part, index) => (
-                        <div className="tool-call" key={index}>
-                          <pre>
-                            {part.type === 'tool_call'
-                              ? `${part.name}(${JSON.stringify(part.arguments, null, 2)})`
-                              : JSON.stringify(part.result, null, 2)}
-                          </pre>
-                        </div>
-                      ))}
                   </>
                 )}
               </div>
-              {response?.performance && (
+              {performance && (
                 <details className="response-metrics">
                   <summary>
-                    <span>{formatNumber(response.performance.decode_tps, 1)} tok/s</span>
+                    <span>{formatNumber(performance.decode_tps, 1)} tok/s</span>
                     <span>{formatNumber(responsePrefill.tokensPerSecond, 1)} pp</span>
                     <span>{formatNumber(responseTtftMs, 1)} ms TTFT</span>
                   </summary>
                   <div>
-                    <span>{response.performance.prefill_tokens} prompt tokens</span>
-                    <span>{response.usage?.completion_tokens ?? 0} output tokens</span>
-                    {(response.performance.processor_ms ?? 0) > 0 && (
+                    <span>{performance.prefill_tokens} prompt tokens</span>
+                    <span>{usage?.completion_tokens ?? 0} output tokens</span>
+                    {(performance.processor_ms ?? 0) > 0 && (
                       <span>
                         {tr('媒体准备', 'Media preparation')}{' '}
-                        {formatNumber(response.performance.processor_ms, 1)} ms
+                        {formatNumber(performance.processor_ms, 1)} ms
                       </span>
                     )}
-                    {response.performance.multimodal_ms > 0 && (
+                    {performance.multimodal_ms > 0 && (
                       <span>
                         {tr('多模态编码', 'Multimodal encoding')}{' '}
-                        {formatNumber(response.performance.multimodal_ms, 1)} ms
+                        {formatNumber(performance.multimodal_ms, 1)} ms
                       </span>
                     )}
-                    {response.performance.model_prefill_ms > response.performance.multimodal_ms && (
-                      <span>LLM {formatNumber(response.performance.prefill_ms, 1)} ms</span>
+                    {performance.model_prefill_ms > performance.multimodal_ms && (
+                      <span>LLM {formatNumber(performance.prefill_ms, 1)} ms</span>
                     )}
-                    <span>{response.finish_reason || 'stop'}</span>
-                    <span>T {formatNumber(response.performance.sampling.temperature, 2)}</span>
-                    <span>top-p {formatNumber(response.performance.sampling.top_p, 2)}</span>
-                    <span>
-                      repeat {formatNumber(response.performance.sampling.repetition_penalty, 2)}
-                    </span>
-                    {response.performance.sampling.reasoning_effort && (
-                      <span>{response.performance.sampling.reasoning_effort}</span>
+                    <span>{request?.state === 'completed' ? 'stop' : request?.state}</span>
+                    <span>T {formatNumber(performance.sampling.temperature, 2)}</span>
+                    <span>top-p {formatNumber(performance.sampling.top_p, 2)}</span>
+                    <span>repeat {formatNumber(performance.sampling.repetition_penalty, 2)}</span>
+                    {performance.sampling.reasoning_effort && (
+                      <span>{performance.sampling.reasoning_effort}</span>
                     )}
                   </div>
                 </details>
@@ -170,9 +166,7 @@ const MessageRows = memo(function MessageRows({
                   {message.role === 'user' && (
                     <button
                       aria-label={tr('编辑', 'Edit')}
-                      onClick={() => {
-                        setEditDraft({ messageId: message.id, text: parts.text });
-                      }}
+                      onClick={() => setEditDraft({ messageId: message.id, text })}
                       title={tr('编辑', 'Edit')}
                       type="button"
                     >
@@ -198,19 +192,3 @@ const MessageRows = memo(function MessageRows({
     </>
   );
 });
-
-export function SavedMessageList({ actions, ...props }: SavedMessageListProps) {
-  const latest = useRef(actions);
-  useLayoutEffect(() => {
-    latest.current = actions;
-  }, [actions]);
-  const handlers = useMemo<MessageActions>(
-    () => ({
-      saveEdit: (message) => latest.current.saveEdit(message),
-      copyMessage: (message) => latest.current.copyMessage(message),
-      regenerate: (message) => latest.current.regenerate(message),
-    }),
-    [],
-  );
-  return <MessageRows {...props} {...handlers} />;
-}

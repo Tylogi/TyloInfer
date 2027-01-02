@@ -295,16 +295,8 @@ struct Mtp {
     }
 
   protected:
-    template <class T> T& state(MtpState& value) const {
-        if (!value.belongs_to(*this))
-            throw std::invalid_argument("predictor state belongs to another model");
-        return static_cast<T&>(value);
-    }
-    template <class T> const T& state(const MtpState& value) const {
-        if (!value.belongs_to(*this))
-            throw std::invalid_argument("predictor state belongs to another model");
-        return static_cast<const T&>(value);
-    }
+    template <class T> T& state(MtpState& value) const { return checked_state<T>(value, *this); }
+    template <class T> const T& state(const MtpState& value) const { return checked_state<T>(value, *this); }
 
   private:
     std::vector<std::pair<tensor::Device, std::size_t>> weight_growth_;

@@ -1,4 +1,5 @@
 #include "engine/ops/ops.h"
+#include "engine/util/log.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/ops/profile.h"
@@ -6,7 +7,6 @@
 #include "engine/backends/cuda/native/profile.h"
 #include <algorithm>
 #include <exception>
-#include <iostream>
 #include <map>
 #include <optional>
 #include <utility>
@@ -50,7 +50,7 @@ struct ProfileCapture::Impl {
                 profiler.report(report_name);
                 profiler.reset();
             } catch (const std::exception& error) {
-                std::cerr << "prefill_profile_error " << error.what() << '\n';
+                LOG_WRN("prefill_profile_error %s\n", error.what());
             }
         }
         profiler.enabled = previous;

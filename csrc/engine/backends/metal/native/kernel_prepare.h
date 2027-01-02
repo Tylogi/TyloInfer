@@ -37,7 +37,6 @@ class MlxKernelPreparation {
     void set_activation_dtype(mlx::core::Dtype dtype) noexcept { activation_dtype_ = dtype; }
     mlx::core::Dtype activation_dtype() const noexcept { return activation_dtype_; }
     std::size_t size() const noexcept { return jobs_.size() + compiled_jobs_.size(); }
-    const std::unordered_set<std::string>& unsupported() const noexcept { return unsupported_; }
 
   private:
     static thread_local MlxKernelPreparation* active_;
@@ -51,7 +50,6 @@ class MlxKernelPreparation {
     mlx::core::Dtype activation_dtype_ = mlx::core::float16;
     std::vector<int> rows_;
     std::unordered_set<std::string> keys_;
-    std::unordered_set<std::string> unsupported_;
     std::vector<std::function<void()>> jobs_;
     std::vector<std::function<void()>> compiled_jobs_;
 };

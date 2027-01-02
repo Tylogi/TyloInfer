@@ -22,6 +22,7 @@ import type {
   ModelInspection,
   TelemetryEvent,
 } from '../../contracts/generated/plan.ts';
+import { channelOptions, errorMetadataKey } from './generated/config.ts';
 import {
   ErrorCode,
   ErrorDetail,
@@ -68,7 +69,6 @@ import type {
 } from './generated/spec.ts';
 import { ServerError } from '../errors.ts';
 
-const messageLimit = 64 * 1024 * 1024;
 const startupTimeoutMs = 15_000;
 const requestTimeoutMs = 30_000;
 const mediaTimeoutMs = 120_000;
@@ -168,7 +168,7 @@ export function detailError(detail: ErrorDetail, httpStatus?: number) {
 
 function mapGrpcError(error: ServiceError): ServerError {
   const trailer = error.metadata
-    .get('tyloi-error-bin')
+    .get(errorMetadataKey)
     .find((value): value is Buffer => Buffer.isBuffer(value));
   if (trailer) {
     try {
@@ -350,15 +350,6 @@ export class HostRpcClient {
       if (this.closing) throw connectionFailure('Host client closed');
       signal?.throwIfAborted();
       this.token = endpoint.token;
-      const channelOptions = {
-        'grpc.use_local_subchannel_pool': 1,
-        'grpc.max_receive_message_length': messageLimit,
-        'grpc.max_send_message_length': messageLimit,
-        'grpc.keepalive_time_ms': 30_000,
-        'grpc.keepalive_timeout_ms': 10_000,
-        'grpc.keepalive_permit_without_calls': 1,
-        'grpc.http2.max_pings_without_data': 0,
-      };
       this.control = new HostControlServiceClient(
         endpoint.target,
         credentials.createInsecure(),

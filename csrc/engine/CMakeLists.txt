@@ -21,7 +21,7 @@ add_library(mfq-plugin-loader OBJECT plugins/loader.cpp)
 target_include_directories(mfq-plugin-loader PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(mfq-plugin-loader PUBLIC cxx_std_20)
 target_compile_definitions(mfq-plugin-loader PRIVATE NOMINMAX)
-target_link_libraries(mfq-plugin-loader PUBLIC ${CMAKE_DL_LIBS})
+target_link_libraries(mfq-plugin-loader PUBLIC ${CMAKE_DL_LIBS} mfq-util)
 set_target_properties(mfq-plugin-loader PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(mfq-engine STATIC
@@ -59,14 +59,12 @@ add_library(mfq-engine STATIC
     models/session/codec.cpp
     models/session/paged.cpp
     models/session/state.cpp
-    models/qwen4_exp/session_codec.cpp
     models/qwen4/session_codec.cpp
     models/session/ram_session.cpp
     models/deepseek_v41/session_codec.cpp
     models/hy4_flash/session_codec.cpp
     models/deepseek_v41/axial_patch_vision.cpp
     models/common/attention.cpp
-    models/common/qwen4/config.cpp
     models/common/loader.cpp
     models/common/load.cpp
     models/common/ffn.cpp
@@ -93,7 +91,6 @@ add_library(mfq-engine STATIC
     models/qwen35/mtp_state.cpp
     models/qwen35/mtp.cpp
     models/qwen35/predictor.cpp
-    models/qwen4_exp/config.cpp
     models/qwen4/config.cpp
     models/source/tokenizer.cpp
     scheduler/activity.cpp

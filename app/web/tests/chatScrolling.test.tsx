@@ -8,7 +8,7 @@ import { SavedMessageList } from '../features/chat/SavedMessageList';
 import { StreamingMessage } from '../features/chat/components/StreamingMessage';
 import { GenerationController } from '../features/chat/state/generationController';
 import { TooltipProvider } from '@ui/primitives/Tooltip';
-import type { Message } from '@contracts/api';
+import type { StoredMessage } from '@contracts/api';
 
 const observers: {
   resize: () => void;
@@ -154,19 +154,18 @@ it('切会话、禁用和卸载断开观察并取消待执行帧，重新启用�
 });
 
 it('历史消息编辑展示草稿与保存入口，助手消息提供重新生成', () => {
-  const user = {
+  const user: StoredMessage = {
     id: 'user',
     role: 'user',
-    parts: [{ type: 'text', text: 'original' }],
-    created_at: '',
-  } as Message;
-  const assistant = { ...user, id: 'assistant', role: 'assistant' } as Message;
+    content: 'original',
+    createdAt: '',
+  };
+  const assistant: StoredMessage = { ...user, id: 'assistant', role: 'assistant' };
   const setEditDraft = vi.fn();
   const actions = { saveEdit: vi.fn(), copyMessage: vi.fn(), regenerate: vi.fn() };
   const props = {
     messages: [user, assistant],
-    responses: {},
-    busy: false,
+    requests: {},
     tr: (_zh: string, en: string) => en,
     setEditDraft,
     actions,
@@ -190,11 +189,14 @@ it('历史消息编辑展示草稿与保存入口，助手消息提供重新生�
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('revised');
   expect(screen.queryByRole('button', { name: 'Save as branch' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  expect(actions.saveEdit).toHaveBeenCalledWith(user);
+  expect(actions.saveEdit).toHaveBeenCalledWith(user, 'revised', expect.any(Function));
 });
 
 it('历史推理默认折叠，流式推理默认展开且只显示当前会话', () => {
-  const controller = new GenerationController({ onSynchronized: vi.fn(), onSessionState: vi.fn() });
+  const controller = new GenerationController({
+    onSynchronized: vi.fn(),
+    onSessionUpdated: vi.fn(),
+  });
   vi.spyOn(controller, 'getSnapshot').mockReturnValue({
     phase: 'streaming',
     sessionId: 'a',
@@ -202,19 +204,19 @@ it('历史推理默认折叠，流式推理默认展开且只显示当前会话'
     error: null,
     recoveryNeeded: false,
   });
-  const message = {
+  const message: StoredMessage = {
     id: 'answer',
     role: 'assistant',
-    parts: [{ type: 'reasoning', text: 'saved reasoning' }],
-    created_at: '',
-  } as Message;
+    content: null,
+    reasoning_content: 'saved reasoning',
+    createdAt: '',
+  };
   const tr = (_zh: string, en: string) => en;
   const view = render(
     <TooltipProvider>
       <SavedMessageList
         messages={[message]}
-        responses={{}}
-        busy={false}
+        requests={{}}
         tr={tr}
         editDraft={null}
         setEditDraft={vi.fn()}

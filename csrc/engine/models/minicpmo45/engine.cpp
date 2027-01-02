@@ -1,11 +1,11 @@
 #include "engine/models/minicpmo45/engine.h"
+#include "engine/util/log.h"
 #include "engine/models/minicpmo45/duplex.h"
 #include "engine/models/minicpmo45/text/model.h"
 #include "engine/text/processor.h"
 #include "engine/state/session/sessions.h"
 
 #include <exception>
-#include <iostream>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -26,10 +26,10 @@ Engine::~Engine() {
     try {
         shutdown();
     } catch (const std::exception& error) {
-        std::cerr << "runtime_unload_cleanup error=" << error.what() << '\n';
+        LOG_WRN("runtime_unload_cleanup error=%s\n", error.what());
         std::terminate();
     } catch (...) {
-        std::cerr << "runtime_unload_cleanup error=unknown\n";
+        LOG_WRN("runtime_unload_cleanup error=unknown\n");
         std::terminate();
     }
 }
