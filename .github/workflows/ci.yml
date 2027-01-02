@@ -28,7 +28,6 @@ jobs:
       BUILD_DIR: build/ci-cpu
       JOBS: '4'
       CCACHE_MAXSIZE: 400M
-      VCPKG_BINARY_CACHE_DIR: ${{ runner.temp }}/vcpkg-archives
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -44,7 +43,7 @@ jobs:
       - name: Cache vcpkg binaries
         uses: actions/cache@v6
         with:
-          path: ${{ env.VCPKG_BINARY_CACHE_DIR }}
+          path: ${{ runner.temp }}/vcpkg-archives
           key: vcpkg-${{ runner.os }}-x64-linux-release-${{ steps.tools.outputs.compiler }}-${{ hashFiles('csrc/vcpkg.json', 'csrc/vcpkg-configuration.json', 'csrc/cmake/ports/**', 'csrc/cmake/triplets/**') }}
           restore-keys: |
             vcpkg-${{ runner.os }}-x64-linux-release-${{ steps.tools.outputs.compiler }}-
@@ -65,7 +64,7 @@ jobs:
       - name: Configure CPU tests
         env:
           # Override lukka/run-vcpkg's per-run UUID binary cache directory so actions/cache persists built archives.
-          VCPKG_DEFAULT_BINARY_CACHE: ${{ env.VCPKG_BINARY_CACHE_DIR }}
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
           VCPKG_BINARY_SOURCES: clear;default,readwrite
         run: >-
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" &&
