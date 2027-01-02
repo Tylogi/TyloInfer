@@ -1,4 +1,5 @@
 #include "engine/models/source/model.h"
+#include "engine/util/log.h"
 #include "engine/ops/ops.h"
 #include "engine/ops/mhc.h"
 #include "engine/models/qwen35/load.h"
@@ -23,7 +24,7 @@
 #include "engine/models/dflash2/load.h"
 
 #include <algorithm>
-#include <iostream>
+#include <cinttypes>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -335,8 +336,8 @@ void load(Model& model, const ::tyloi::weights::Loader& weights, weights::LayerP
             supported = supported && (layer_type == "full_attention" || layer_type == "linear_attention");
         if (!supported)
             throw std::runtime_error("--n-gpu-layers currently supports dense Qwen-style blocks only");
-        std::cerr << "dense_layer_placement cpu=0-" << placed_cpu_layers - 1 << " gpu=" << placed_cpu_layers << '-'
-                  << model.config.num_hidden_layers - 1 << std::endl;
+        LOG_DBG("dense_layer_placement cpu=0-%d gpu=%d-%" PRId64 "\n", placed_cpu_layers - 1, placed_cpu_layers,
+                model.config.num_hidden_layers - 1);
     }
     if (model.graph.has_component("vision") && placed_cpu_layers > 0)
         throw std::runtime_error("CUDA grid-Vision currently requires GPU-resident text layers");
@@ -417,12 +418,6 @@ void load(Model& model, const ::tyloi::weights::Loader& weights, weights::LayerP
                 const auto progress = weights.track_layer(index, config.num_hidden_layers);
                 const int device = placement.device_for_layer(index);
                 const bool cpu = index < cpu_layers;
-                std::cerr << "loading layer " << index << ' ' << config.layer_types.at(static_cast<std::size_t>(index))
-                          << ' '
-                          << (streamed ? "CUDA-streamed"
-                              : cpu    ? "CPU"
-                                       : "device")
-                          << std::endl;
                 const auto target = cpu ? tensor::Device(tensor::kCPU) : tensor::Device(model.device.type, device);
                 const auto loader = layer_weights.for_layer(streamed ? tensor::Device(tensor::kCPU) : target);
                 const auto source_index = config.loop ? int(config.loop->layers.source_layer(index)) : index;
@@ -505,7 +500,7 @@ void load_components(Model& model, const ::tyloi::weights::Loader& weights,
             if (predictor)
                 model.mtp = std::make_unique<Mtp>(std::move(*predictor), options.preallocate);
         } else {
-            std::cerr << "qwen_mtp unavailable: requires dense device-resident Qwen blocks\n";
+            LOG_WRN("qwen_mtp unavailable: requires dense device-resident Qwen blocks\n");
         }
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/generation/mtp/sampling.h"
+#include "engine/util/log.h"
 #include "engine/generation/batch/batch.h"
 
 namespace tyloi::engine {
@@ -26,7 +27,7 @@ struct BatchDraft {
             rewind(predictor_base);
             clear_draft();
             limit = depth;
-            std::fprintf(stderr, "batch_mtp_draft depth=%d error=%s\n", depth, error.what());
+            LOG_WRN("batch_mtp_draft depth=%d error=%s\n", depth, error.what());
             return false;
         }
     }

@@ -1,4 +1,5 @@
 #include "engine/memory/parallel.h"
+#include "engine/util/log.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/stream.h"
@@ -8,7 +9,6 @@
 #include <thread>
 #include <unordered_map>
 #include <condition_variable>
-#include <iostream>
 
 namespace tyloi::cuda {
 namespace {
@@ -208,7 +208,7 @@ void GraphRegistry::abort_captures() {
         for (auto& [key, graph] : graphs_)
             graph.impl_->graph.abort_capture();
     } catch (const std::exception& error) {
-        std::cerr << "runtime_graph_capture_abort cleanup_complete=0 error=" << error.what() << std::endl;
+        LOG_WRN("runtime_graph_capture_abort cleanup_complete=0 error=%s\n", error.what());
         throw;
     }
 }

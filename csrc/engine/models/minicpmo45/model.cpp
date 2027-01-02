@@ -10,7 +10,6 @@
 #include "engine/models/minicpmo45/forward.h"
 #include <algorithm>
 
-#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -100,7 +99,6 @@ void load(Model& model, const tyloi::weights::Loader& weights, const weights::La
         layer.device = placement.device_for_layer(index);
         layer.cpu = index < cpu_layers;
         MfqCudaGuard layer_guard(layer.device);
-        std::cerr << "loading layer " << index << " full_attention " << (layer.cpu ? "CPU" : "CUDA") << '\n';
         const auto placed =
             weights.for_layer(layer.cpu ? tensor::Device(tensor::kCPU) : tensor::Device(tensor::kCUDA, layer.device));
         TransformerWeightLoader loader{placed};

@@ -1,4 +1,5 @@
 #include "executor.h"
+#include "engine/util/log.h"
 
 #include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/executor/working_set.h"
@@ -21,8 +22,8 @@
 #include "engine/backends/cuda/executor/route_stats.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <exception>
-#include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -415,7 +416,7 @@ std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(tensor::Device devic
                 try {
                     finish();
                 } catch (const std::exception& error) {
-                    std::cerr << "runtime_shared_workspace cleanup_error=" << error.what() << '\n';
+                    LOG_WRN("runtime_shared_workspace cleanup_error=%s\n", error.what());
                 }
         }
         void use(tyloi::Executor& borrower) override {
@@ -752,8 +753,8 @@ void Executor::prepare(std::int64_t vocabulary) {
         }
     }
     context->reclaim_idle_memory();
-    std::cerr << "runtime_sampling_prepare vocab=" << vocabulary << " local_before=" << before
-              << " local_after=" << context->local_memory_usage() << "\n";
+    LOG_DBG("runtime_sampling_prepare vocab=%" PRId64 " local_before=%zu local_after=%zu\n", vocabulary, before,
+            context->local_memory_usage());
 }
 
 } // namespace tyloi::cuda

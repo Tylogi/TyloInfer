@@ -1,4 +1,5 @@
 #include "engine/generation/prefill/prefill.h"
+#include "engine/util/log.h"
 
 #include "engine/budget.h"
 #include "engine/executor.h"
@@ -13,9 +14,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cinttypes>
 #include <climits>
 #include <exception>
-#include <iostream>
 #include <memory>
 #include <optional>
 #include <span>
@@ -305,16 +306,14 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 executor.drain();
                 const std::array<tensor::Device, 1> devices{report.device};
                 const auto memory = executor.memory(devices).at(0);
-                std::cout << "prefill_layer_major_memory tokens=" << report.tokens << " chunk=" << report.chunk
-                          << " completed_layers=" << report.completed << " owned_bytes=" << memory.allocated
-                          << " reserved_bytes=" << memory.reserved << std::endl;
-                std::cout << "prefill_layer_major_progress tokens=" << report.tokens << " chunk=" << report.chunk
-                          << " completed_layers=" << report.completed << " total_layers=" << report.total
-                          << " elapsed_ms="
-                          << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
-                                                                       report.started)
-                                 .count()
-                          << std::endl;
+                LOG_DBG("prefill_layer_major_memory tokens=%" PRId64 " chunk=%" PRId64 " completed_layers=%" PRId64
+                        " owned_bytes=%zu reserved_bytes=%zu\n",
+                        report.tokens, report.chunk, report.completed, memory.allocated, memory.reserved);
+                LOG_DBG("prefill_layer_major_progress tokens=%" PRId64 " chunk=%" PRId64 " completed_layers=%" PRId64
+                        " total_layers=%" PRId64 " elapsed_ms=%.3f\n",
+                        report.tokens, report.chunk, report.completed, report.total,
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - report.started)
+                            .count());
                 continue;
             }
             result = std::move(*step.value);

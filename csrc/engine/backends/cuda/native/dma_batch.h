@@ -3,9 +3,7 @@
 #include "engine/backends/cuda/native/stream_context.h"
 #include <cuda.h>
 #include <array>
-#include <atomic>
 #include <cstddef>
-#include <cstdio>
 #include <span>
 
 namespace tyloi::cuda {
@@ -130,12 +128,6 @@ class NativeDmaBatch {
                 }
                 throw std::runtime_error(detail);
             }
-        }
-        if (!extra_packets.empty()) {
-            static std::atomic<bool> reported{false};
-            if (!reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr, "moe_native_dma_multibatch_dispatch copies=%zu packets=%zu capacity=%zu\n",
-                             copies.size(), extra_packets.size() + 1, capacity);
         }
         return true;
     }

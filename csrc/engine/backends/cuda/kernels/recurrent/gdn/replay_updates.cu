@@ -3,8 +3,6 @@
 #include "update.cuh"
 #include "input.cuh"
 #include <algorithm>
-#include <atomic>
-#include <cstdio>
 #include <limits>
 
 namespace {
@@ -167,10 +165,5 @@ bool try_gdn_replay_updates_cuda(const tyloi::tensor::DenseTensor& qkv, const ty
             launch.template operator()<false, false>();
     }
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    static std::atomic<bool> reported{false};
-    if (!reported.exchange(true, std::memory_order_relaxed))
-        std::fprintf(stderr,
-                     "runtime_gdn_rank_updates enabled=1 kernels=1 repeated_conv=0 repeated_norm=0 vectorized=%d\n",
-                     int(vectorized));
     return true;
 }

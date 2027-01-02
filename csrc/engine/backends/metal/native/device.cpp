@@ -1,4 +1,5 @@
 #include "device.h"
+#include "engine/util/log.h"
 #include "memory.h"
 #include "engine/device_info.h"
 
@@ -7,7 +8,6 @@
 #include <mach-o/dyld.h>
 #include <cstdint>
 #include <filesystem>
-#include <iostream>
 #include <mutex>
 #include <stdexcept>
 #include <vector>
@@ -58,12 +58,12 @@ void initialize() {
                         throw std::runtime_error("device returned a zero limit");
                     }
                     tyloi::metal::set_wired_limit(limit);
-                    std::cerr << "Metal wired memory limit: " << limit << " bytes (device recommendation)\n";
+                    LOG_DBG("Metal wired memory limit: %zu bytes (device recommendation)\n", limit);
                 } catch (const std::exception& error) {
                     if (__builtin_available(macOS 15, *)) {
                         throw;
                     }
-                    std::cerr << "Warning: Metal memory residency unavailable: " << error.what() << "\n";
+                    LOG_WRN("Warning: Metal memory residency unavailable: %s\n", error.what());
                 }
                 return;
             }

@@ -6,7 +6,6 @@
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
-#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -27,7 +26,7 @@ Compact::~Compact() = default;
 Compact::Compact(Compact&&) noexcept = default;
 Compact& Compact::operator=(Compact&&) noexcept = default;
 
-void Compact::set(bool enabled, const char* role, std::int64_t rows) {
+void Compact::set(bool enabled) {
     (void)cuda::Executor::current();
     if (impl_->previous == int(enabled))
         return;
@@ -35,7 +34,6 @@ void Compact::set(bool enabled, const char* role, std::int64_t rows) {
     *static_cast<std::int32_t*>(impl_->host.data()) = enabled ? 1 : 0;
     TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(impl_->storage.data_ptr(), impl_->host.data(), sizeof(std::int32_t),
                                          cudaMemcpyHostToDevice, mfq_current_cuda_stream()));
-    std::cerr << "runtime_mtp_compact_control role=" << role << " rows=" << rows << " enabled=" << int(enabled) << '\n';
     impl_->previous = int(enabled);
 }
 tensor::Tensor Compact::forward(const tensor::Tensor& logits) const {

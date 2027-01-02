@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/util/log.h"
 #include "engine/backends/cuda/executor/residency/prepare/load.h"
 #include "engine/backends/cuda/executor/residency/prepare/expert_store.h"
 #include "engine/backends/cuda/executor/residency/prepare/quant.h"
@@ -27,10 +28,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cstdio>
+#include <cinttypes>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
@@ -744,7 +744,7 @@ tyloi::tensor::Tensor tyloi::weights::Loader::embedding(const std::string& name,
         MfqCudaGuard guard(device);
         const auto report_fallback = [](const std::exception& error) {
             (void)cudaGetLastError();
-            std::cerr << "mapped_token_embedding unavailable; using device table: " << error.what() << '\n';
+            LOG_WRN("mapped_token_embedding unavailable; using device table: %s\n", error.what());
         };
         try {
             const tyloi::weights::AllocationScope weight_memory;
@@ -769,16 +769,16 @@ tyloi::tensor::Tensor tyloi::weights::Loader::embedding(const std::string& name,
                 }
                 if (host_bytes)
                     *host_bytes = bytes;
-                std::cerr << "mapped_token_embedding rows=" << result.size(0) << " width=" << result.size(1)
-                          << " dtype=" << dtype << " read=mapped_host" << std::endl;
+                LOG_DBG("mapped_token_embedding rows=%" PRId64 " width=%" PRId64 " dtype=%s read=mapped_host\n",
+                        result.size(0), result.size(1), dtype.c_str());
                 return result;
             }
             auto cpu = host_value(name);
             auto result = map_dense_embedding(cpu, device, false);
             if (host_bytes)
                 *host_bytes = cpu.nbytes();
-            std::cerr << "mapped_token_embedding bytes=" << cpu.numel() * cpu.element_size() << " rows=" << cpu.size(0)
-                      << " width=" << cpu.size(1) << " dtype=" << dtype << " read=mapped_host" << std::endl;
+            LOG_DBG("mapped_token_embedding bytes=%zu rows=%" PRId64 " width=%" PRId64 " dtype=%s read=mapped_host\n",
+                    cpu.nbytes(), cpu.size(0), cpu.size(1), dtype.c_str());
             return result;
         } catch (const engine::ResourceExhausted& error) {
             report_fallback(error);

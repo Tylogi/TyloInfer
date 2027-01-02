@@ -10,7 +10,6 @@
 #include "engine/backends/cuda/ops/profile.h"
 #include <stdexcept>
 #include <string>
-#include <iostream>
 #include "engine/ops/ops.h"
 #include "engine/ops/residual.h"
 #include "engine/ops/gdn.h"
@@ -19,7 +18,6 @@
 #include "engine/generation/sequence.h"
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -344,7 +342,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
         owner->window.set_profile_geometry(want_raw ? "mtp_target" : "target_decode", tokens);
         auto& cell = *owner;
         if (kind == 4 && tokens > 1 && !verify)
-            cell.window.set_compact_sampling(options.compact_sampling, "target", tokens);
+            cell.window.set_compact_sampling(options.compact_sampling);
         // A retained graph's first replay can still pay cold transfer/cache
         // costs after prefill. Exclude that replay from steady MTP policy data.
         const bool install = !cell.window.valid();
@@ -526,10 +524,6 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                     }
                 }
                 ++request.decode_graph_captures;
-                std::cerr << "runtime_qwen4_graph_capture role=target rows=" << tokens << " kind=" << kind
-                          << " confirmed=" << confirmed << " qsa_pending_device=" << graph.pending_kind()
-                          << " segments=" << cell.window.segments() << " count=" << request.decode_graph_captures
-                          << " ms=" << cell.window.capture_ms() << '\n';
             }
             if (!startup_warmup)
                 graph.activate_ram_cache(options.replay_growth);
@@ -674,7 +668,6 @@ tyloi::StepSequence<tyloi::models::Decoded> qwen4::Model::warmup(tyloi::models::
             }
         }
     } reset{state};
-    const auto start = std::chrono::steady_clock::now();
     co_yield tyloi::GraphPhase::warmup;
     const auto tensor_options = tensor::TensorOptions().device(device).dtype(tensor::kInt64);
     auto ids =
@@ -711,9 +704,6 @@ tyloi::StepSequence<tyloi::models::Decoded> qwen4::Model::warmup(tyloi::models::
     }
     state.reset(1);
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_get_current_cuda_stream()));
-    std::cerr << "runtime_qwen4_graph_warmup target_captures=" << state.decode_graph_captures
-              << " ms=" << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()
-              << '\n';
     co_yield tyloi::GraphPhase::settle;
 }
 

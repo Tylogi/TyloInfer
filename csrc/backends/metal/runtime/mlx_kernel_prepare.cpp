@@ -5,8 +5,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <iostream>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
@@ -165,10 +163,6 @@ void MlxKernelPreparation::add(const mlx::core::array& output) {
                     mlx::core::eval(outputs);
                 });
             }
-        } else {
-            const std::string name = primitive->name();
-            if (name.find("Primitive") != std::string::npos)
-                unsupported_.insert(name);
         }
         for (const auto& input : value.inputs())
             self(self, input);
@@ -210,16 +204,13 @@ void MlxKernelPreparation::finish() {
         MlxKernelPreparation* previous;
         ~Restore() { active = previous; }
     } restore{active_, previous_};
-    const auto started = std::chrono::steady_clock::now();
     const auto parallel_total = jobs_.size();
-    const auto total = parallel_total + compiled_jobs_.size();
-    std::size_t completed = 0;
     const auto maximum_workers = std::max(1u, std::thread::hardware_concurrency());
     std::size_t workers = maximum_workers;
     workers = std::min(workers, std::max<std::size_t>(1, parallel_total));
     std::atomic<std::size_t> next{0};
     std::atomic<bool> failed{false};
-    std::mutex progress;
+    std::mutex failure_mutex;
     std::exception_ptr failure;
     const auto run = [&] {
         auto pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
@@ -230,15 +221,12 @@ void MlxKernelPreparation::finish() {
             try {
                 jobs_[index]();
             } catch (...) {
-                std::lock_guard lock(progress);
+                std::lock_guard lock(failure_mutex);
                 if (!failure)
                     failure = std::current_exception();
                 failed.store(true);
                 break;
             }
-            std::lock_guard lock(progress);
-            ++completed;
-            std::cerr << "mfq_load_progress stage=compiling completed=" << completed << " total=" << total << std::endl;
         }
     };
     {
@@ -267,21 +255,13 @@ void MlxKernelPreparation::finish() {
         std::rethrow_exception(failure);
     }
     try {
-        for (const auto& job : compiled_jobs_) {
+        for (const auto& job : compiled_jobs_)
             job();
-            ++completed;
-            std::cerr << "mfq_load_progress stage=compiling completed=" << completed << " total=" << total << std::endl;
-        }
     } catch (...) {
         jobs_.clear();
         compiled_jobs_.clear();
         throw;
     }
-    std::cerr << "mfq_load_progress stage=compiling completed=" << completed << " total=" << total << std::endl;
-    std::cerr << "mfq_kernel_prepare kernels=" << total << " workers=" << workers
-              << " unsupported=" << unsupported_.size()
-              << " seconds=" << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()
-              << std::endl;
     jobs_.clear();
     compiled_jobs_.clear();
     active_ = previous_;

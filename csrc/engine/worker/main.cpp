@@ -1,4 +1,5 @@
 #include "control.h"
+#include "engine/util/log.h"
 #include "runtime.h"
 
 #include "transport/rpc/auth.h"
@@ -82,6 +83,8 @@ int run(int argc, char** argv) {
 #endif
 
     const auto options = parse(argc, argv);
+    if (!options.log_level.empty())
+        tyloi::util::set_log_level(options.log_level);
 #ifdef __linux__
     auto request_stop = [owner = pthread_self()] { (void)pthread_kill(owner, SIGTERM); };
 #else
@@ -111,8 +114,7 @@ int run(int argc, char** argv) {
         throw;
     }
 
-    if (options.log_level == "debug")
-        std::clog << "Worker control service listening on " << endpoint_lease.address() << '\n';
+    LOG_DBG("Worker control service listening on %s\n", endpoint_lease.address().c_str());
 
 #ifdef __linux__
     int signal = 0;

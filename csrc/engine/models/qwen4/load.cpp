@@ -1,4 +1,5 @@
 #include "engine/models/qwen4/model.h"
+#include "engine/util/log.h"
 #include "engine/models/qwen4/load.h"
 #include "engine/models/qwen4/factory.h"
 #include "engine/models/qwen4/components.h"
@@ -23,8 +24,8 @@
 #include "engine/residency.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <initializer_list>
-#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -469,8 +470,8 @@ static void load_weights(Model& model, const tyloi::weights::Loader& tensors, we
     if (dense_cpu_layer_count > 0) {
         if (tensors.placement.tensor.enabled() || options.expert_parallel || placement.enabled())
             throw std::runtime_error("--n-gpu-layers cannot be combined with tensor/expert/layer parallelism");
-        std::cerr << "dense_layer_placement cpu=0-" << (dense_cpu_layer_count - 1) << " gpu=" << dense_cpu_layer_count
-                  << '-' << (model.num_hidden_layers() - 1) << std::endl;
+        LOG_DBG("dense_layer_placement cpu=0-%d gpu=%d-%" PRId64 "\n", (dense_cpu_layer_count - 1),
+                dense_cpu_layer_count, (model.num_hidden_layers() - 1));
     }
     tyloi::ops::DeviceScope model_guard(tensors.placement.target);
     if (model.graph.has_component("vision") && dense_cpu_layer_count > 0)
@@ -486,8 +487,10 @@ static void load_weights(Model& model, const tyloi::weights::Loader& tensors, we
     // A package inspects the checkpoint once for this set of layers. Each
     // layer still checks its placement and operator constraints independently.
     LayerLoader loader{tensors, options.yarn, options.kv_quantization, model.layer_factory(), model.config.variant};
-    std::cerr << "model_optimization="
-              << (model.optimization_package().empty() ? "generic" : model.optimization_package()) << std::endl;
+    auto package = model.optimization_package();
+    if (package.empty())
+        package = "generic";
+    LOG_DBG("model_optimization=%.*s\n", static_cast<int>(package.size()), package.data());
     model.final_mixer = std::make_unique<ops::Residual>(loader.residual("model", model.config, true));
     model.lm_head = independent ? tensors.weight(output, weights::TensorParallelAxis::Output)
                     : tensors.placement.tensor.enabled()
@@ -499,12 +502,6 @@ static void load_weights(Model& model, const tyloi::weights::Loader& tensors, we
         const tensor::Device device(tensors.placement.target.type, placement.device_for_layer(layer));
         const bool cpu = layer < dense_cpu_layer_count;
         tyloi::ops::DeviceScope layer_guard(cpu ? tensor::Device(tensor::kCPU) : device);
-        std::cerr << "loading layer " << layer << ' ' << model.metadata.layer_types.at(static_cast<std::size_t>(layer))
-                  << ' '
-                  << (cpu                ? "CPU"
-                      : device.is_cuda() ? "CUDA"
-                                         : "Metal")
-                  << std::endl;
         LayerLoader placed{tensors.for_layer(cpu ? tensor::Device(tensor::kCPU) : device), options.yarn,
                            options.kv_quantization, loader.factory, model.config.variant};
         placed.append_layer(model.layers, model.config, layer, false);

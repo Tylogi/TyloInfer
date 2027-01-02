@@ -246,7 +246,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
         ::tyloi::ops::copy_into(cell.positions, normalize_positions(row.positions, 1, tokens));
     PredictorGraphs::prepare_pool(cell, *request);
     if (readout)
-        cell.window.set_compact_sampling(compact, "predictor", 1);
+        cell.window.set_compact_sampling(compact);
     if (capture) {
         if (readout)
             co_yield GraphPhase::prepare;
@@ -561,7 +561,7 @@ StepSequence<MtpDraft> Predictor::greedy_draft(const CausalModel& target, MtpRow
         PredictorGraphs::prepare(cell, row, request->position());
         PredictorGraphs::prepare_pool(cell, *request);
         auto positions = graphs.positions(*request, cell);
-        cell.window.set_compact_sampling(false, "predictor", 1);
+        cell.window.set_compact_sampling(false);
         if (pending || !cell.window.enqueue_if_device_only())
             cell.window.run();
         graphs.advance(*request, std::move(positions), width, width > 1 ? 1 : -1);

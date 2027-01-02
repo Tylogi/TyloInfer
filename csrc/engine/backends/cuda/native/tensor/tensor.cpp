@@ -10,7 +10,6 @@
 #include <limits>
 #include <mutex>
 #include <new>
-#include <cstdio>
 #include <string_view>
 #include <unordered_set>
 
@@ -58,12 +57,6 @@ std::shared_ptr<tensor::TensorStorage> allocate_cpu_storage(std::size_t bytes, b
                 profile->new_bytes += capacity;
             }
             memory::charge_tensor_host_bytes(capacity);
-        } else {
-            static std::atomic<bool> reported{false};
-            if (!reported.load(std::memory_order_relaxed) && !reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr,
-                             "tensor_host_storage_pool scope=first_reuse enabled=1 max_idle_bytes=%zu bytes=%zu\n",
-                             memory::PageablePool::default_budget, block.bytes);
         }
         pointer = block.data;
         const auto before_owner =

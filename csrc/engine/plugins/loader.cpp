@@ -1,6 +1,6 @@
 #include "engine/plugins/loader.h"
+#include "engine/util/log.h"
 #include <cstdlib>
-#include <cstdio>
 #include <map>
 #include <mutex>
 #include <set>
@@ -62,8 +62,7 @@ std::filesystem::path executable() {
 }
 void report(Registry& state, const std::string& id, const char* reason) {
     if (state.reported.insert(id + ":" + reason).second)
-        std::fprintf(stderr, "Optimization plugin %s unavailable (%s); using the generic implementation.\n", id.c_str(),
-                     reason);
+        LOG_WRN("Optimization plugin %s unavailable (%s); using the generic implementation.\n", id.c_str(), reason);
 }
 } // namespace
 std::filesystem::path directory() {

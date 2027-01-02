@@ -1,9 +1,16 @@
 #pragma once
 
+#include <string_view>
+
 namespace tyloi::util {
 
-enum class LogLevel { debug, info, warn, error };
+enum class LogLevel { debug, info, warn, error, off };
 
+void set_log_level(LogLevel level);
+void set_log_level(std::string_view level);
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
 void log(LogLevel level, const char* fmt, ...);
 
 } // namespace tyloi::util

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/util/log.h"
 #include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/generation/prefill/budget.h"
@@ -8,7 +9,6 @@
 #include "engine/ops/ops.h"
 #include "engine/error.h"
 #include <algorithm>
-#include <cstdio>
 #include <exception>
 #include <limits>
 #include <iterator>
@@ -246,9 +246,9 @@ record_forward(DecodeWindow& window, Output& output, Forward forward, Restore re
         try {
             std::rethrow_exception(failure);
         } catch (const std::exception& error) {
-            std::fprintf(stderr, "runtime_decode_record_failure error=%s\n", error.what());
+            LOG_WRN("runtime_decode_record_failure error=%s\n", error.what());
         } catch (...) {
-            std::fprintf(stderr, "runtime_decode_record_failure error=unknown\n");
+            LOG_WRN("runtime_decode_record_failure error=unknown\n");
         }
         record.reset();
         try {

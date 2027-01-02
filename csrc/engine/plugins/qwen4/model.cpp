@@ -457,7 +457,7 @@ bool project_gdn_decode(const void* raw, std::uintptr_t native_stream) {
     const auto& a = *static_cast<const cuda::gdn_raw::Decode*>(raw);
     if (a.batch != 1 || a.key_heads != 16 || a.value_heads != 32 || a.width != 128 || a.taps != 4 || a.tiles != 4 ||
         a.layout != 0 || a.silu || a.output_half || a.gate_half || !a.transposed || !a.inplace_conv ||
-        !a.warp_reductions || a.probe || !a.qkv_float || a.position_major || a.checkpoint_conv || a.checkpoint_state ||
+        !a.warp_reductions || !a.qkv_float || a.position_major || a.checkpoint_conv || a.checkpoint_state ||
         a.state_addresses || a.alpha_stride2 != 1 || a.beta_stride2 != 1 || a.conv_out != a.conv_state ||
         a.state_out != a.state)
         return false;

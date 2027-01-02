@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/executor/kv/memory.h"
+#include "engine/util/log.h"
 
 #include "engine/budget.h"
 #include "engine/config.h"
@@ -14,7 +15,7 @@
 #include "engine/backends/cuda/native/vmm.h"
 
 #include <algorithm>
-#include <iostream>
+#include <cinttypes>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -250,8 +251,9 @@ void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, Residency&
                                   .host_index_bytes = allocation.host_indexer ? layout.index_bytes : 0};
     auto placement = engine::Budget::place_kv(options_, demand, available, cache);
     if (placement.disk_needed)
-        std::cerr << "runtime_kv_warning code=kv_ssd_overflow target_spill_bytes=" << *placement.disk_needed
-                  << " message=KV may spill to SSD; long-context latency and disk usage will increase\n";
+        LOG_WRN("runtime_kv_warning code=kv_ssd_overflow target_spill_bytes=%zu message=KV may spill to SSD; "
+                "long-context latency and disk usage will increase\n",
+                *placement.disk_needed);
     auto config = std::move(placement.offload.value());
     config.device = layout.device;
     gpu_budget_ = engine::prefill_budget_add(index, config.gpu_budget_bytes);
@@ -261,9 +263,9 @@ void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, Residency&
     lending_ = true;
     offload_->lend(cache);
     allocation.offload = offload_;
-    std::cerr << "runtime_kv_memory placement=" << options_.placement
-              << " allocation=packed raw_bytes=" << layout.packed_bytes << " index_bytes=" << index
-              << " host_index_bytes=" << demand.host_index_bytes << " streaming=1\n";
+    LOG_DBG("runtime_kv_memory placement=%s allocation=packed raw_bytes=%zu index_bytes=%zu host_index_bytes=%zu "
+            "streaming=1\n",
+            options_.placement.c_str(), layout.packed_bytes, index, demand.host_index_bytes);
 }
 
 std::shared_ptr<KvMemoryAllocation> KvMemoryManager::add(int64_t maximum, int64_t heads, int64_t kw, int64_t vw,
@@ -472,8 +474,9 @@ void KvMemoryManager::finalize(tyloi::Residency& cache, std::size_t minimum_expe
     const auto gpu = selected.gpu;
     auto& offload_config = selected.offload;
     if (selected.disk_needed)
-        std::cerr << "runtime_kv_warning code=kv_ssd_overflow target_spill_bytes=" << *selected.disk_needed
-                  << " message=KV may spill to SSD; long-context latency and disk usage will increase\n";
+        LOG_WRN("runtime_kv_warning code=kv_ssd_overflow target_spill_bytes=%zu message=KV may spill to SSD; "
+                "long-context latency and disk usage will increase\n",
+                *selected.disk_needed);
     if (offload_config) {
         offload_config->device = device;
         offload_ = std::make_shared<state::KvOffloadStore>(std::move(*offload_config));
@@ -501,16 +504,14 @@ void KvMemoryManager::finalize(tyloi::Residency& cache, std::size_t minimum_expe
     ready_ = true;
     gpu_budget_ = index + std::min(raw, gpu);
     ram_required_ = raw - std::min(raw, gpu);
-    std::cerr << "runtime_kv_memory placement=" << options_.placement
-              << " allocation=" << (options_.dynamic ? "dynamic" : "preallocated") << " raw_bytes=" << raw
-              << " index_bytes=" << index << " streaming=" << bool(offload_) << '\n';
+    LOG_DBG("runtime_kv_memory placement=%s allocation=%s raw_bytes=%zu index_bytes=%zu streaming=%d\n",
+            options_.placement.c_str(), (options_.dynamic ? "dynamic" : "preallocated"), raw, index, bool(offload_));
     if (automatic_ram_)
-        std::cerr << "runtime_kv_ram_resident cells=" << cells << " maximum=" << maximum << " raw_ram_bytes=" << raw
-                  << " graph=1\n";
+        LOG_DBG("runtime_kv_ram_resident cells=%" PRId64 " maximum=%" PRId64 " raw_ram_bytes=%zu graph=1\n", cells,
+                maximum, raw);
     if (tiered_budget)
-        std::cerr << "runtime_kv_tier_budget gpu_bytes=" << index + gpu
-                  << " raw_ram_required=" << raw - std::min(raw, gpu)
-                  << " ram_preallocated=" << options_.ram_preallocated << " exclusive=" << selected.exclusive << "\n";
+        LOG_DBG("runtime_kv_tier_budget gpu_bytes=%zu raw_ram_required=%zu ram_preallocated=%d exclusive=%d\n",
+                index + gpu, raw - std::min(raw, gpu), options_.ram_preallocated, selected.exclusive);
 }
 std::vector<std::pair<tensor::Device, std::size_t>> KvMemoryManager::growth(int64_t tokens) const {
     if (tokens < 0)

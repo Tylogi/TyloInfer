@@ -19,7 +19,7 @@ class Compact {
     Compact(const Compact&) = delete;
     Compact& operator=(const Compact&) = delete;
     /** Publish the next replay's sampling condition on the active stream. */
-    void set(bool enabled, const char* role, std::int64_t rows);
+    void set(bool enabled);
     /** Select 64 compact candidates for each logits row under the published condition. */
     tensor::Tensor forward(const tensor::Tensor& logits) const;
 

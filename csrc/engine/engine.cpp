@@ -1,4 +1,5 @@
 #include "engine/engine.h"
+#include "engine/util/log.h"
 #include "engine/plugins/loader.h"
 #include "engine/scheduler/scheduler.h"
 #include "engine/generation/policy.h"
@@ -10,10 +11,8 @@
 #include "engine/error.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <exception>
-#include <iostream>
 #include <limits>
 #include <utility>
 
@@ -275,10 +274,10 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         try {
             unload_model();
         } catch (const std::exception& error) {
-            std::cerr << "runtime_load_cleanup error=" << error.what() << std::endl;
+            LOG_WRN("runtime_load_cleanup error=%s\n", error.what());
             std::terminate();
         } catch (...) {
-            std::cerr << "runtime_load_cleanup error=unknown" << std::endl;
+            LOG_WRN("runtime_load_cleanup error=unknown\n");
             std::terminate();
         }
         std::rethrow_exception(failure);
@@ -312,10 +311,10 @@ Engine::~Engine() {
     try {
         shutdown();
     } catch (const std::exception& error) {
-        std::cerr << "runtime_unload_cleanup error=" << error.what() << std::endl;
+        LOG_WRN("runtime_unload_cleanup error=%s\n", error.what());
         std::terminate();
     } catch (...) {
-        std::cerr << "runtime_unload_cleanup error=unknown" << std::endl;
+        LOG_WRN("runtime_unload_cleanup error=unknown\n");
         std::terminate();
     }
     scheduler_.reset();
@@ -323,10 +322,10 @@ Engine::~Engine() {
         try {
             unload_model();
         } catch (const std::exception& error) {
-            std::cerr << "runtime_unload_cleanup error=" << error.what() << std::endl;
+            LOG_WRN("runtime_unload_cleanup error=%s\n", error.what());
             std::terminate();
         } catch (...) {
-            std::cerr << "runtime_unload_cleanup error=unknown" << std::endl;
+            LOG_WRN("runtime_unload_cleanup error=unknown\n");
             std::terminate();
         }
     }
@@ -548,7 +547,7 @@ void Engine::borrow_execution_storage(tensor::Device device, std::size_t bytes, 
                     try {
                         finish();
                     } catch (const std::exception& error) {
-                        std::cerr << "runtime_shared_workspace cleanup_error=" << error.what() << '\n';
+                        LOG_WRN("runtime_shared_workspace cleanup_error=%s\n", error.what());
                     }
             }
             void use(tyloi::Executor&) override {}

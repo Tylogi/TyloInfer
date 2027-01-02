@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/executor/residency/kv_expert_loan.h"
+#include <chrono>
 
 namespace tyloi::cuda {
 void KvExpertLoan::set_reuse_priority(bool enabled) {
@@ -439,8 +440,8 @@ void KvExpertLoan::note_access(Entry& entry, bool fresh) {
     // Eviction protection is not a weight access. In particular, packet
     // preflight must not hide a later genuine hit from reuse learning.
     const bool reused = !fresh && entry.last_use_packet && entry.last_use_packet != packet_;
-    if (reuse_priority_ && reused && entry.packet == packet_ && !reuse_stats_.protected_accesses++)
-        std::fprintf(stderr, "moe_kv_real_reuse scope=first_protected_hit enabled=1\n");
+    if (reuse_priority_ && reused && entry.packet == packet_)
+        ++reuse_stats_.protected_accesses;
     if (reuse_priority_ && entry.reused)
         ++reuse_stats_.protected_hits;
     if (!speculative_rows_) {
@@ -490,7 +491,7 @@ void KvExpertLoan::finish_speculative(std::span<const std::uint8_t> keep, bool c
     }
     const auto accepted_rows = accepted.count();
     const auto token_stride = access_order_ + 1;
-    bool reordered = false, token_ordered = false;
+    bool reordered = false;
     uint64_t hits = 0, insertions = 0;
     for (const auto& key : speculative_keys_)
         if (auto found = entries_.find(key); found != entries_.end()) {
@@ -502,9 +503,8 @@ void KvExpertLoan::finish_speculative(std::span<const std::uint8_t> keep, bool c
             if (used.any()) {
                 const bool repeated_rows = used.count() > 1;
                 if (reuse_priority_ && (entry.reuse_eligible || repeated_rows)) {
-                    if (!entry.reused && !entry.reuse_eligible && repeated_rows &&
-                        !reuse_stats_.accepted_row_promotions++)
-                        std::fprintf(stderr, "moe_kv_accepted_row_reuse scope=first_promotion enabled=1\n");
+                    if (!entry.reused && !entry.reuse_eligible && repeated_rows)
+                        ++reuse_stats_.accepted_row_promotions;
                     set_reused(entry, true);
                 }
                 if (accepted_rows > 1) {
@@ -516,7 +516,7 @@ void KvExpertLoan::finish_speculative(std::span<const std::uint8_t> keep, bool c
                     while (!used[last_row])
                         --last_row;
                     entry.order = (last_row + 1) * token_stride + entry.order;
-                    reordered = token_ordered = true;
+                    reordered = true;
                 }
                 ++speculative_stats_.kept;
                 continue;
@@ -538,22 +538,10 @@ void KvExpertLoan::finish_speculative(std::span<const std::uint8_t> keep, bool c
         rebuild_reuse_queues();
         trim_reused();
     }
-    if (token_ordered && !token_order_reported_) {
-        token_order_reported_ = true;
-        std::fprintf(stderr, "moe_kv_token_order scope=first_committed_window enabled=1 rows=%zu\n", accepted_rows);
-    }
     ++speculative_stats_.windows;
     speculative_stats_.reverted_hits += hits;
     speculative_stats_.cold_insertions += insertions;
     speculative_stats_.cancels += cancelled;
-    if (reordered && !speculative_reported_) {
-        speculative_reported_ = true;
-        std::fprintf(
-            stderr,
-            "moe_kv_mtp_lru_dispatch enabled=1 rows=%zu window_rows=%d reverted_hits=%llu cold_insertions=%llu\n",
-            accepted_rows, speculative_rows_, static_cast<unsigned long long>(hits),
-            static_cast<unsigned long long>(insertions));
-    }
     speculative_rows_ = 0;
     speculative_keys_.clear();
     packet_sources_ = {};
@@ -790,10 +778,7 @@ void KvExpertLoan::trim_reused(Entry* recent) {
     const auto limit = reuse_capacity_pages_ / 2;
     const auto demote = [&](Entry& entry) {
         set_reused(entry, false);
-        if (!reuse_stats_.protected_trims++)
-            std::fprintf(stderr,
-                         "moe_kv_reuse_budget scope=first_trim enabled=1 protected_fraction=0.5 capacity_pages=%zu\n",
-                         reuse_capacity_pages_);
+        ++reuse_stats_.protected_trims;
     };
     while (reuse_pages_ > limit) {
         auto* entry = reuse_tails_[1];
@@ -830,15 +815,13 @@ std::pair<std::size_t, std::size_t> KvExpertLoan::find(std::size_t pages) {
     // fitting address can evict live entries even when an exact fit exists
     // in another borrowed region. All addresses remain fixed after pinning.
     std::pair<std::size_t, std::size_t> best{regions_.size(), 0};
-    std::size_t first_size = 0, best_size = std::numeric_limits<std::size_t>::max();
+    std::size_t best_size = std::numeric_limits<std::size_t>::max();
     for (std::size_t i = 0; i < regions_.size(); ++i) {
         if (regions_[i].largest_free < pages)
             continue;
         for (const auto& [begin, size] : regions_[i].free) {
             if (size < pages || size >= best_size)
                 continue;
-            if (!first_size)
-                first_size = size;
             best = {i, begin};
             best_size = size;
             if (size == pages)
@@ -846,13 +829,6 @@ std::pair<std::size_t, std::size_t> KvExpertLoan::find(std::size_t pages) {
         }
         if (best_size == pages)
             break;
-    }
-    if (best_size < first_size && !best_fit_reported_) {
-        best_fit_reported_ = true;
-        std::fprintf(stderr,
-                     "moe_kv_best_fit scope=first_tighter_fit enabled=1 requested_pages=%zu first_fit_pages=%zu "
-                     "selected_pages=%zu\n",
-                     pages, first_size, best_size);
     }
     return best;
 }

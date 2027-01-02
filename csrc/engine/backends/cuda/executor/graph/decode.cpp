@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/executor/graph/decode.h"
+#include "engine/util/log.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -7,7 +8,6 @@
 #include <stdexcept>
 #include <algorithm>
 #include <exception>
-#include <iostream>
 
 DecodeGraphBranchScope::DecodeGraphBranchScope(bool& value) : setting(value), previous(value) {
     auto mode = tyloi::cuda::Executor::current_ffn();
@@ -222,10 +222,10 @@ class ExecutionGraph final : public tyloi::Executor::Graph {
         try {
             invalidate();
         } catch (const std::exception& error) {
-            std::cerr << "runtime_graph_retirement error=" << error.what() << std::endl;
+            LOG_WRN("runtime_graph_retirement error=%s\n", error.what());
             std::terminate();
         } catch (...) {
-            std::cerr << "runtime_graph_retirement error=unknown" << std::endl;
+            LOG_WRN("runtime_graph_retirement error=unknown\n");
             std::terminate();
         }
     }

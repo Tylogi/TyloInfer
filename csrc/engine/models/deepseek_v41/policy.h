@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <cstdio>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -29,9 +28,6 @@ class DepthController {
         warmup_.insert(warmup_.end(), {current_depth_, current_depth_});
         warmup_.insert(warmup_.end(), {0, 0, 0});
         warmup_.push_back(current_depth_);
-        std::fprintf(stderr,
-                     "runtime_dspark_warmup initial_depth=%d maximum_depth=%d strategy=shallow_baseline_refresh\n",
-                     current_depth_, maximum_depth_);
     }
 
     int depth() const noexcept { return current_depth_; }
@@ -109,13 +105,6 @@ class DepthController {
             std::max(period, static_cast<double>(kProbeLength) * time_estimate(*target) / kProbeDuty);
         if (milliseconds_since_probe_ < target_period)
             return;
-        if (!probe_budget_reported_) {
-            probe_budget_reported_ = true;
-            std::fprintf(stderr,
-                         "runtime_dspark_probe_budget scope=first_probe enabled=1 strategy=candidate_cost depth=%d "
-                         "candidate_cycle_ms=%.3f minimum_gap_ms=%.3f\n",
-                         *target, time_estimate(*target), target_period);
-        }
         current_depth_ = *target;
         probe_left_ = kProbeLength;
         milliseconds_since_probe_ = 0.0;
@@ -286,7 +275,6 @@ class DepthController {
     int current_depth_ = 1;
     int cycles_ = 0;
     int probe_left_ = 0;
-    bool probe_budget_reported_ = false;
     double milliseconds_since_probe_ = 0.0;
     double milliseconds_since_explore_ = 0.0;
     std::vector<double> acceptance_;

@@ -4,10 +4,8 @@
 #include <hip/hip_runtime.h>
 #include <cstdlib>
 #include <cmath>
-#include <cstdio>
 #include <array>
 #include "reduce.cuh"
-#include <atomic>
 #include <limits>
 namespace tb=mfq_tensor_backend;
 // A warp retains four state rows for each of its sixteen value columns.
@@ -221,8 +219,5 @@ std::vector<tb::Tensor> gdn_decode_window_cuda(const tb::Tensor& qkv,const tb::T
  };
  if(qkv.scalar_type()==tb::kFloat16)typed(__half{});else typed(float{});
  TYLOINFER_CUDA_CHECK(hipGetLastError());
- static std::atomic<unsigned> seen{0};const unsigned bit=1u<<tokens;
- if(!(seen.fetch_or(bit,std::memory_order_relaxed)&bit))std::fprintf(stderr,
-  "runtime_mtp_gdn_window enabled=1 tokens=%d key_heads=%d value_heads=%d checkpoints=%d\n",tokens,nk,nv,tokens-confirmed);
  return {output,next_conv,state};
 }

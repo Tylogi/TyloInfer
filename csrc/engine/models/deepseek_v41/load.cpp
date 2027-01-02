@@ -10,7 +10,6 @@
 #include "engine/models/common/mtp.h"
 #include "engine/models/deepseek_v41/components.h"
 
-#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -68,8 +67,6 @@ void load_weights(Model& model, const tyloi::weights::Loader& tensors, weights::
             const auto type = std::string(model.metadata.layer_types.at(static_cast<std::size_t>(layer)));
             const int device = placement.device_for_layer(layer);
             const bool cpu_offloaded = false;
-            std::cerr << "loading layer " << layer << ' ' << type << ' ' << (cpu_offloaded ? "CPU" : "CUDA")
-                      << std::endl;
             auto placed =
                 tensors.for_layer(cpu_offloaded ? tensor::Device(tensor::kCPU) : tensor::Device(tensor::kCUDA, device));
             if (!(type == "deepseek_v41" && model.tables.engram_parameters))

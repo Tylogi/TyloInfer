@@ -13,12 +13,10 @@
 #include "engine/tensor/encoding/ggml/src/ggml-common.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
 #include <cuda/atomic>
-#include <atomic>
 #include <cmath>
 #include <limits>
 #include "engine/backends/cuda/native/device.h"
 #include <vector>
-#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -552,19 +550,6 @@ void decode(const Decode& a, cudaStream_t stream) {
         const auto run = [&]<bool InplaceConv>() {
             const auto normalizations = [&]<int BroadcastNorm>() {
                 const auto dispatch = [&]<bool Snapshot>() {
-                    if (a.probe) {
-                        cudaFuncAttributes attributes{};
-                        TYLOINFER_NATIVE_CUDA_CHECK(cudaFuncGetAttributes(
-                            &attributes, reinterpret_cast<const void*>(
-                                             gdn_decode_core_kernel<Tiles, Gate, Output, FixedWidth, FixedTaps,
-                                                                    InplaceConv, BroadcastNorm, Snapshot>)));
-                        std::fprintf(stderr,
-                                     "gdn_core_resources mode=%d batch=%lld threads=%d registers=%d shared=%zu "
-                                     "local=%zu width=%lld tiles=%d inplace_conv=%d\n",
-                                     BroadcastNorm, static_cast<long long>(a.batch), threads, attributes.numRegs,
-                                     attributes.sharedSizeBytes, attributes.localSizeBytes,
-                                     static_cast<long long>(a.width), Tiles, int(InplaceConv));
-                    }
                     gdn_decode_core_kernel<Tiles, Gate, Output, FixedWidth, FixedTaps, InplaceConv, BroadcastNorm,
                                            Snapshot><<<unsigned(a.batch * a.value_heads * Tiles), threads, 0, stream>>>(
                         a.qkv, static_cast<const Gate*>(a.gate), static_cast<const Gate*>(a.alpha),

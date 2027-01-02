@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "engine/util/log.h"
 #include "context.h"
 #include "device.h"
 #include "engine/error.h"
@@ -14,7 +15,6 @@
 #include <stdexcept>
 #include <atomic>
 #include <limits>
-#include <cstdio>
 #include <string>
 #include <utility>
 
@@ -131,9 +131,8 @@ cudaError_t allocate_pinned_host(void** destination, std::size_t bytes, unsigned
     const auto released = reclaim_pinned_allocation(bytes);
     if (!released)
         return result;
-    std::fprintf(stderr,
-                 "native_required_pinned_recovery role=%s requested_bytes=%zu released_bytes=%zu allocation_only=1\n",
-                 role ? role : "storage", bytes, released);
+    LOG_DBG("native_required_pinned_recovery role=%s requested_bytes=%zu released_bytes=%zu allocation_only=1\n",
+            role ? role : "storage", bytes, released);
     result = cudaHostAlloc(destination, bytes, flags);
     if (result == cudaSuccess)
         charge();
@@ -191,10 +190,9 @@ void reserve_pinned_workspace(std::size_t required, std::size_t margin,
             " safety_margin=" + std::to_string(margin) + " live_bytes=" + std::to_string(after.live_bytes) +
             " proven_budget=" + std::to_string(after.proven_bytes) + " before_state_advance=1");
     if (released)
-        std::fprintf(stderr,
-                     "native_pinned_workspace_admission required_bytes=%zu safety_margin_bytes=%zu live_bytes=%zu "
-                     "proven_budget_bytes=%zu optional_released_bytes=%zu before_state_advance=1\n",
-                     required, margin, after.live_bytes, after.proven_bytes, released);
+        LOG_DBG("native_pinned_workspace_admission required_bytes=%zu safety_margin_bytes=%zu live_bytes=%zu "
+                "proven_budget_bytes=%zu optional_released_bytes=%zu before_state_advance=1\n",
+                required, margin, after.live_bytes, after.proven_bytes, released);
 }
 
 Buffer::Buffer(std::shared_ptr<Context> context, std::size_t bytes) : context_(std::move(context)), bytes_(bytes) {

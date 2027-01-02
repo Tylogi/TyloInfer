@@ -13,7 +13,6 @@
 
 #include <stdexcept>
 #include <algorithm>
-#include <iostream>
 #include <limits>
 
 namespace tyloi::cuda::minicpmo45::text {
@@ -135,7 +134,6 @@ void load(Model& model, const tyloi::weights::Loader& weights, weights::LayerPla
                 const bool cpu = index < cpu_layers;
                 MfqCudaGuard layer_guard(device);
                 const auto& type = model.metadata.layer_types.at(index);
-                std::cerr << "loading layer " << index << ' ' << type << ' ' << (cpu ? "CPU" : "CUDA") << std::endl;
                 model.layers.push_back(load_layer(
                     weights.for_layer(cpu ? tensor::Device(tensor::kCPU) : tensor::Device(tensor::kCUDA, device)),
                     config, index, type));

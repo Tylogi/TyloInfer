@@ -6,7 +6,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <fstream>
@@ -750,9 +749,6 @@ void copy_upload(void* target, const void* origin, std::size_t bytes) {
         // Each participating worker must finish its own write-combining
         // stores before the caller can submit DMA from these destinations.
         _mm_sfence();
-        static std::atomic<bool> reported{false};
-        if (!reported.load(std::memory_order_relaxed) && !reported.exchange(true, std::memory_order_relaxed))
-            std::fprintf(stderr, "host_streaming_copy scope=first_medium_upload enabled=1 bytes=%zu\n", bytes);
         return;
     }
 #endif
@@ -997,7 +993,6 @@ struct CopyObservation {
 struct CopyPool {
     HostParallelPool pool{{}, false};
     std::mutex dispatch;
-    std::atomic<bool> reported{false};
 };
 CopyPool& copy_pool() {
     static CopyPool state;
@@ -1060,17 +1055,8 @@ template <bool Observed> void copy_ranges(const std::vector<HostCopy>& copies, C
         execute(true, true, [&] { copy(0, std::int64_t(copies.size())); });
         return;
     }
-    const bool observe =
-        !state.reported.load(std::memory_order_relaxed) && !state.reported.exchange(true, std::memory_order_relaxed);
-    HostParallelProfile profile;
-    auto* measured = observe ? &profile : nullptr;
-    if constexpr (Observed)
-        measured = &observation->profile.parallel;
+    auto* measured = Observed ? &observation->profile.parallel : nullptr;
     execute(false, false, [&] { state.pool.run(0, std::int64_t(copies.size()), 1, threads, copy, measured); });
-    if (observe)
-        std::fprintf(stderr,
-                     "host_parallel_copy scope=first_large_batch enabled=1 ranges=%zu bytes=%zu participants=%d\n",
-                     copies.size(), bytes, measured->participants);
 }
 } // namespace
 

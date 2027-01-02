@@ -21,7 +21,7 @@ add_library(mfq-plugin-loader OBJECT plugins/loader.cpp)
 target_include_directories(mfq-plugin-loader PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(mfq-plugin-loader PUBLIC cxx_std_20)
 target_compile_definitions(mfq-plugin-loader PRIVATE NOMINMAX)
-target_link_libraries(mfq-plugin-loader PUBLIC ${CMAKE_DL_LIBS})
+target_link_libraries(mfq-plugin-loader PUBLIC ${CMAKE_DL_LIBS} mfq-util)
 set_target_properties(mfq-plugin-loader PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(mfq-engine STATIC

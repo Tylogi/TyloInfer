@@ -1,7 +1,7 @@
 #include "engine/load.h"
+#include "engine/util/log.h"
 #include "engine/engine.h"
 #include <exception>
-#include <iostream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -72,9 +72,9 @@ void Engine::start_reload(EngineOptions options) {
         try {
             shutdown();
         } catch (const std::exception& error) {
-            std::cerr << "runtime_unload_cleanup error=" << error.what() << '\n';
+            LOG_WRN("runtime_unload_cleanup error=%s\n", error.what());
         } catch (...) {
-            std::cerr << "runtime_unload_cleanup error=unknown\n";
+            LOG_WRN("runtime_unload_cleanup error=unknown\n");
         }
         std::rethrow_exception(failure);
     }

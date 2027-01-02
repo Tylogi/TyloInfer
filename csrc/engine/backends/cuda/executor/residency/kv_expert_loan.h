@@ -12,8 +12,6 @@
 #include <map>
 #include <mutex>
 #include <condition_variable>
-#include <chrono>
-#include <cstdio>
 #include <unordered_map>
 #include <functional>
 #include <memory>
@@ -220,12 +218,11 @@ class KvExpertLoan {
     std::array<Entry*, 2> reuse_heads_{}, reuse_tails_{};
     std::size_t reuse_pages_ = 0, reuse_capacity_pages_ = 0;
     ReuseStats reuse_stats_;
-    bool speculative_reported_ = false, token_order_reported_ = false;
     std::size_t bytes_ = 0, hits_ = 0, retired_bytes_ = 0;
     double lookup_us_ = 0;
     int64_t high_water_ = 0;
     cudaStream_t copy_stream_ = nullptr;
-    bool initialization_waited_ = false, best_fit_reported_ = false;
+    bool initialization_waited_ = false;
     Event initialized_, released_;
 };
 } // namespace tyloi::cuda

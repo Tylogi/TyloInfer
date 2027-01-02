@@ -293,7 +293,6 @@ static std::vector<tyloi::tensor::DenseTensor> gdn_decode_core_impl(
     args.transposed = transposed_state;
     args.inplace_conv = inplace_conv;
     args.warp_reductions = true;
-    args.probe = false;
     args.tiled = tiled_heads;
     args.qkv_float = qkv.scalar_type() == tyloi::tensor::kFloat32;
     args.quantize_output = quantize_output;

@@ -1,4 +1,5 @@
 #include "engine/load.h"
+#include "engine/util/log.h"
 #include "engine/engine.h"
 #include "engine/config.h"
 #include "engine/io/path.h"
@@ -25,7 +26,6 @@
 #include <mlx/mlx.h>
 #include <cmath>
 #include <exception>
-#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <typeinfo>
@@ -150,10 +150,10 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
                 execution->drain();
                 execution->clear();
             } catch (const std::exception& error) {
-                std::cerr << "runtime_load_cleanup error=" << error.what() << '\n';
+                LOG_WRN("runtime_load_cleanup error=%s\n", error.what());
                 std::terminate();
             } catch (...) {
-                std::cerr << "runtime_load_cleanup error=unknown\n";
+                LOG_WRN("runtime_load_cleanup error=unknown\n");
                 std::terminate();
             }
         }
